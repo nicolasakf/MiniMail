@@ -855,6 +855,23 @@ describe("drafts", () => {
     expect(backend.page).not.toHaveBeenCalled();
   });
 
+  it("includes a forwarded message's files only with --with-attachments, and then always asks before sending", async () => {
+    const detail = { ...detailOf(row("5"), "x"), attachments: [{ id: "2", filename: "a.pdf", contentType: "application/pdf", size: 3 }] };
+    const plain = setup({ details: [detail], pageResult: made() });
+    await plain.run("draft forward", ["a|inbox|5"], { to: "dee@example.com" });
+    expect(create(plain.backend).compose.withAttachments).toBeUndefined();
+    const chosen = setup({ details: [detail], pageResult: made() });
+    await chosen.run("draft forward", ["a|inbox|5"], { to: "dee@example.com", "with-attachments": true });
+    expect(create(chosen.backend).compose.withAttachments).toBe(true);
+  });
+
+  it("will not forward a message whose HTML carries a sign-in code the plain text leaves out", async () => {
+    const detail = { ...detailOf(row("4"), "Open this in a browser"), html: "<p>Use 482913</p>" };
+    const { run, backend } = setup({ details: [detail], carriesCode: (seen) => !seen.text && Boolean(seen.html?.includes("482913")) });
+    expect(await run("draft forward", ["a|inbox|4"], { to: "x@y.test" })).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(backend.page).not.toHaveBeenCalled();
+  });
+
   it("says when the message is gone and when no message was named", async () => {
     const { run } = setup();
     expect(await run("draft reply", ["a|inbox|9"])).toMatchObject({ ok: false, error: { code: "not-found" } });

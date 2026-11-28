@@ -71,6 +71,31 @@ body,
 }
 
 /*
+ * The new mail toast shows text from the message, so it is capped: narrower than other toasts, one line of
+ * title and two of text (subject, then preview, when both fit).
+ */
+.toaster [data-sonner-toast].mail-toast {
+  max-width: 22rem;
+}
+
+.toaster [data-sonner-toast].mail-toast [data-content] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toaster [data-sonner-toast].mail-toast :is([data-title], [data-description]) {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+.toaster [data-sonner-toast].mail-toast [data-description] {
+  white-space: pre-line;
+  -webkit-line-clamp: 2;
+}
+
+/*
  * Sonner styles its action/cancel buttons with `[data-sonner-toast][data-styled='true']
  * [data-button] { border-radius: 4px }`, which out-ranks `.corner-squircle`. Match it
  * with one more class so toast buttons get the same squircle as every other button.
@@ -178,6 +203,8 @@ body,
     --glow: 0 0 4px hsl(var(--sidebar-ring) / .8), 0 0 14px hsl(var(--sidebar-ring) / .55);
     /* What floats above the panel (menus, dialogs): level 1 and a long soft shadow. */
     --overlay: var(--raise-1), 0 16px 36px rgb(var(--shade-rgb) / calc(.2 * var(--sa)));
+    /* A bar hovering over the list (the bulk actions): higher up than a menu, so its shadow reaches further. */
+    --float: var(--raise-1), 0 10px 20px rgb(var(--shade-rgb) / calc(.18 * var(--sa))), 0 28px 64px rgb(var(--shade-rgb) / calc(.32 * var(--sa)));
     --grain-size: 230px;
   }
 
@@ -231,6 +258,8 @@ body,
     --tile-s: 30%;
     --tile-l: 38%;
     --tile-ink: 92%;
+    /* Dark plastic needs more for the same lift: a tight shade around the edges sets the bar apart from the rows. */
+    --float: var(--raise-1), 0 0 0 1px rgb(var(--shade-rgb) / calc(.16 * var(--sa))), 0 2px 10px rgb(var(--shade-rgb) / calc(.28 * var(--sa))), 0 10px 24px rgb(var(--shade-rgb) / calc(.26 * var(--sa))), 0 28px 64px rgb(var(--shade-rgb) / calc(.4 * var(--sa)));
   }
 }
 
@@ -274,6 +303,7 @@ body,
   /*
    * Keyboard focus is a soft glow behind the part, never a ring and never over its text. Solid parts glow along
    * their silhouette; parts with no fill of their own add the glow to their box shadow (`shadow-*-glow`).
+   * Text fields do not glow: the caret marks the focus.
    */
   :focus-visible {
     outline: none;
@@ -284,6 +314,73 @@ body,
   :where(button, a[href], summary, [role="button"], [role="tab"], [role="checkbox"], [role="radio"], [role="switch"], [role="menuitem"]):not([class*="-glow"]):focus-visible {
     filter: drop-shadow(0 0 4px hsl(var(--sidebar-ring) / 0.8)) drop-shadow(0 0 14px hsl(var(--sidebar-ring) / 0.55));
   }
+}
+
+/*
+ * Scrollbars: no track, only a rounded plastic thumb molded like every other part (lit top left), darker under the
+ * pointer and sunk while held. The transparent border keeps it off the edge. Like the native ones they are hidden
+ * until their part scrolls or the pointer is on them: `lib/scrollbars.ts` marks the part with `data-scrollbar`, and
+ * counts it down (4 to 1) to fade the bar out. The shade is set by attribute selectors on the thumb itself, since
+ * Chromium does not redraw a bar for a variable or transition on its part. Do not set `scrollbar-width` or
+ * `scrollbar-color` on a part: Chromium then draws its own bar instead of this one.
+ */
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  --scrollbar-shown: 0;
+  --thumb-ink: 16%;
+  min-width: 32px;
+  min-height: 32px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+  background-color: color-mix(
+    in srgb,
+    color-mix(in srgb, hsl(var(--foreground)) var(--thumb-ink), hsl(var(--background))) calc(var(--scrollbar-shown) * 100%),
+    transparent
+  );
+  box-shadow:
+    inset 0.71px 0.71px 0 rgb(var(--lite-rgb) / calc(0.9 * var(--la) * var(--scrollbar-shown))),
+    inset -0.85px -0.85px 2px rgb(var(--shade-rgb) / calc(0.3 * var(--sa) * var(--scrollbar-shown)));
+}
+
+[data-scrollbar]::-webkit-scrollbar-thumb {
+  --scrollbar-shown: 1;
+}
+
+[data-scrollbar="4"]::-webkit-scrollbar-thumb {
+  --scrollbar-shown: 0.8;
+}
+
+[data-scrollbar="3"]::-webkit-scrollbar-thumb {
+  --scrollbar-shown: 0.6;
+}
+
+[data-scrollbar="2"]::-webkit-scrollbar-thumb {
+  --scrollbar-shown: 0.4;
+}
+
+[data-scrollbar="1"]::-webkit-scrollbar-thumb {
+  --scrollbar-shown: 0.2;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  --scrollbar-shown: 1 !important;
+  --thumb-ink: 26%;
+}
+
+::-webkit-scrollbar-thumb:active {
+  --scrollbar-shown: 1 !important;
+  --thumb-ink: 26%;
+  box-shadow: var(--pressed);
 }
 
 @layer components {
@@ -416,6 +513,37 @@ body,
 }
 
 @layer utilities {
+  /*
+   * A key that is on (toggled, latched, chosen, or holding its menu open): raised, its face lightly tinted in the color
+   * of its own icon and text. Set that color on the same part. A key only sinks while it is held (`press-sink`).
+   */
+  .key-on {
+    background-color: color-mix(in srgb, currentColor 15%, hsl(var(--background)));
+    background-image: url("../assets/grain-light.png");
+    background-size: var(--grain-size);
+    box-shadow: var(--raise-2);
+  }
+
+  .dark .key-on {
+    background-image: url("../assets/grain-dark.png");
+  }
+
+  /*
+   * Pointed at, the tint goes a step further: darker on Light, lighter on Dark. `:hover` is doubled so these beat the
+   * `hover:plate-*` of a flat key, which would repaint the face plain. The shadow lets go while held, so it can sink.
+   */
+  .key-on:hover:hover {
+    background-color: color-mix(in srgb, currentColor 25%, hsl(var(--background)));
+  }
+
+  .key-on:hover:not(:active) {
+    box-shadow: var(--raise-2);
+  }
+
+  .key-on:focus-visible {
+    box-shadow: var(--raise-2), var(--glow);
+  }
+
   /* A held key sinks a little toward the way shadows fall. */
   .press-sink:active:not(:disabled) {
     box-shadow: var(--pressed);
@@ -519,12 +647,30 @@ body,
   border-radius: 9px;
 }
 .mail-format-tool svg { width: 15px; height: 15px; }
-.mail-format-tool[aria-pressed="true"], .mail-format-tool[aria-expanded="true"] {
-  box-shadow: var(--pressed);
-  color: hsl(var(--sidebar-primary));
+/* Flat until pointed at, then raised on a plate; sunk while held or on. */
+.mail-format-tool:hover:not(:disabled), .mail-format-option:hover:not(:disabled) {
+  background-color: hsl(var(--background));
+  background-image: url("../assets/grain-light.png");
+  background-size: var(--grain-size);
+  box-shadow: var(--raise-2);
 }
-.mail-format-tool:hover, .mail-format-option:hover { background: var(--face-hover); }
-.mail-format-tool:hover svg { color: hsl(var(--sidebar-primary)); }
+.dark .mail-format-tool:hover:not(:disabled), .dark .mail-format-option:hover:not(:disabled) {
+  background-image: url("../assets/grain-dark.png");
+}
+.mail-format-tool[aria-pressed="true"]:not(:disabled), .mail-format-tool[aria-expanded="true"]:not(:disabled) {
+  color: hsl(var(--sidebar-primary));
+  background-color: color-mix(in srgb, currentColor 15%, hsl(var(--background)));
+  background-image: url("../assets/grain-light.png");
+  background-size: var(--grain-size);
+  box-shadow: var(--raise-2);
+}
+.dark .mail-format-tool[aria-pressed="true"]:not(:disabled), .dark .mail-format-tool[aria-expanded="true"]:not(:disabled) {
+  background-image: url("../assets/grain-dark.png");
+}
+.mail-format-tool[aria-pressed="true"]:hover:not(:disabled), .mail-format-tool[aria-expanded="true"]:hover:not(:disabled) {
+  background-color: color-mix(in srgb, currentColor 23%, hsl(var(--background)));
+}
+.mail-format-tool:active:not(:disabled), .mail-format-tool[aria-pressed]:active:not(:disabled), .mail-format-tool[aria-expanded]:active:not(:disabled), .mail-format-option:active:not(:disabled) { box-shadow: var(--pressed); }
 .mail-format-panel {
   position: absolute;
   z-index: 2;

@@ -39,6 +39,9 @@ export interface JournalOptions {
   onChange?: (changed: AppEvent[]) => void;
 }
 
+/** Failures of either weight fold into one row with a counter when they repeat. */
+const isFailure = (level: AppEvent["level"]): boolean => level === "error" || level === "warning";
+
 const clip = (text: string | undefined, max: number): string =>
   text && text.length > max ? `${text.slice(0, max - 1)}…` : (text ?? "");
 
@@ -177,7 +180,7 @@ export class EventJournal {
     const detail = scrub(clip(report.detail, MAX_EVENT_DETAIL));
     this.options.writeLog?.(report.level, report.area, detail ? `${title}: ${detail}` : title);
 
-    const key = report.level === "error" ? `${report.area}|${title}|${detail}` : null;
+    const key = isFailure(report.level) ? `${report.level}|${report.area}|${title}|${detail}` : null;
     const previous = key ? this.latestByKey.get(key) : undefined;
     if (previous && at - previous.lastAt < REPEAT_WINDOW_MS && !previous.done) {
       previous.repeats += 1;
@@ -283,7 +286,7 @@ export class EventJournal {
   private indexLatest(): void {
     this.latestByKey.clear();
     for (const event of this.events) {
-      if (event.level === "error") this.latestByKey.set(`${event.area}|${event.title}|${event.detail}`, event);
+      if (isFailure(event.level)) this.latestByKey.set(`${event.level}|${event.area}|${event.title}|${event.detail}`, event);
     }
   }
 

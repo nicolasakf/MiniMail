@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Check, CircleAlert, ExternalLink, Info, Maximize2, Minimize2, MousePointerClick, ScrollText, Undo2 } from "lucide-react";
+import { Check, CircleAlert, ExternalLink, Info, Maximize2, Minimize2, MousePointerClick, ScrollText, TriangleAlert, Undo2 } from "lucide-react";
 
 import { EVENT_RETENTION_MS, type AppEvent } from "@shared/events";
 
@@ -12,7 +12,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useEventJournal } from "@/hooks/use-event-journal";
 import { buildRows, eventText, latestErrorId, type EventRow } from "@/lib/event-list";
 import { api } from "@/lib/api";
-import { raisedActive } from "@/lib/folder-style";
+import { FOLDER_STYLE } from "@/lib/folder-style";
 import { toast } from "@/lib/toast";
 import { undoStack, useUndoVersion } from "@/lib/undo-stack";
 import { cn } from "@/lib/utils";
@@ -41,7 +41,8 @@ function writeSeen(id: number): void {
 
 const formatTime = (time: number) => new Date(time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
-const LEVEL_ICON = { error: CircleAlert, action: MousePointerClick, info: Info } as const;
+const LEVEL_ICON = { error: CircleAlert, warning: TriangleAlert, action: MousePointerClick, info: Info } as const;
+const LEVEL_LABEL = { error: "Error", warning: "Warning", action: "Action", info: "Event" } as const;
 
 interface EventItemProps {
   event: AppEvent;
@@ -63,8 +64,11 @@ const EventItem = memo(function EventItem({ event, retry, onRetry, canUndo }: Ev
   return (
     <div className="corner-squircle relative mx-2 flex cursor-default gap-2.5 rounded-xl px-3 py-2.5 transition-shadow hover:plate-2">
       <Icon
-        aria-label={event.level === "error" ? (event.done ? "Error, done" : "Error") : event.level === "action" ? "Action" : "Event"}
-        className={cn("mt-0.5 size-4 shrink-0", event.level === "error" && !event.done ? "text-destructive" : "text-muted-foreground")}
+        aria-label={event.done ? `${LEVEL_LABEL[event.level]}, done` : LEVEL_LABEL[event.level]}
+        className={cn(
+          "mt-0.5 size-4 shrink-0",
+          event.level === "error" && !event.done ? "text-destructive" : event.level === "warning" ? "text-amber" : "text-muted-foreground",
+        )}
       />
       {canUndo && event.ref && (
         <button
@@ -261,7 +265,7 @@ export function LogPopover({ retryFor }: Props) {
             className={cn(
               "whitespace-nowrap rounded-[10px] px-2.5 py-1 text-xs font-medium",
               FLAT_KEY,
-              errorsOnly ? raisedActive("trash") : "text-muted-foreground hover:text-foreground",
+              errorsOnly ? FOLDER_STYLE.trash.active : "text-muted-foreground hover:text-foreground",
             )}
           >
             Errors only

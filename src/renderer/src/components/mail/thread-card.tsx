@@ -306,7 +306,7 @@ function InvitationBlock({
                   "inline-flex h-8 items-center justify-center gap-1 rounded-[10px] text-xs font-medium outline-none disabled:cursor-default",
                   FLAT_KEY_IN,
                   chosen
-                    ? "grain shadow-raise-3 bg-sidebar-primary/15 text-sidebar-primary hover:bg-sidebar-primary/15"
+                    ? "key-on text-sidebar-primary"
                     : "disabled:opacity-60",
                 )}
               >

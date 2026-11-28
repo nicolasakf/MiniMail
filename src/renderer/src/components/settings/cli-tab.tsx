@@ -26,6 +26,7 @@ import { Separator } from "@/components/ui/separator";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { useCli } from "@/hooks/use-cli";
+import { CHIP_KEY } from "@/components/ui/keys";
 import { cn } from "@/lib/utils";
 
 import { SettingsPageHeader, SettingsSectionTitle, SettingsSegmentedField, SettingsSwitchField } from "./fields";
@@ -163,7 +164,7 @@ function AllowedRecipients({ settings, update }: { settings: CliSettings; update
                 type="button"
                 aria-label={`Remove ${entry}`}
                 disabled={anyone}
-                className="rounded-full p-0.5 text-muted-foreground transition-shadow hover:text-foreground hover:shadow-pressed disabled:pointer-events-none"
+                className={cn("p-0.5 text-muted-foreground hover:text-foreground disabled:pointer-events-none", CHIP_KEY)}
                 onClick={() => void update((current) => ({ ...current, allowedRecipients: current.allowedRecipients.filter((candidate) => candidate !== entry) }))}
               >
                 <X className="size-3" />
@@ -225,7 +226,7 @@ function AskGroup({ group, settings, update }: { group: CliGroupDef; settings: C
         <SettingsSectionTitle title={group.title} />
         <p className="text-xs text-muted-foreground">{group.description}</p>
       </div>
-      <div className="divide-y">
+      <div className="[&>*+*]:edge-t">
         {commands.map((entry) => {
           const command = entry.id as AskCommand;
           return (
@@ -296,7 +297,7 @@ function Group({ group, settings, update }: { group: CliGroupDef; settings: CliS
           <Switch aria-label={`Allow every ${group.title.toLowerCase()} command`} checked={allOn} onCheckedChange={setGroup} />
         )}
       </div>
-      <div className="divide-y">
+      <div className="[&>*+*]:edge-t">
         {commands.map((command) => (
           <CommandRow key={command.id} command={command} on={isOn(command)} onChange={(on) => void setCommand(command, on)} />
         ))}

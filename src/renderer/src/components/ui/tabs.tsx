@@ -28,7 +28,7 @@ const TabsTrigger = React.forwardRef<
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      "corner-squircle inline-flex items-center justify-center whitespace-nowrap rounded-[10px] px-3 py-1.5 text-sm font-medium transition-[box-shadow,color] focus-visible:outline-none focus-visible:shadow-glow disabled:pointer-events-none disabled:opacity-50 data-[state=active]:plate-2 data-[state=active]:text-foreground data-[state=active]:focus-visible:shadow-raise-2-glow",
+      "corner-squircle press-sink inline-flex items-center justify-center whitespace-nowrap rounded-[10px] px-3 py-1.5 text-sm font-medium transition-[box-shadow,color] focus-visible:outline-none focus-visible:shadow-glow disabled:pointer-events-none disabled:opacity-50 data-[state=active]:key-on data-[state=active]:text-sidebar-primary",
       className
     )}
     {...props}

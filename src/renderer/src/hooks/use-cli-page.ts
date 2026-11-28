@@ -22,6 +22,7 @@ export function useCliPage(deps: PageDeps): void {
       ask: (card) => latest.current.ask(card),
       unsubscribe: (rows) => latest.current.unsubscribe(rows),
       accounts: () => latest.current.accounts(),
+      attachmentContent: (messageId, attachmentId) => latest.current.attachmentContent(messageId, attachmentId),
       drafts: {
         list: () => latest.current.drafts.list(),
         save: (draft) => latest.current.drafts.save(draft),

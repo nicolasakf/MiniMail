@@ -7,6 +7,7 @@ import type { Account, AiStatus, Category, CategoryState } from "@shared/types";
 import { AccountsPanel } from "@/components/mail/accounts-panel";
 import { CategoriesPanel } from "@/components/mail/categories-panel";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { FLAT_KEY_IN } from "@/components/ui/keys";
 import { cn } from "@/lib/utils";
 
 import { AdvancedTab } from "./advanced-tab";
@@ -64,8 +65,9 @@ function NavButton({
       aria-current={active ? "page" : undefined}
       onClick={onClick}
       className={cn(
-        "corner-squircle flex h-8 w-full items-center gap-2 rounded-[10px] p-2 text-left text-sm outline-none transition-[box-shadow,background-color] hover:bg-face focus-visible:shadow-glow",
-        active && "plate-2 font-medium focus-visible:shadow-raise-2-glow",
+        "flex h-8 w-full items-center gap-2 rounded-[10px] p-2 text-left text-sm outline-none",
+        // The sidebar is a level-2 plate, so a page under the pointer rises one level higher.
+        active ? "corner-squircle press-sink key-on font-medium text-sidebar-primary" : cn(FLAT_KEY_IN, "hover:plate-3"),
       )}
     >
       <Icon className="size-4 shrink-0" />
@@ -153,7 +155,8 @@ export function SettingsDialog({
               ))}
             </div>
           </nav>
-          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-6">
+          {/* The scrollbar starts below the dialog's close button, which sits in the top right corner. */}
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-6 [&::-webkit-scrollbar-track]:mt-8">
             {page("appearance", <AppearanceTab />)}
             {page(
               "accounts",

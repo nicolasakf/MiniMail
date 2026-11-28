@@ -84,6 +84,7 @@ const config: Config = {
         "raise-2-glow": "var(--raise-2), var(--glow)",
         "raise-3-glow": "var(--raise-3), var(--glow)",
         overlay: "var(--overlay)",
+        float: "var(--float)",
       },
       /** sm / md / lg share one base radius (see `globals.css` --radius), as in Orion. */
       borderRadius: {

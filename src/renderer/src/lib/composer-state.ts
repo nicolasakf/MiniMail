@@ -10,6 +10,7 @@ import {
   type Contact,
   type Draft,
   type DraftAttachment,
+  type ForwardedMessage,
   type SavedDraft,
 } from "@shared/types";
 
@@ -28,6 +29,7 @@ export interface ComposerFields {
   bccText: string;
   subject: string;
   quoted: string;
+  forwarded?: ForwardedMessage;
   sendAt: number | undefined;
   /** Undefined until the user edits the body; the seed's plain text stands in until then. */
   bodyHtml: string | undefined;
@@ -63,6 +65,7 @@ export function fieldsChanged(before: ComposerFields, after: ComposerFields): bo
     before.bccText !== after.bccText ||
     before.subject !== after.subject ||
     before.quoted !== after.quoted ||
+    before.forwarded !== after.forwarded ||
     before.sendAt !== after.sendAt ||
     before.bodyHtml !== after.bodyHtml ||
     !sameContacts(before.to, after.to) ||
@@ -84,6 +87,7 @@ export function hasContent(fields: ComposerFields, bodyText: string): boolean {
       fields.subject.trim() ||
       bodyText.trim() ||
       fields.attachments.length ||
+      fields.forwarded ||
       // A picture, rule or table has no text but is still something the user made.
       /<(?:table|hr|img)\b/i.test(fields.bodyHtml ?? ""),
   );
@@ -160,6 +164,7 @@ export function toSavedDraft(
     sendAt: fields.sendAt,
     attachments: fields.attachments.length ? [...fields.attachments] : undefined,
     quoted: fields.quoted || undefined,
+    forwarded: fields.forwarded,
     inReplyTo: meta.inReplyTo,
     serverMessageId: meta.serverMessageId,
   };

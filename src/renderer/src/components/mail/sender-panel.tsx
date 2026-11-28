@@ -217,7 +217,7 @@ function DomainRow({
           "absolute right-1.5 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-[10px] outline-none focus-visible:opacity-100",
           FLAT_KEY_IN,
           pinned
-            ? "text-[hsl(var(--chart-3))]"
+            ? "key-on text-[hsl(var(--chart-3))]"
             : "text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100",
         )}
         onClick={() => onTogglePin(group.domain)}
@@ -522,7 +522,7 @@ function HeadingToggle({
           className={cn(
             "flex size-7 shrink-0 items-center justify-center rounded-[10px]",
             FLAT_KEY,
-            on ? activeClass : "text-muted-foreground hover:text-foreground",
+            on ? ["key-on", activeClass] : "text-muted-foreground hover:text-foreground",
           )}
         >
           <Icon className={cn("size-4", on && fillWhenOn && "fill-current")} />

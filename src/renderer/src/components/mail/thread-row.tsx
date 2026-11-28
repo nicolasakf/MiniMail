@@ -250,8 +250,9 @@ export const ThreadRow = memo(function ThreadRow({
         (selected || checked) && joinTop && "!rounded-t-none",
         (selected || checked) && joinBottom && "!rounded-b-none",
         // The cursor row (where the arrows are) gets an outline, like the focused sender.
-        // (Not inside a run of rows: its outline would cut across the seams of the block.)
-        selected && !joinTop && !joinBottom && "ring-1 ring-inset ring-sidebar-primary/60",
+        // It stays inside a run of highlighted rows, to show where the cursor is. An outline, not a ring: a ring is a
+        // box shadow and would replace the raise the run draws.
+        selected && "outline outline-1 -outline-offset-1 outline-sidebar-primary/60",
       )}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}

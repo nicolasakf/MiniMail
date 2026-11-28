@@ -35,7 +35,7 @@ import {
 } from "@/components/ui/tooltip";
 import { SHOWN_FOLDERS, type AccountScope } from "@/hooks/use-mailbox";
 import type { HiddenFolderMatches } from "@/lib/hidden-folder-matches";
-import { FOLDER_STYLE, raisedActive } from "@/lib/folder-style";
+import { FOLDER_STYLE } from "@/lib/folder-style";
 import { cn } from "@/lib/utils";
 
 import { AccountMark } from "./account-mark";
@@ -115,11 +115,7 @@ function HeaderIconButton({
           className={cn(
             "electron-no-drag relative flex size-9 items-center justify-center rounded-xl disabled:pointer-events-none disabled:opacity-40",
             FLAT_KEY,
-            pressed && [
-              // Latched on a key sinks, unless the caller brings its own shadow (the folder keys are raised).
-              !activeClassName?.includes("shadow-") && "shadow-pressed",
-              activeClassName ?? "text-sidebar-primary hover:text-sidebar-primary",
-            ],
+            pressed && ["key-on", activeClassName ?? "text-sidebar-primary hover:text-sidebar-primary"],
             className,
           )}
         >
@@ -416,7 +412,7 @@ export function FolderFilterGroup({
             }
             badge={matches}
             pressed={on}
-            activeClassName={raisedActive(folder)}
+            activeClassName={FOLDER_STYLE[folder].active}
             className="size-8 rounded-[10px]"
             onClick={() => onToggleFolder(folder)}
           >
@@ -459,7 +455,6 @@ function FilterGroup({
         tooltip={unreadOnly ? "Showing unread only" : "Show unread only"}
         hint="⌘U"
         pressed={unreadOnly}
-        activeClassName="grain shadow-raise-2 bg-sidebar-primary/15 text-sidebar-primary hover:shadow-raise-2 hover:bg-sidebar-primary/25 hover:text-sidebar-primary"
         onClick={() => onUnreadOnlyChange(!unreadOnly)}
       >
         {/* A closed envelope while only unread mail shows, an open one while everything does. */}

@@ -221,7 +221,7 @@ export function DateRangeSlider({
                 className={cn(
                   "rounded-[10px] px-3 py-1.5 text-xs font-medium outline-none",
                   FLAT_KEY,
-                  active && "shadow-pressed text-sidebar-primary hover:text-sidebar-primary",
+                  active && "key-on text-sidebar-primary hover:text-sidebar-primary",
                 )}
               >
                 {preset.label}

@@ -238,7 +238,7 @@ export function SignatureSheet({ draft, busy, onCancel, onSave }: {
       <div className="flex h-12 shrink-0 items-center gap-1 edge-b px-3">
         <ToolButton label="Back" className="size-8" onClick={onCancel}><ArrowLeft /></ToolButton>
         <h3 className="min-w-0 flex-1 truncate text-[13px] font-semibold">{draft.id ? "Edit signature" : "New signature"}</h3>
-        <Button type="button" variant="ghost" className="h-8 gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
+        <Button type="button" variant="ghost" className="h-8 gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground aria-pressed:key-on aria-pressed:text-sidebar-primary"
           aria-pressed={source} onClick={toggleSource}>
           <Code2 className="size-3.5" />{source ? "Visual editor" : "Edit HTML"}
         </Button>

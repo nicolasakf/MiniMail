@@ -18,6 +18,7 @@ import type { Account, Category } from "@shared/types";
 
 import { useContactIndex } from "@/hooks/use-contact-index";
 import { useRecentSearches } from "@/hooks/use-recent-searches";
+import { CHIP_KEY } from "@/components/ui/keys";
 import { cn } from "@/lib/utils";
 
 /** One line of the list under the box: a field (`from:`) or a value for the field being typed. */
@@ -188,7 +189,7 @@ export function SearchBox({ inputRef, query, onQueryChange, onClose, onEnterList
     <div className="electron-no-drag relative w-72">
       <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
       <div
-        className="corner-squircle flex h-9 items-center rounded-xl bg-transparent pl-8 pr-8 text-sm shadow-raise-1 transition-shadow focus-within:shadow-raise-1-glow"
+        className="corner-squircle flex h-9 items-center rounded-xl bg-transparent pl-8 pr-8 text-sm shadow-raise-1"
         // Clicking the empty part of the box types into it, like a plain input would.
         onMouseDown={(event) => {
           if (event.target === event.currentTarget || event.target === rowRef.current) {
@@ -220,7 +221,7 @@ export function SearchBox({ inputRef, query, onQueryChange, onClose, onEnterList
                 type="button"
                 tabIndex={-1}
                 aria-label={`Remove ${chip.field}: ${chip.value}`}
-                className="ml-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-shadow hover:shadow-pressed hover:text-foreground"
+                className={cn("ml-0.5 flex size-4 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground", CHIP_KEY)}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => change(chips.filter((_, i) => i !== index), draft, draft.length, true)}
               >

@@ -46,7 +46,7 @@ import { ComposeLibraryStore } from "./compose-library";
 import { DraftStore } from "./draft-store";
 import { NotificationSettingsStore } from "./notification-settings";
 import { Notifier } from "./notifier";
-import { setNetworkProbe } from "./network";
+import { isNetworkOnline, setNetworkProbe } from "./network";
 import { POLL_INTERVAL_MS, Polling } from "./polling";
 import { SettingsFile } from "./settings-file";
 import { UiPrefsStore } from "./ui-prefs";
@@ -62,16 +62,23 @@ import { AccountStore } from "./store";
 
 perfLog("main bundle loaded");
 
-// The live connections to the mail servers wait for the network too; see `network.ts`.
-setNetworkProbe(() => net.isOnline());
-
 /** When MiniMail asks the accounts for new mail on its own; see `polling.ts`. */
-const polling = new Polling(Date.now, (online) =>
-  recordInfo(
-    "sync",
-    online ? "The network is back; checking for mail again" : "No network; checking for mail is paused until it is back",
-  ),
+const polling = new Polling(
+  Date.now,
+  (online) =>
+    recordInfo(
+      "sync",
+      online ? "The network is back; checking for mail again" : "No network; checking for mail is paused until it is back",
+    ),
+  (asleep) =>
+    recordInfo(
+      "sync",
+      asleep ? "The computer went to sleep; checking for mail is paused until it wakes" : "The computer woke up; checking for mail again",
+    ),
 );
+
+// What waits for the network (live connections, offline downloads, updates) waits out sleep too; see `network.ts`.
+setNetworkProbe(() => polling.awake && net.isOnline());
 
 /**
  * MiniMail's Microsoft Entra application (client) ID. It is public by design: the sign-in is
@@ -346,8 +353,12 @@ function startPolling(): void {
     void notifier?.check();
   };
   // Server pushes (IMAP IDLE) refresh at once; the timer below covers the rest.
-  service?.watch(refresh);
+  service?.watch(() => {
+    if (polling.pushed()) refresh();
+  });
+  powerMonitor.on("suspend", () => polling.suspended());
   powerMonitor.on("resume", () => polling.resumed());
+  powerMonitor.on("unlock-screen", () => polling.woke());
   pollTimer = setInterval(() => {
     if (polling.tick(net.isOnline(), service?.allPushing() ?? false)) refresh();
   }, POLL_INTERVAL_MS);
@@ -391,6 +402,7 @@ if (!app.requestSingleInstanceLock()) {
       classify: createJevClassifier(() => aiSettings.sortProvider(), (provider) => keys.get(provider), () => aiSettings.sortModel()),
       // New answers change what the list should show, so ask the page to refresh.
       onUpdated: () => {
+        if (!polling.awake) return; // The refresh after waking brings the answers.
         mainWindow?.webContents.send(IPC.mailChanged);
         void notifier?.check(); // A message waiting for its category may be ready now.
       },
@@ -403,7 +415,7 @@ if (!app.requestSingleInstanceLock()) {
     const offlineSettings = new OfflineSettingsStore(settings.section("offline"));
     const savedText = new BodyStore(join(userData, "message-text.sqlite"), safeStorage, storeLimitBytes(offlineSettings.get()));
     bodyStore = savedText;
-    const prefetcher = new BodyPrefetcher(() => offlineSettings.get(), () => net.isOnline(), Date.now, (date) => savedText.hasRoomFor(date));
+    const prefetcher = new BodyPrefetcher(() => offlineSettings.get(), isNetworkOnline, Date.now, (date) => savedText.hasRoomFor(date));
     perfLog("stores loaded", `${store.list().length} accounts`);
     service = new MailService(
       store,
@@ -460,6 +472,7 @@ if (!app.requestSingleInstanceLock()) {
       list: (folder) => service!.list({ folder, limit: 40 }),
       accountIds: () => service!.listAccounts().map((account) => account.id),
       focused: () => BrowserWindow.getFocusedWindow() !== null,
+      awake: () => polling.awake,
       setBadge: setDockBadge,
       show: showNotification,
       toast: showToast,
@@ -472,8 +485,9 @@ if (!app.requestSingleInstanceLock()) {
       (title, body) => showNotification({ title, body, silent: false }),
       () => {
         for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IPC.draftsChanged);
-        mainWindow?.webContents.send(IPC.mailChanged);
+        if (polling.awake) mainWindow?.webContents.send(IPC.mailChanged);
       },
+      () => polling.ready(net.isOnline()),
     );
     const paths = cliPaths(userData);
     const cliSettings = new CliSettingsStore(settings.section("cli"));
@@ -503,7 +517,8 @@ if (!app.requestSingleInstanceLock()) {
       carriesCode: (detail) => codes.carriesCode(detail),
       openConversation,
       rows: (ids) => resolveRows((query) => service!.list(query), ids),
-      page: (request) => bridge.request(request),
+      // Downloading a forwarded message's files can take longer than any other request.
+      page: (request) => bridge.request(request, request.kind === "draft" && request.op === "create" && request.compose.withAttachments ? 3 * 60_000 : undefined),
       draft: (id) => drafts.list().find((candidate) => candidate.id === id),
       send: async (saved, at) => {
         const draft = draftToSend(saved);

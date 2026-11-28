@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { hexToHue, hslToHex } from "@/lib/color";
-import { FOLDER_STYLE, raisedActive } from "@/lib/folder-style";
+import { FOLDER_STYLE } from "@/lib/folder-style";
 import { categoryChanges, needsResort } from "@/lib/category-changes";
 import { cn } from "@/lib/utils";
 
@@ -96,7 +96,7 @@ function SortFoldersField({
             value: folder,
             label,
             description: FOLDER_HELP[folder],
-            activeClassName: raisedActive(folder),
+            activeClassName: FOLDER_STYLE[folder].active,
             content: <Icon aria-hidden="true" className="size-6" />,
           };
         })}

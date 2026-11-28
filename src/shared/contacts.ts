@@ -120,8 +120,8 @@ export interface OwnAddress {
 
 /**
  * The signed-in accounts that match what was typed, in the order the accounts are kept. The contact
- * index leaves the user's own addresses out (nobody writes to themselves), but mail from or to one
- * account of another is searched for all the same. Nothing typed yet offers every account.
+ * index leaves the user's own addresses out, so whatever offers them (search, recipient boxes) asks
+ * here. Nothing typed yet offers every account.
  */
 export function searchOwnAddresses(accounts: readonly Pick<Account, "email" | "alias">[], query: string): OwnAddress[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -134,6 +134,34 @@ export function searchOwnAddresses(accounts: readonly Pick<Account, "email" | "a
       const label = accountLabel(account);
       return { email: account.email, label, hint: label === account.email ? "" : account.email };
     });
+}
+
+/** A row of a recipient box: someone we have exchanged mail with, or one of the user's own accounts. */
+export type RecipientSuggestion<A> = { kind: "contact"; entry: ContactEntry } | { kind: "own"; account: A };
+
+/**
+ * What a recipient box offers for what was typed: contacts as `searchContacts` ranks them, then the
+ * user's own accounts that match (one account writes to another). Own accounts always keep their
+ * rows, so a long list of contacts cannot push them out. An empty query offers nobody.
+ */
+export function searchRecipients<A extends Pick<Account, "email" | "alias">>(
+  index: readonly ContactEntry[],
+  accounts: readonly A[],
+  query: string,
+  exclude: ReadonlySet<string> = new Set(),
+  limit = 6,
+): RecipientSuggestion<A>[] {
+  if (!query.trim()) return [];
+  const matching = new Set(searchOwnAddresses(accounts, query).map((own) => own.email));
+  const own = accounts
+    .filter((account) => matching.has(account.email) && !exclude.has(account.email.toLowerCase()))
+    .slice(0, limit);
+  const ownEmails = new Set(accounts.map((account) => account.email.toLowerCase()));
+  const people = searchContacts(index, query, new Set([...exclude, ...ownEmails]), limit - own.length);
+  return [
+    ...people.map((entry) => ({ kind: "contact" as const, entry })),
+    ...own.map((account) => ({ kind: "own" as const, account })),
+  ];
 }
 
 /**

@@ -10,9 +10,11 @@ import { applyAppearance } from "./lib/appearance";
 import { installEventReporting } from "./lib/events";
 import { loadSavedPrefs } from "./lib/saved-prefs";
 import { migrateSavedTheme } from "./lib/saved-theme";
+import { installScrollbarHiding } from "./lib/scrollbars";
 
 // Before anything renders, so even a crash on the first paint reaches the log.
 installEventReporting(api.events);
+installScrollbarHiding();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing #root element");

@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Separator } from "@/components/ui/separator";
 import { useNotificationSettings } from "@/hooks/use-notification-settings";
-import { FOLDER_STYLE, raisedActive } from "@/lib/folder-style";
+import { FOLDER_STYLE } from "@/lib/folder-style";
 import { sendTestNotification } from "@/lib/test-notification";
 import { cn } from "@/lib/utils";
 
@@ -247,7 +247,7 @@ export function NotificationsTab({ accounts, categories, onOpenSenders }: Notifi
                     value: folder,
                     label,
                     description,
-                    activeClassName: raisedActive(folder),
+                    activeClassName: FOLDER_STYLE[folder].active,
                     content: <Icon aria-hidden="true" className="size-6" />,
                   };
                 })}

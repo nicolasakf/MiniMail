@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildContactIndex, currentToken, entryLabel, guessName, searchContacts, searchOwnAddresses } from "./contacts";
+import { buildContactIndex, currentToken, entryLabel, guessName, searchContacts, searchOwnAddresses, searchRecipients } from "./contacts";
 import type { MessageSummary } from "./types";
 
 const ME = new Set(["me@x.com"]);
@@ -115,5 +115,41 @@ describe("searchOwnAddresses", () => {
       { email: "me@gmail.com", label: "Personal", hint: "me@gmail.com" },
       { email: "nicolas@work.com", label: "nicolas@work.com", hint: "" },
     ]);
+  });
+});
+
+describe("searchRecipients", () => {
+  const accounts = [
+    { email: "Sam.Own@gmail.com", alias: "Home" },
+    { email: "sam@work.com", alias: undefined },
+  ];
+  const index = buildContactIndex(
+    Array.from({ length: 8 }, (_, n) => msg(`r${n}`, { name: `Sam ${n}`, email: `sam${n}@x.com` }, [], 1)),
+    new Set(["sam.own@gmail.com", "sam@work.com"]),
+  );
+  const emails = (query: string, exclude?: Set<string>) =>
+    searchRecipients(index, accounts, query, exclude).map((row) =>
+      row.kind === "own" ? row.account.email : row.entry.email,
+    );
+
+  it("offers the user's own accounts, even among many contacts", () => {
+    const rows = emails("sam");
+    expect(rows).toHaveLength(6);
+    expect(rows.slice(-2)).toEqual(["Sam.Own@gmail.com", "sam@work.com"]);
+  });
+
+  it("finds an account by its address or its alias", () => {
+    expect(emails("sam@work")).toEqual(["sam@work.com"]);
+    expect(emails("home")).toEqual(["Sam.Own@gmail.com"]);
+  });
+
+  it("leaves out chosen accounts and offers nobody for an empty query", () => {
+    expect(emails("home", new Set(["sam.own@gmail.com"]))).toEqual([]);
+    expect(emails(" ")).toEqual([]);
+  });
+
+  it("lists an account once even when the contacts still hold its address", () => {
+    const stale = buildContactIndex([msg("s", { name: "Me", email: "sam@work.com" }, [], 1)], new Set());
+    expect(searchRecipients(stale, accounts, "sam@work")).toEqual([{ kind: "own", account: accounts[1] }]);
   });
 });

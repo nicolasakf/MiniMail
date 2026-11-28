@@ -73,7 +73,7 @@ export function completionPrompt(request: CompletionRequest): string {
     }
   }
   const quoted = context.quoted ? unquote(context.quoted) : "";
-  if (quoted) lines.push("", "The message being answered:", "<message>", quoted, "</message>");
+  if (quoted) lines.push("", context.mode === "forward" ? "The message being forwarded:" : "The message being answered:", "<message>", quoted, "</message>");
 
   lines.push("", `The draft so far, with the cursor at ${CURSOR}:`, "<draft>", `${request.before}${CURSOR}${request.after}`, "</draft>");
   return lines.join("\n");

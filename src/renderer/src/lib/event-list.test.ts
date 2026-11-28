@@ -88,6 +88,7 @@ describe("buildRows", () => {
 
   it("is empty when nothing qualifies", () => {
     expect(buildRows([event(NOW - HOUR, { level: "info" })], true, NOW)).toEqual([]);
+    expect(buildRows([event(NOW - HOUR, { level: "warning" })], true, NOW)).toEqual([]);
     expect(buildRows([event(NOW - HOUR, { done: true })], true, NOW)).toEqual([]);
     expect(buildRows([event(NOW - HOUR, { done: true })], false, NOW)).toHaveLength(2);
   });

@@ -1,18 +1,22 @@
 import { createHash } from "node:crypto";
 
 import { composeText } from "@shared/compose-text";
+import { composeForward } from "@shared/forward";
 import type { Draft, SavedDraft } from "@shared/types";
 
 /** The message a saved draft turns into when it goes out: the same text the composer would send. */
 export function draftToSend(saved: SavedDraft): Draft {
+  const forward = saved.forwarded ? composeForward(saved.body, undefined, saved.forwarded) : null;
+  const files = [...(saved.attachments ?? []), ...(forward?.inline ?? [])];
   return {
     accountId: saved.accountId,
     to: saved.to,
     cc: saved.cc,
     bcc: saved.bcc,
     subject: saved.subject.trim() || "(no subject)",
-    text: composeText(saved.body, saved.quoted),
-    ...(saved.attachments && saved.attachments.length > 0 ? { attachments: saved.attachments } : {}),
+    text: forward?.text ?? composeText(saved.body, saved.quoted),
+    ...(forward ? { html: forward.html } : {}),
+    ...(files.length > 0 ? { attachments: files } : {}),
     ...(saved.inReplyTo ? { inReplyTo: saved.inReplyTo } : {}),
   };
 }
@@ -34,6 +38,7 @@ export function draftDigest(saved: SavedDraft): string {
       body: saved.body,
       quoted: saved.quoted ?? "",
       bodyHtml: saved.bodyHtml ?? "",
+      forwarded: saved.forwarded ? [saved.forwarded.header, saved.forwarded.html, saved.forwarded.text] : null,
       inReplyTo: saved.inReplyTo?.messageId ?? "",
       files: (saved.attachments ?? []).map((file) => [file.filename, createHash("sha256").update(file.contentBase64).digest("hex")]),
     }),

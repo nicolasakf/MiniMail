@@ -460,11 +460,6 @@ function AddAccountForm({
             {capabilities.googleOAuth && oauthButton("Continue with Google", validHint, () =>
               void submit({ kind: "oauth", provider: "gmail", email: hint }, "oauth"),
             )}
-            {!capabilities.googleOAuth && (
-              <p className="text-xs text-muted-foreground">
-                Google browser sign-in is unavailable in this build. You can connect with an app password.
-              </p>
-            )}
             {capabilities.googleOAuth && (
               <Button variant="ghost" aria-expanded={manualGmail} disabled={busy !== null} onClick={() => setManualGmail(!manualGmail)}>
                 {manualGmail ? "Hide app password setup" : "Use an app password"}

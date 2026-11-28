@@ -113,6 +113,14 @@ the Advanced page.
 - **Not mail actions.** Updating is not undoable and not a mail command, so it has no entry in the context menu, the
   toolbars or `CLI_COMMANDS`.
 
+## Nothing syncs while the computer sleeps
+
+With the lid closed a Mac wakes by itself for a few seconds at a time, and a request begun then is cut off by the next
+sleep. From `suspend` until a real wake (`resume`, an unlocked screen, the window in front) `Polling.awake`
+(`main/polling.ts`) is false and `isNetworkOnline` answers false. Any new work that reaches the network on its own
+(a timer, a push, a background download) checks one of the two. A scheduled message waits as well, until
+`Polling.ready` (awake, online and past the moment after waking). What the person does right then is never held back.
+
 ## Saved message text (open mail without the network)
 
 The text of a downloaded message is kept in `message-text.sqlite` (`body-store.ts`, `node:sqlite`, so Node 22.13 or
@@ -154,18 +162,29 @@ textures are made by `scripts/generate-grain.mjs` (`assets/grain-light.png`, `gr
 - **Raised is the default.** Level 1 sits on the panel (`plate-1`: rail, list, cards, fields, header keys), level 2 on a
   level-1 plate (`plate-2`: a selected row, a toolbar key inside a card, a field in a dialog), level 3 on a level-2 plate
   (`plate-3`: a badge, a chip, a switch thumb, a hover action). A part inside a part is always one level higher.
-- **Pressed** (`shadow-pressed`) is for on, latched and current: a toggled key, the open folder, a checked box. Its icon
-  takes the highlight color (`text-sidebar-primary`). Never use a tinted fill for a state.
+- **On is raised and tinted** (`key-on` in `styles/globals.css`): a toggled or latched key, a chosen segment, tab or
+  tile, a checked box, a button holding its menu open. The face takes a light tint of the part's own text color, so set
+  the icon's color on the same part: the highlight color (`text-sidebar-primary`) by default, or the color the thing has
+  (a folder's in `FOLDER_STYLE`, amber for priority, purple for mute, red for block). Never write a tint, ring or sunk
+  state of your own. Exceptions in the full highlight color: the folder you are in on the sidebar (like Compose) and the
+  chosen day of a calendar. A selected row or card is raised and lightly tinted.
+- **Sunk means held.** `shadow-pressed` / `press-sink` show only while the pointer is down, never as a state (it is also
+  the shape of wells: a slider track, a read-only text box).
 - **Buttons are flat by default** (`FLAT_KEY` in `components/ui/keys.ts`, the `ghost` variant, and `outline` and
   `secondary`, which are the same): nothing is drawn until the pointer is over one, then it rises on a plate, and it sinks
-  while held or on. Their icons keep their own color on hover. A button or row that sits inside a plate (a popover, a card) uses `FLAT_KEY_IN`, which rises one level higher (`plate-2`). Nothing is raised at rest. Where a button marks what is on or
-  current it is raised, not sunk: the folder you are in on the sidebar (a raised insert in the full highlight color, like
-  Compose), the folder keys of the list header (lightly tinted in the folder's own color, `raisedActive` in `lib/folder-style.ts`, also used by the
-  Settings folder tiles), a selected row or card (lightly tinted), and the chosen miniature in Settings (the others are flat). Elsewhere a toggled key sinks (`shadow-pressed`). A menu item rises on its own
-  plate (`focus:plate-2`).
-- **Focus** is a soft glow behind the part, never a ring and never over text: solid parts get it from the global
+  while held. Their icons keep their own color on hover. A button or row that sits inside a plate (a popover, a card) uses
+  `FLAT_KEY_IN`, which rises one level higher (`plate-2`). Nothing is raised at rest. The small × inside a chip or banner
+  is `CHIP_KEY`. A menu item rises on its own plate (`focus:plate-2`).
+- **Text fields** (inputs, textareas and boxes that are typed into) draw nothing on focus: the caret marks it.
+- **Focus** on every other part is a soft glow behind it, never a ring and never over text: solid parts get it from the global
   `:focus-visible` rule; parts with no fill of their own add `shadow-*-glow` to their shadow (the rule skips classes
   containing `-glow`). Do not add `ring-*` classes.
+- **The cursor row** (where the arrows are) has a thin outline in the highlight color, also inside a run of selected
+  rows, since it marks where the cursor is.
+- **Scrollbars** are styled once in `globals.css` (no track, a molded plastic thumb), hidden until their part scrolls or
+  the pointer is on them (`lib/scrollbars.ts` marks the part with `data-scrollbar`). Do not set `scrollbar-width` or
+  `scrollbar-color` on a part, which replaces it with Chromium's own bar; `scrollbar-hide` hides it. Where a bar would run
+  under a corner button, inset its track (`[&::-webkit-scrollbar-track]:mt-8` in the Settings dialog).
 - **Small icons** are plain strokes in the text color, not engraved. Dividers are grooves (`groove-h`, `groove-v`,
   `edge-t`, `edge-b`), not 1px borders. Colors come from the tokens (`text-destructive`, `text-amber`, `text-purple` (muted), `text-success`,
   `bg-sidebar-primary`), never from fixed Tailwind palette colors.
@@ -235,6 +254,10 @@ the build on all three.
 - **Renderer:** `reportError` / `recordAction` from `lib/events.ts`; import `toast` from `@/lib/toast`
   (an error toast is recorded too); show an inline error with `noteShownError`. Both skip a failure
   the main process already recorded.
+- **A failure that passes by itself** (the server could not be reached, timed out, or answered 429 / 5xx to a
+  read) is a `warning`, not an error: it stays in the Log and `main.log`, but not under "Errors only", with no red
+  dot and no error toast. Background reads of mail report through `reportSyncFailure` (`main/sync-failures.ts`),
+  which picks the level. Anything the person asked for that did not happen (send, move, open) stays an error.
 - **A catch that is not a failure** (a missing logo, a value that is not a URL, a request main already
   recorded) must say why in a comment starting with `expected:`.
 - **Private text** (sender, subject) goes in `context`, never in `title` or `detail`: `context` is

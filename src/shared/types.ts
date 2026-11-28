@@ -343,6 +343,22 @@ export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const MAX_DRAFT_ATTACHMENTS = 25;
 export const MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024;
 
+/**
+ * The original of a forwarded HTML message. It is kept apart from what the user writes, because the
+ * editor would strip its layout, and joined to it when the message is sent (`shared/forward.ts`).
+ */
+export interface ForwardedMessage {
+  /** The "Forwarded message" block (from, date, subject, to), as plain text. */
+  header: string;
+  /** The original's HTML, already sanitized. Small embedded images are `data:` URLs. */
+  html: string;
+  /** The original as plain text, for the plain part of what is sent. */
+  text: string;
+  /** Who wrote the original and whether the server verified it, so the preview loads images as the message view does. */
+  from: Contact;
+  authenticated?: boolean;
+}
+
 export interface Draft {
   accountId: string;
   to: Contact[];
@@ -353,7 +369,17 @@ export interface Draft {
   html?: string;
   attachments?: DraftAttachment[];
   /** Present when replying/forwarding, so providers can thread the message. */
-  inReplyTo?: { messageId: string; nativeId: string; references: string[]; mode: "reply" | "replyAll" | "forward" };
+  inReplyTo?: {
+    messageId: string;
+    nativeId: string;
+    references: string[];
+    mode: "reply" | "replyAll" | "forward";
+    /**
+     * A forward whose `attachments` are all that goes out: none of the original's files is added by
+     * the server. Absent in forwards saved before this, which Outlook sends with the original's files.
+     */
+    ownFiles?: boolean;
+  };
 }
 
 export interface ScheduledMessage {
@@ -387,6 +413,8 @@ export interface SavedDraft {
   sendAt?: number;
   attachments?: DraftAttachment[];
   quoted?: string;
+  /** The original of a forwarded HTML message; absent for everything else (and in drafts saved before it was kept). */
+  forwarded?: ForwardedMessage;
   inReplyTo?: Draft["inReplyTo"];
   /**
    * The message in the mail server's Drafts folder this was opened from, if any. The server copy
@@ -459,6 +487,8 @@ export const MAX_SAVED_DRAFTS = 50;
 export interface AccountError {
   accountId: string;
   message: string;
+  /** The server could not be reached or was failing: it passes by itself, so it is not shown as an error. */
+  transient?: boolean;
 }
 
 /** What one list changed in one account's copy of a folder (see `ListQuery.changes`). */

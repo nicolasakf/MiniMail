@@ -787,6 +787,7 @@ export function MailApp() {
     () =>
       api.notifications.onToast(({ title, body, open }) => {
         toast(title, {
+          className: "mail-toast",
           description: body || undefined,
           ...(open ? { action: { label: "Open", onClick: () => openRequested(open) } } : {}),
         });
@@ -931,6 +932,7 @@ export function MailApp() {
     ask: askPerson,
     unsubscribe: (rows) => unsubscribeForCli(rows, unsubscribedLists, { unsubscribe: api.mail.unsubscribe, remember: recordUnsubscribed }),
     accounts: () => accounts,
+    attachmentContent: api.mail.attachmentContent,
     drafts: {
       list: listDrafts,
       save: saveDraft,
@@ -2244,7 +2246,7 @@ export function MailApp() {
   const bulkMoves = bulkActions.filter(({ action }) => MOVE_ACTIONS.has(action));
   const bulkBar =
     checked.size > 0 ? (
-      <div className="corner-squircle absolute bottom-6 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-2xl plate-1 px-3 py-2 shadow-overlay">
+      <div className="corner-squircle absolute bottom-6 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-2xl plate-1 px-3 py-2 shadow-float">
         <span className="mr-2 text-sm text-muted-foreground">{checked.size} selected</span>
         <span className="mr-1 groove-v h-5" />
         {bulkActions.filter(({ action }) => !MOVE_ACTIONS.has(action)).map(bulkButton)}
@@ -2664,6 +2666,7 @@ export function MailApp() {
             <AccountErrorToasts
               errors={errors}
               accounts={accounts}
+              empty={!loading && allThreads.length === 0}
               onRetry={() => void refresh()}
               onManage={() => openAccounts(false)}
             />

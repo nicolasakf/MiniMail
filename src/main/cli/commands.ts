@@ -20,7 +20,7 @@ import { isValidAddress, parseRecipients } from "@shared/recipients";
 import type { OpenConversationRequest } from "@shared/notifications";
 import { isEmptySearch, matchesSearch, parseSearch, type SearchLookups } from "@shared/search-query";
 import { listKey, messageUnsubscribe, unsubscribeAllowedIn } from "@shared/unsubscribe";
-import type { Account, Category, Contact, DraftAttachment, InvitationResponse, ListQuery, ListResult, MailAction, MailFolder, MessageDetail, MessageSummary, SavedDraft } from "@shared/types";
+import type { AttachmentInfo, Account, Category, Contact, DraftAttachment, InvitationResponse, ListQuery, ListResult, MailAction, MailFolder, MessageDetail, MessageSummary, SavedDraft } from "@shared/types";
 
 import { readAttachments } from "./draft-files";
 import { draftDigest, parseWhen } from "./send";
@@ -112,15 +112,20 @@ export class UndoRefs {
 export class CliDrafts {
   private readonly entries = new Map<string, { info: DraftInfo; files: number; bytes: number; attached: boolean; deleted: boolean }>();
 
-  /** Remembers a draft the CLI just wrote or changed; `added` is what it attached this time. */
-  record(info: DraftInfo, added: readonly DraftAttachment[] = []): void {
+  /**
+   * Remembers a draft the CLI just wrote or changed; `added` is what it attached this time and
+   * `carried` the files of a forwarded message it chose to include, which count the same.
+   */
+  record(info: DraftInfo, added: readonly DraftAttachment[] = [], carried: readonly AttachmentInfo[] = []): void {
     const before = this.entries.get(info.id);
-    const bytes = (before?.bytes ?? 0) + added.reduce((sum, file) => sum + Buffer.byteLength(file.contentBase64, "base64"), 0);
+    const bytes = (before?.bytes ?? 0)
+      + added.reduce((sum, file) => sum + Buffer.byteLength(file.contentBase64, "base64"), 0)
+      + carried.reduce((sum, file) => sum + file.size, 0);
     this.entries.set(info.id, {
       info,
       files: info.files.length,
       bytes,
-      attached: (before?.attached ?? false) || added.length > 0,
+      attached: (before?.attached ?? false) || added.length > 0 || carried.length > 0,
       deleted: false,
     });
   }
@@ -755,6 +760,7 @@ async function draftWrite(ctx: CliContext, command: "draft new" | "draft reply" 
   const bcc = recipientsOf(args, "bcc");
   const attachments = filesOf(args, 0, 0);
   const body = flagText(args, "body");
+  const withAttachments = args.flags["with-attachments"] === true;
   let original: MessageDetail | undefined;
   let accountId: string;
   if (mode === "new") {
@@ -764,7 +770,9 @@ async function draftWrite(ctx: CliContext, command: "draft new" | "draft reply" 
     if (!id || !parseMessageId(id)) usage(`Say which message: minimail ${command} <message-id>`);
     [original] = await ctx.backend.get([id]);
     if (!original) throw new CliError("not-found", `No message ${id}. It may have been moved or deleted.`);
-    if (await carriesCode(ctx, original)) usage("That message contains a sign-in code, which is never given to the CLI, so it cannot be replied to or forwarded from here.");
+    // A forward sends the HTML too, which can say something the plain text does not.
+    const forwardsHtml = mode === "forward" && original.html && original.text;
+    if ((await carriesCode(ctx, original)) || (forwardsHtml && (await carriesCode(ctx, { ...original, text: null })))) usage("That message contains a sign-in code, which is never given to the CLI, so it cannot be replied to or forwarded from here.");
     if (mode === "forward" && (!to || to.length === 0)) usage("Say who to forward it to: --to anna@example.com");
     accountId = original.accountId;
   }
@@ -781,9 +789,10 @@ async function draftWrite(ctx: CliContext, command: "draft new" | "draft reply" 
       ...(flagText(args, "subject") !== undefined ? { subject: flagText(args, "subject") } : {}),
       ...(body !== undefined ? { body } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(withAttachments ? { withAttachments } : {}),
     },
   });
-  if (result.draft) ctx.drafts.record(result.draft, attachments);
+  if (result.draft) ctx.drafts.record(result.draft, attachments, withAttachments ? original?.attachments : []);
   return draftAnswer(ctx, command, result);
 }
 
@@ -893,7 +902,7 @@ async function send(ctx: CliContext, args: Args) {
         cc: names(saved.cc),
         bcc: names(saved.bcc),
         subject: saved.subject.trim() || "(no subject)",
-        preview: [saved.body, saved.quoted ?? ""].filter((part) => part.trim()).join("\n\n").slice(0, 600),
+        preview: [saved.body, saved.quoted ?? "", saved.forwarded ? `${saved.forwarded.header}\n\n${saved.forwarded.text}` : ""].filter((part) => part.trim()).join("\n\n").slice(0, 600),
         files: (saved.attachments ?? []).map((file) => ({ filename: file.filename, size: Buffer.byteLength(file.contentBase64, "base64") })),
         filesFromCli,
         sendAt: at,

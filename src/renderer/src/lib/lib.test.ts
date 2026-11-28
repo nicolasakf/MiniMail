@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { Account, MessageDetail, MessageSummary } from "@shared/types";
 
-import { buildReplySeed, composeText, formatRecipients, parseRecipients } from "./compose";
+// The sanitizer needs a browser; here it only has to be seen being used.
+vi.mock("./email-html", () => ({ sanitizeEmailHtml: (html: string) => html.replace(/<script>.*<\/script>/g, "") }));
+
+import { buildReplySeed, forwardFilesProblem, loadForwardFiles, withForwardFiles, composeText, formatRecipients, parseRecipients } from "./compose";
 import { groupThreads } from "@shared/threads";
 
 import { formatListTime, initialsOf, normalizeSubject, senderHue, threadContacts } from "./format";
@@ -126,6 +129,41 @@ describe("buildReplySeed", () => {
     expect(forward.subject).toBe("Fwd: Plans");
     expect(forward.to).toEqual([]);
     expect(forward.body).toContain("Forwarded message");
+    expect(forward.forwarded).toBeUndefined();
+  });
+
+  it("attaches the original's files to a forward only when they are chosen, and says the list is complete", async () => {
+    const listed = [{ id: "2", filename: "a.pdf", contentType: "application/pdf", size: 3 }];
+    const files = await loadForwardFiles({ id: "m1", attachments: listed }, async (messageId, id) => ({
+      filename: `${messageId}-${id}.pdf`,
+      contentType: "application/pdf",
+      contentBase64: "AAAA",
+    }));
+    const seed = buildReplySeed({ ...message, attachments: listed }, "forward", accounts);
+    expect(seed.attachments).toBeUndefined();
+    expect(withForwardFiles(seed, files).attachments?.map((file) => file.filename)).toEqual(["m1-2.pdf"]);
+    expect(withForwardFiles(seed, files).inReplyTo).toMatchObject({ mode: "forward", ownFiles: true });
+    const without = withForwardFiles(seed, []);
+    expect(without.attachments).toBeUndefined();
+    expect(without.inReplyTo?.ownFiles).toBe(true);
+  });
+
+  it("says when the original's files are too much for one message", () => {
+    const file = (size: number) => ({ id: "2", filename: "a.bin", contentType: "application/octet-stream", size });
+    expect(forwardFilesProblem([file(1000)])).toBeNull();
+    expect(forwardFilesProblem([file(30 * 1024 * 1024)])).toContain("at most");
+    expect(forwardFilesProblem(Array.from({ length: 26 }, () => file(1)))).toContain("at most 25");
+  });
+
+  it("keeps the HTML of a forwarded message apart from the body, sanitized", () => {
+    const forward = buildReplySeed({ ...message, html: "<table><tr><td>Hi</td></tr></table><script>x()</script>" }, "forward", accounts);
+    expect(forward.body).toBe("");
+    expect(forward.forwarded).toMatchObject({
+      html: "<table><tr><td>Hi</td></tr></table>",
+      text: "Line one\nLine two",
+      from: { email: "sam@x.com" },
+    });
+    expect(forward.forwarded?.header).toContain("Subject: Plans");
   });
 });
 

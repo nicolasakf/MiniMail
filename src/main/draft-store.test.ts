@@ -57,6 +57,19 @@ describe("DraftStore", () => {
     expect(new DraftStore(file, fakeCipher()).list().map((d) => d.id)).toEqual(["a"]);
   });
 
+  it("opens a forward saved before the original's HTML was kept, with the original still in its body", () => {
+    const old = { ...draft("f", undefined, "FYI\n\n---------- Forwarded message ----------\nHi"), mode: "forward" as const };
+    const data = fakeCipher().encryptString(JSON.stringify([old])).toString("base64");
+    writeFileSync(file, JSON.stringify({ version: 1, data }));
+    expect(new DraftStore(file, fakeCipher()).list()).toEqual([old]);
+  });
+
+  it("keeps a forwarded original across a relaunch", () => {
+    const forwarded = { header: "Forwarded", html: "<table></table>", text: "orig", from: { name: "", email: "sam@x.com" } };
+    new DraftStore(file, fakeCipher()).save({ ...draft("g"), mode: "forward", forwarded });
+    expect(new DraftStore(file, fakeCipher()).list()[0]?.forwarded).toEqual(forwarded);
+  });
+
   it("keeps the text encrypted at rest", () => {
     new DraftStore(file, fakeCipher()).save(draft("a", undefined, "secret plans"));
     expect(readFileSync(file, "utf8")).not.toContain("secret plans");

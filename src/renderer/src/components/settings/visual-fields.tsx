@@ -66,9 +66,9 @@ export function SettingsVisualField<T extends string>({
             "corner-squircle group relative flex rounded-2xl text-left transition-[box-shadow,background-color]",
             wide ? "items-center gap-3 p-2" : cn("flex-col", size === "regular" ? "gap-2 p-2" : "gap-1.5 p-1.5"),
             // Flat until chosen; the chosen one is raised.
-            "focus-visible:outline-none focus-visible:shadow-glow data-[state=unchecked]:hover:bg-[var(--face-hover-soft)]",
-            "data-[state=checked]:plate-2 data-[state=checked]:focus-visible:shadow-raise-2-glow",
-            "disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent",
+            "focus-visible:outline-none focus-visible:shadow-glow data-[state=unchecked]:hover:plate-3 press-sink",
+            "data-[state=checked]:key-on data-[state=checked]:text-sidebar-primary",
+            "disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:shadow-none",
           )}
         >
           {option.preview}
@@ -138,8 +138,8 @@ export function SettingsTileField<T extends string>({ ariaLabel, value, options,
           <span
             className={cn(
               "corner-squircle flex size-14 items-center justify-center rounded-xl transition-[box-shadow,background-color,color]",
-              "group-focus-visible:shadow-glow group-data-[state=unchecked]:group-hover:bg-[var(--face-hover-soft)]",
-              "group-data-[state=checked]:plate-2 group-data-[state=checked]:text-sidebar-primary group-data-[state=checked]:group-focus-visible:shadow-raise-2-glow",
+              "group-focus-visible:shadow-glow group-data-[state=unchecked]:group-hover:plate-3 group-data-[state=unchecked]:group-active:shadow-pressed",
+              "group-data-[state=checked]:key-on group-data-[state=checked]:text-sidebar-primary group-data-[state=checked]:group-focus-visible:shadow-raise-2-glow group-data-[state=checked]:group-active:shadow-pressed",
             )}
           >
             {option.content}
@@ -200,8 +200,8 @@ export function SettingsMultiTileField<T extends string>({
                 "group-focus-visible:shadow-glow",
                 checked
                   ? // On, the tile is raised and its icon takes the tile's own color, so it follows each folder's tint.
-                    (option.activeClassName ?? "grain bg-sidebar-primary/[0.12] text-sidebar-primary shadow-raise-2 dark:bg-sidebar-primary/25")
-                  : "text-muted-foreground group-enabled:group-hover:bg-[var(--face-hover-soft)]",
+                    (option.activeClassName ?? "key-on text-sidebar-primary")
+                  : "text-muted-foreground group-enabled:group-hover:plate-3 group-enabled:group-active:shadow-pressed",
               )}
             >
               {option.content}

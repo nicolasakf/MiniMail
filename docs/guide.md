@@ -57,7 +57,7 @@ fresh install (no account), so the first-run setup guide opens.
   encryption. Minimize a draft to keep browsing the inbox, or open it in a separate desktop window.
   Send minimizes the message while it goes out; if the send fails, its pill turns red with a "!"
   and a toast offers to reopen it.
-  Send Later (the arrow beside Send) queues mail in Drafts and sends when MiniMail is running.
+  Send Later (the arrow beside Send) queues mail in Drafts and sends when MiniMail is running and the computer is awake and online.
 - Select mode (the pill switch) for bulk actions, search (loaded mail), light/dark/system theme.
 - Search filters: type `/` in the search box for the fields (`from:`, `to:`, `subject:`, `has:attachment`,
   `is:` unread / read / pinned / replied / priority, `in:` folder, `category:`, `account:`, `after:` and

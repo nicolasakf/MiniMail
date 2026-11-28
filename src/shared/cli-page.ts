@@ -16,6 +16,8 @@ export interface DraftCompose {
   subject?: string;
   body?: string;
   attachments?: DraftAttachment[];
+  /** A forward that includes the original's files. */
+  withAttachments?: boolean;
 }
 
 /** What `draft edit` changes: recipients and subject are replaced, the body is replaced, files are added. */

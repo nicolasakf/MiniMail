@@ -346,6 +346,41 @@ describe("Outlook change feed", () => {
     expect(inbox.count("list")).toBe(5);
   });
 
+  const dropped = () => new TypeError("fetch failed", { cause: { code: "UND_ERR_SOCKET", message: "other side closed" } });
+
+  it("reads again when the connection drops, and gives up when it keeps dropping", async () => {
+    let drops = 1;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      if (drops > 0) {
+        drops -= 1;
+        throw dropped();
+      }
+      return inbox.handle(String(input), init?.method ?? "GET");
+    });
+    await expect(launch().list("inbox", 40)).resolves.toHaveLength(40);
+
+    let calls = 0;
+    vi.stubGlobal("fetch", async () => {
+      calls += 1;
+      throw dropped();
+    });
+    await expect(launch(memoryStore()).list("archive", 40)).rejects.toThrow("fetch failed");
+    expect(calls).toBe(3);
+  });
+
+  it("never repeats a write whose connection dropped", async () => {
+    const provider = await primed();
+    let writes = 0;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      if ((init?.method ?? "GET") === "GET") return inbox.handle(String(input), "GET");
+      writes += 1;
+      throw dropped();
+    });
+    // A move may report the failure instead of throwing; either way it is sent once.
+    await provider.act("archive", "inbox", ["m1"]).catch(() => undefined);
+    expect(writes).toBe(1);
+  });
+
   it("keeps the downloaded list when the feed fails for a moment, and tries the feed again next time", async () => {
     let failing = true;
     const real = inbox.handle.bind(inbox);

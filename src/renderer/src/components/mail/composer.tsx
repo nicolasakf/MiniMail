@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 import { SignatureMenu, SignatureSheet, useSignatureLibrary, type SignatureDraft } from "./compose-library";
 import { ComposerFields } from "./composer-fields";
 import { ResizeHandles } from "./composer-resize";
-import { AttachmentList, DropOverlay, ErrorNotice, MinimizedPill, QuotedText, ScheduleNotice, SendButton } from "./composer-parts";
+import { AttachmentList, DropOverlay, ErrorNotice, ForwardedOriginal, MinimizedPill, QuotedText, ScheduleNotice, SendButton } from "./composer-parts";
 import { useComposerSession } from "./composer-session";
 import { ToolButton } from "./composer-ui";
 import { RichEditor } from "./rich-editor";
@@ -53,8 +53,8 @@ interface ComposerProps {
  * menus themselves, and each one closes on its own.
  *
  * Replies arrive with the quoted original folded under an ellipsis, and a forward carries the
- * forwarded message in its body; everything stays editable. Closing it (the close button or Esc)
- * keeps what was written as a draft.
+ * forwarded message below what is written: with its HTML layout (shown, not editable), or in the
+ * body when it is plain text. Closing it (the close button or Esc) keeps what was written as a draft.
  */
 export function Composer({ seed, accounts, onClose, detached, minimized, tray, trayBusy, onMinimizedChange }: ComposerProps) {
   // Sending minimizes the composer into the tray so the user can keep working. If it fails the
@@ -127,7 +127,7 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
         to: fields.to,
         cc: fields.cc,
         subject: fields.subject,
-        quoted: fields.quoted,
+        quoted: fields.quoted || fields.forwarded?.text || "",
         earlier: seed.earlier,
       });
       return context ? api.completion.suggest({ session: completionSession, before, after, context }) : "";
@@ -343,7 +343,7 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
               autoFocus={seed.to.length > 0}
               showToolbar={showToolbar}
               disabled={locked}
-              compact={Boolean(fields.quoted)}
+              compact={Boolean(fields.quoted || fields.forwarded)}
               toolbarHost={toolbarHost}
               onError={setError}
               onChange={(html) => { session.bodyHtml.current = html; }}
@@ -352,6 +352,9 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
               completion={completion}
             />
             {fields.quoted && <QuotedText value={fields.quoted} onChange={set.setQuoted} />}
+            {fields.forwarded && (
+              <ForwardedOriginal value={fields.forwarded} onRemove={() => { set.setForwarded(undefined); focusEditor(); }} />
+            )}
           </div>
 
           {/* Outside the scrolling text, so a long message never pushes the attachments out of sight. */}

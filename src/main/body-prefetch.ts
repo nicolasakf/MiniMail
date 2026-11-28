@@ -1,9 +1,9 @@
 import { OFFLINE_FOLDERS, prefetchSince, type OfflineFolder, type OfflineSettings } from "@shared/offline";
 import type { MailFolder, MessageSummary } from "@shared/types";
 
-import { reportError } from "./events";
 import { nativeIdOf } from "./providers/summary-cache";
-import { describeError, type MailProvider } from "./providers/types";
+import type { MailProvider } from "./providers/types";
+import { reportSyncFailure } from "./sync-failures";
 
 /**
  * Messages asked of the server at once. A batch is one command for the headers and one more per message
@@ -126,7 +126,7 @@ export class BodyPrefetcher {
   ): Promise<void> {
     if (batch.length === 1) {
       this.failed.add(`${accountId}|${folder}|${batch[0]}`);
-      reportError("sync", "Could not download a message for offline use", describeError(cause), { accountId });
+      reportSyncFailure("Could not download a message for offline use", cause, { accountId });
       return;
     }
     for (const nativeId of batch) {
@@ -135,7 +135,7 @@ export class BodyPrefetcher {
         await provider.prefetch?.(folder, [nativeId]);
       } catch (error) {
         this.failed.add(`${accountId}|${folder}|${nativeId}`);
-        reportError("sync", "Could not download a message for offline use", describeError(error), { accountId });
+        reportSyncFailure("Could not download a message for offline use", error, { accountId });
         // A failure that is not about this message (the connection) would repeat for each one: stop here.
         return;
       }

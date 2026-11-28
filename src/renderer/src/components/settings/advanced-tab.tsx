@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useUpdateState } from "@/hooks/use-update-state";
 import { api } from "@/lib/api";
-import { FOLDER_STYLE, raisedActive } from "@/lib/folder-style";
+import { FOLDER_STYLE } from "@/lib/folder-style";
 import { toast } from "@/lib/toast";
 import { runUpdateStep } from "@/lib/updates";
 
@@ -199,7 +199,7 @@ export function AdvancedTab() {
               return {
                 value: folder,
                 label,
-                activeClassName: raisedActive(folder),
+                activeClassName: FOLDER_STYLE[folder].active,
                 content: <Icon aria-hidden="true" className="size-6" />,
               };
             })}

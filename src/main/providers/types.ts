@@ -116,6 +116,18 @@ export interface MailAuth {
   accessToken?: string;
 }
 
+/** "ECONNRESET: read ECONNRESET", "UND_ERR_SOCKET: other side closed"... or "" when there is nothing to add. */
+function describeUnderlying(cause: unknown): string {
+  if (!cause || typeof cause !== "object") return "";
+  const { code, message, errors } = cause as { code?: unknown; message?: unknown; errors?: unknown };
+  const text = typeof message === "string" ? message : "";
+  // Several addresses tried at once fail as one error with no message of its own.
+  const first = !text && Array.isArray(errors) ? describeUnderlying(errors[0]) : "";
+  if (typeof code !== "string" || !code) return text || first;
+  const detail = text || first;
+  return !detail ? code : detail.includes(code) ? detail : `${code}: ${detail}`;
+}
+
 /** Turns an unknown thrown value into a message fit for the UI. */
 export function describeError(error: unknown): string {
   if (error && typeof error === "object") {
@@ -126,9 +138,12 @@ export function describeError(error: unknown): string {
     if (typeof candidate.message === "string" && candidate.message) {
       // imapflow's "Connection not available" says nothing of why; the server's goodbye does
       // (for example "Too many simultaneous connections").
-      return typeof candidate.reason === "string" && candidate.reason
-        ? `${candidate.message} (the server said: ${candidate.reason})`
-        : candidate.message;
+      if (typeof candidate.reason === "string" && candidate.reason) {
+        return `${candidate.message} (the server said: ${candidate.reason})`;
+      }
+      // Node's "fetch failed" says nothing by itself; what happened to the connection is in `cause`.
+      const cause = describeUnderlying((error as { cause?: unknown }).cause);
+      return cause && !candidate.message.includes(cause) ? `${candidate.message} (${cause})` : candidate.message;
     }
   }
   return String(error);

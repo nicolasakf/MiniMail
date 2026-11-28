@@ -173,6 +173,7 @@ export const draftSchema: z.ZodType<Draft> = z.object({
       nativeId: z.string(),
       references: z.array(z.string()),
       mode: z.enum(["reply", "replyAll", "forward"]),
+      ownFiles: z.boolean().optional(),
     })
     .optional(),
 });
@@ -197,12 +198,22 @@ export const savedDraftSchema: z.ZodType<SavedDraft> = z.object({
   bodyHtml: z.string().max(MAX_DRAFT_TEXT * 2 + Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4).optional(),
   attachments: draftFilesSchema.optional(),
   quoted: z.string().max(MAX_DRAFT_TEXT).optional(),
+  forwarded: z
+    .object({
+      header: z.string().max(20_000),
+      html: z.string().max(MAX_DRAFT_TEXT * 2 + Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4),
+      text: z.string().max(MAX_DRAFT_TEXT),
+      from: contactSchema,
+      authenticated: z.boolean().optional(),
+    })
+    .optional(),
   inReplyTo: z
     .object({
       messageId: z.string(),
       nativeId: z.string(),
       references: z.array(z.string()),
       mode: z.enum(["reply", "replyAll", "forward"]),
+      ownFiles: z.boolean().optional(),
     })
     .optional(),
   serverMessageId: z.string().min(1).max(2048).optional(),
@@ -437,7 +448,7 @@ export const codeIdsSchema = z.array(z.string()).min(1).max(30);
 
 /** What the page reports to the event journal. */
 export const eventReportSchema = z.object({
-  level: z.enum(["error", "action", "info"]),
+  level: z.enum(["error", "warning", "action", "info"]),
   area: z.string().min(1).max(40),
   title: z.string().min(1).max(MAX_EVENT_TITLE * 2),
   detail: z.string().max(MAX_EVENT_DETAIL * 2).optional(),

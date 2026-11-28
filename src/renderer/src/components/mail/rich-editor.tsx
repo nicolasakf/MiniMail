@@ -10,7 +10,7 @@ import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import StarterKit from "@tiptap/starter-kit";
 import {
-  Bold, ChevronDown, Droplet, Eraser, Heading1, Highlighter, ImagePlus, IndentDecrease,
+  Bold, Check, ChevronDown, Droplet, Eraser, Heading1, Highlighter, ImagePlus, IndentDecrease,
   IndentIncrease, Italic, Link2, List, ListOrdered, Quote, Strikethrough, Table2, Underline, X,
 } from "lucide-react";
 
@@ -199,9 +199,11 @@ function FormatTools({ editor, onError, panel, setPanel }: {
       <div className="grid grid-cols-5 gap-1 p-1">
         {values.map((color) => (
           <button key={color} type="button" aria-label={color} title={color} aria-pressed={color === selected}
-            className="corner-squircle size-6 rounded-lg shadow-raise-2 transition-shadow hover:shadow-raise-1 aria-pressed:shadow-pressed"
+            className="corner-squircle press-sink grid size-6 place-items-center rounded-lg shadow-raise-2 transition-shadow hover:shadow-raise-1"
             style={{ backgroundColor: color }} onMouseDown={(event) => event.preventDefault()}
-            onClick={() => run(() => apply(color))} />
+            onClick={() => run(() => apply(color))}>
+            {color === selected && <Check className="size-3.5 text-white mix-blend-difference" strokeWidth={3} />}
+          </button>
         ))}
       </div>
       <ToolOption onClick={() => run(reset)}>Default</ToolOption>
@@ -219,14 +221,14 @@ function FormatTools({ editor, onError, panel, setPanel }: {
           if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); submit(); }
         }}
         onChange={(event) => { setUrl(event.target.value); setUrlError(""); }}
-        className="corner-squircle rounded-[10px] bg-transparent px-2 py-1.5 shadow-raise-2 outline-none transition-shadow focus-visible:shadow-raise-2-glow" />
+        className="corner-squircle rounded-[10px] bg-transparent px-2 py-1.5 shadow-raise-2 outline-none" />
       {(panel === "image" || (editor.state.selection.empty && !state.link)) && (
         <input type="text" aria-label={panel === "image" ? "Description" : "Link text"} placeholder={panel === "image" ? "Description (optional)" : "Link text (optional)"}
           value={label} onChange={(event) => setLabel(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); submit(); }
           }}
-          className="corner-squircle rounded-[10px] bg-transparent px-2 py-1.5 shadow-raise-2 outline-none transition-shadow focus-visible:shadow-raise-2-glow" />
+          className="corner-squircle rounded-[10px] bg-transparent px-2 py-1.5 shadow-raise-2 outline-none" />
       )}
       {urlError && <p role="alert" className="text-destructive">{urlError}</p>}
       <div className="flex items-center gap-2">
@@ -290,7 +292,7 @@ function FormatTools({ editor, onError, panel, setPanel }: {
               return (
                 <button key={i} type="button" aria-label={`Insert table: ${rows} rows, ${cols} columns`}
                   className={cn("size-[15px] rounded-sm transition-shadow",
-                    rows <= tableSize[0] && cols <= tableSize[1] ? "bg-sidebar-primary/30 shadow-pressed" : "shadow-raise-3")}
+                    rows <= tableSize[0] && cols <= tableSize[1] ? "bg-sidebar-primary/30 shadow-raise-3" : "shadow-raise-3")}
                   onMouseEnter={() => setTableSize([rows, cols])} onFocus={() => setTableSize([rows, cols])}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => run(() => editor.chain().focus().insertTable({ rows, cols, withHeaderRow: false }).run())} />

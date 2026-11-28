@@ -1,6 +1,19 @@
 import type { CompletionMessage } from "@shared/completion";
-import type { Account, ComposeMode, Contact, Draft, DraftAttachment, MessageDetail } from "@shared/types";
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_DRAFT_ATTACHMENTS,
+  type Account,
+  type AttachmentInfo,
+  type ComposeMode,
+  type Contact,
+  type Draft,
+  type DraftAttachment,
+  type ForwardedMessage,
+  type MessageDetail,
+} from "@shared/types";
 
+import { sanitizeEmailHtml } from "./email-html";
+import { attachmentProblem, formatBytes } from "./composer-state";
 import { contactLabel, formatFullDate } from "./format";
 
 export type { ComposeMode };
@@ -24,6 +37,8 @@ export interface ComposeSeed {
   attachments?: DraftAttachment[];
   /** The quoted original of a reply, kept apart so it can stay collapsed under the reply. */
   quoted?: string;
+  /** The original of a forwarded HTML message, shown under what is written and sent with its layout. */
+  forwarded?: ForwardedMessage;
   inReplyTo?: Draft["inReplyTo"];
   /**
    * The earlier messages of the conversation, for the text suggestions. Not saved with a draft: a
@@ -75,8 +90,8 @@ export function newMessageSeed(accountId: string): ComposeSeed {
 }
 
 /**
- * Builds the composer contents for replying to or forwarding a message. The quoted
- * original is written into the body, so providers need no special reply handling.
+ * Builds the composer contents for replying to or forwarding a message. The original travels with
+ * the draft (quoted text, or `forwarded` for HTML), so providers need no special reply handling.
  */
 export function buildReplySeed(
   message: MessageDetail,
@@ -108,7 +123,19 @@ export function buildReplySeed(
       to: [],
       cc: [],
       subject: withPrefix(message.subject, "Fwd:"),
-      body: `\n\n${header}\n\n${original}`,
+      // A plain-text original is simply written into the body, where it can be edited.
+      ...(message.html
+        ? {
+            body: "",
+            forwarded: {
+              header,
+              html: sanitizeEmailHtml(message.html),
+              text: original,
+              from: message.from,
+              authenticated: message.authenticated,
+            },
+          }
+        : { body: `\n\n${header}\n\n${original}` }),
       inReplyTo,
     };
   }
@@ -135,6 +162,35 @@ export function buildReplySeed(
     body: "",
     quoted: `${attribution}\n${quote(original)}`,
     inReplyTo,
+  };
+}
+
+/** Why the original's files cannot all go with a forward, judged by their listed sizes; null when they can. */
+export function forwardFilesProblem(files: readonly AttachmentInfo[]): string | null {
+  if (files.length > MAX_DRAFT_ATTACHMENTS) return `A message can carry at most ${MAX_DRAFT_ATTACHMENTS} attachments.`;
+  if (files.reduce((sum, file) => sum + file.size, 0) > MAX_ATTACHMENT_BYTES) {
+    return `Attachments can total at most ${formatBytes(MAX_ATTACHMENT_BYTES)}.`;
+  }
+  return null;
+}
+
+/** Downloads the original's files, to go with its forward. Rejects when any of them cannot be had. */
+export async function loadForwardFiles(
+  message: Pick<MessageDetail, "id" | "attachments">,
+  read: (messageId: string, attachmentId: string) => Promise<DraftAttachment>,
+): Promise<DraftAttachment[]> {
+  const files = await Promise.all(message.attachments.map((file) => read(message.id, file.id)));
+  const problem = attachmentProblem(files);
+  if (problem) throw new Error(problem);
+  return files;
+}
+
+/** A forward that carries exactly these files of the original (none, for "without attachments"). */
+export function withForwardFiles(seed: ComposeSeed, files: DraftAttachment[]): ComposeSeed {
+  return {
+    ...seed,
+    ...(files.length > 0 ? { attachments: files } : {}),
+    ...(seed.inReplyTo ? { inReplyTo: { ...seed.inReplyTo, ownFiles: true } } : {}),
   };
 }
 

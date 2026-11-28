@@ -2,15 +2,18 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { CircleAlert, X } from "lucide-react";
 
-import { currentToken, entryLabel, searchContacts, type ContactEntry } from "@shared/contacts";
+import { accountLabel } from "@shared/accounts";
+import { currentToken, entryLabel, searchRecipients, type ContactEntry, type RecipientSuggestion } from "@shared/contacts";
 import { logoRequestFor } from "@shared/logos";
-import type { Contact } from "@shared/types";
+import type { Account, Contact } from "@shared/types";
 
 import { contactLabel } from "@/lib/format";
 import { isValidAddress, parseRecipients } from "@/lib/compose";
+import { CHIP_KEY } from "@/components/ui/keys";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
+import { AccountMark } from "./account-mark";
 import { SenderAvatar } from "./sender-avatar";
 
 interface RecipientFieldProps {
@@ -24,6 +27,8 @@ interface RecipientFieldProps {
   onTextChange: (text: string) => void;
   /** Everyone we have exchanged mail with, to suggest from. */
   contacts: readonly ContactEntry[];
+  /** The user's own accounts, suggested too; the contacts leave them out. */
+  accounts: readonly Account[];
   autoFocus?: boolean;
   placeholder?: string;
   /** Shown at the right of the box (the Cc / Bcc toggle). */
@@ -54,7 +59,7 @@ function hasEmail(list: readonly Contact[], email: string): boolean {
 
 /**
  * A recipient box that turns addresses into chips. Typing suggests people we have exchanged mail
- * with (those we wrote to first); Enter or Tab takes the highlighted one, a comma or space starts the next
+ * with (those we wrote to first), then the user's own accounts; Enter or Tab takes the highlighted one, a comma or space starts the next
  * address from scratch (text that is not an address becomes a red chip), and Backspace on an empty box (or on a focused chip) removes a whole chip.
  */
 export function RecipientField({
@@ -64,6 +69,7 @@ export function RecipientField({
   text,
   onTextChange,
   contacts,
+  accounts,
   autoFocus,
   placeholder,
   trailing,
@@ -83,14 +89,18 @@ export function RecipientField({
   const chosen = useMemo(() => new Set(value.map((contact) => contact.email.toLowerCase())), [value]);
   const token = currentToken(text);
   const suggestions = useMemo(
-    () => searchContacts(contacts, token, chosen),
-    [contacts, token, chosen],
+    () => searchRecipients(contacts, accounts, token, chosen),
+    [contacts, accounts, token, chosen],
   );
   const open = focused && !dismissed && suggestions.length > 0;
   const active = Math.min(highlight, suggestions.length - 1);
   const entryByEmail = useMemo(
     () => new Map(contacts.map((entry) => [entry.email, entry])),
     [contacts],
+  );
+  const accountByEmail = useMemo(
+    () => new Map(accounts.map((account) => [account.email.toLowerCase(), account])),
+    [accounts],
   );
 
   const add = (additions: readonly Contact[]): Contact[] => {
@@ -116,11 +126,16 @@ export function RecipientField({
     return tail;
   };
 
-  const pick = (entry: ContactEntry) => {
+  const pick = (suggestion: RecipientSuggestion<Account>) => {
     // Only the part after the last comma was being searched; anything before it stays as typed.
     const cut = Math.max(text.lastIndexOf(","), text.lastIndexOf(";"));
     onTextChange(cut >= 0 ? text.slice(0, cut + 1).trimEnd() : "");
-    add([{ name: entry.name, email: entry.email }]);
+    // An alias is the user's private label for an account, so it never goes into the message as a name.
+    add([
+      suggestion.kind === "own"
+        ? { name: "", email: suggestion.account.email }
+        : { name: suggestion.entry.name, email: suggestion.entry.email },
+    ]);
     setHighlight(0);
     setDismissed(false);
   };
@@ -194,6 +209,7 @@ export function RecipientField({
     >
       {value.map((contact, index) => {
         const valid = isValidAddress(contact.email);
+        const account = accountByEmail.get(contact.email.toLowerCase());
         const chip = (
         <span
           key={valid ? contact.email.toLowerCase() : undefined}
@@ -220,7 +236,9 @@ export function RecipientField({
             }
           }}
         >
-          {valid ? (
+          {account ? (
+            <AccountMark account={account} size={20} />
+          ) : valid ? (
             <RecipientAvatar contact={contact} entry={entryByEmail.get(contact.email.toLowerCase())} size={20} />
           ) : (
             <CircleAlert className="ml-1 size-4 shrink-0" aria-hidden />
@@ -230,14 +248,17 @@ export function RecipientField({
               ? contact.email
               : contact.name
                 ? contactLabel(contact)
-                : entryLabel(entryByEmail.get(contact.email.toLowerCase()) ?? contact)}
+                : account
+                  ? accountLabel(account)
+                  : entryLabel(entryByEmail.get(contact.email.toLowerCase()) ?? contact)}
           </span>
           <button
             type="button"
             tabIndex={-1}
             aria-label={`Remove ${contact.email}`}
             className={cn(
-              "flex size-4 shrink-0 items-center justify-center rounded-full transition-shadow hover:shadow-pressed hover:text-foreground",
+              "flex size-4 shrink-0 items-center justify-center hover:text-foreground",
+              CHIP_KEY,
               valid ? "text-muted-foreground" : "text-destructive",
             )}
             onClick={() => removeAt(index)}
@@ -297,11 +318,14 @@ export function RecipientField({
           aria-label={`${label} suggestions`}
           className="corner-squircle absolute left-0 top-full z-50 mt-1 max-h-64 w-full min-w-[280px] overflow-y-auto rounded-2xl plate-1 p-1.5 text-popover-foreground shadow-overlay"
         >
-          {suggestions.map((entry, index) => {
-            const contact = { name: entry.name, email: entry.email };
+          {suggestions.map((suggestion, index) => {
+            const own = suggestion.kind === "own" ? suggestion.account : undefined;
+            const email = suggestion.kind === "own" ? suggestion.account.email : suggestion.entry.email;
+            const label = suggestion.kind === "own" ? accountLabel(suggestion.account) : entryLabel(suggestion.entry);
+            const tag = suggestion.kind === "own" ? "Your account" : suggestion.entry.sentTo > 0 ? "Contacted" : null;
             return (
               <li
-                key={entry.email}
+                key={email}
                 id={`${listId}-${index}`}
                 role="option"
                 aria-selected={index === active}
@@ -312,18 +336,22 @@ export function RecipientField({
                 // Keep focus in the input, or its blur would turn the half-typed text into a chip.
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseEnter={() => setHighlight(index)}
-                onClick={() => pick(entry)}
+                onClick={() => pick(suggestion)}
               >
-                <RecipientAvatar contact={contact} entry={entry} size={26} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{entryLabel(entry)}</span>
-                  {entryLabel(entry) !== entry.email && (
-                    <span className="block truncate text-xs text-muted-foreground">{entry.email}</span>
-                  )}
-                </span>
-                {entry.sentTo > 0 && (
-                  <span className="shrink-0 text-[11px] text-muted-foreground">Contacted</span>
+                {own ? (
+                  <AccountMark account={own} size={26} />
+                ) : (
+                  <RecipientAvatar
+                    contact={{ name: suggestion.kind === "contact" ? suggestion.entry.name : "", email }}
+                    entry={suggestion.kind === "contact" ? suggestion.entry : undefined}
+                    size={26}
+                  />
                 )}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{label}</span>
+                  {label !== email && <span className="block truncate text-xs text-muted-foreground">{email}</span>}
+                </span>
+                {tag && <span className="shrink-0 text-[11px] text-muted-foreground">{tag}</span>}
               </li>
             );
           })}

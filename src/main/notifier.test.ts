@@ -44,11 +44,13 @@ function setup(initial: Partial<NotificationSettings> = {}) {
   const badge: number[] = [];
   let clock = NOW.getTime();
   let focused = false;
+  let awake = true;
   const notifier = new Notifier({
     settings: () => settings,
     list: async (folder): Promise<ListResult> => ({ messages: [...folders[folder]], errors: [] }),
     accountIds: () => ["a1"],
     focused: () => focused,
+    awake: () => awake,
     show: (notification) => {
       shown.push(notification);
     },
@@ -67,6 +69,7 @@ function setup(initial: Partial<NotificationSettings> = {}) {
     badge,
     set: (patch: Partial<NotificationSettings>) => (settings = { ...settings, ...patch }),
     focus: (value: boolean) => (focused = value),
+    sleep: (value: boolean) => (awake = !value),
     page: (value: boolean) => (pageOpen = value),
     /** Moves the clock forward and checks. */
     check: async (ms = 10_000) => {
@@ -101,6 +104,18 @@ describe("Notifier", () => {
 
     await t.check();
     expect(t.shown).toHaveLength(1); // The same message never notifies twice.
+  });
+
+  it("does not look while the computer sleeps, and tells what arrived once it wakes", async () => {
+    const t = setup();
+    await t.check();
+    t.sleep(true);
+    t.folders.inbox = [message("1")];
+    await t.check();
+    expect(t.shown).toHaveLength(0);
+    t.sleep(false);
+    await t.check();
+    expect(t.shown).toHaveLength(1);
   });
 
   it("does not notify for Spam or Trash by default", async () => {

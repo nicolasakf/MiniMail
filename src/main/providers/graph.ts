@@ -23,7 +23,8 @@ import type {
 } from "@shared/types";
 
 import { logEvent } from "../log";
-import { reportError } from "../events";
+import { reportError, reportWarning } from "../events";
+import { isDroppedConnection, isServerTrouble, reportSyncFailure } from "../sync-failures";
 import { RequestGate, type Lane } from "./request-gate";
 import { nativeIdOf, patchSummaries, type DeltaState, type SummaryStore } from "./summary-cache";
 import {
@@ -113,6 +114,17 @@ const eventMessageSchema = z.object({
     .nullish(),
 });
 
+const forwardAttachmentsSchema = z.object({
+  value: z.array(z.object({
+    id: z.string(),
+    name: z.string().nullish(),
+    isInline: z.boolean().nullish(),
+    contentId: z.string().nullish(),
+    contentBytes: z.string().nullish(),
+  })),
+  "@odata.nextLink": z.string().nullish(),
+});
+
 const attachmentFileSchema = z.object({
   name: z.string().nullish(),
   contentType: z.string().nullish(),
@@ -188,6 +200,17 @@ function toContact(recipient: z.infer<typeof recipientSchema> | null | undefined
 /** A failed Graph call, keeping the HTTP status so callers can tell "gone" from "refused". */
 /** Graph accepts file attachments up to this size in a single request. */
 const GRAPH_INLINE_ATTACHMENT_BYTES = 3 * 1024 * 1024;
+
+type GraphUpload = { name: string; contentBytes: string; isInline?: boolean } & Record<string, unknown>;
+
+/** Larger files need an upload session; say so instead of failing obscurely. */
+function checkUploadSizes(uploads: readonly GraphUpload[]): void {
+  for (const file of uploads) {
+    if ((file.contentBytes.length * 3) / 4 > GRAPH_INLINE_ATTACHMENT_BYTES) {
+      throw new Error(`"${file.name}" is over 3 MB, the limit for attachments on this account.`);
+    }
+  }
+}
 
 type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
 
@@ -282,6 +305,8 @@ const FULL_REFRESH_MS = 24 * 60 * 60_000;
 const SAVE_FEED_EVERY_MS = 5 * 60_000;
 /** Ask for large pages of the feed: its default is small, and a first round covers a whole window. */
 const FEED_PAGE = { Prefer: "odata.maxpagesize=100" };
+/** The waits before a read whose connection dropped is made again. */
+const DROPPED_PAUSES_MS = [500, 2_000];
 /** One request that has not answered by now is abandoned, so nothing waits on it indefinitely. */
 const REQUEST_TIMEOUT_MS = 20_000;
 /** Messages of one conversation downloaded at a time. */
@@ -544,7 +569,7 @@ export class GraphProvider implements MailProvider {
       logEvent("graph", `Outlook did not accept a change feed for ${folder}; it is downloaded in full each time`, "info");
     }
     // A failed request was recorded where it happened; anything else (a timeout, an odd answer) is recorded here.
-    if (!(error instanceof GraphError)) reportError("sync", `Could not read the change feed of ${folder}`, error);
+    if (!(error instanceof GraphError)) reportSyncFailure(`Could not read the change feed of ${folder}`, error);
   }
 
   /** The feed of a folder: this session's, else the one saved by a previous launch. */
@@ -925,12 +950,6 @@ export class GraphProvider implements MailProvider {
       bccRecipients: recipients(draft.bcc),
     };
     const files = draft.attachments ?? [];
-    for (const file of files) {
-      // Larger files need an upload session; say so instead of failing obscurely.
-      if ((file.contentBase64.length * 3) / 4 > GRAPH_INLINE_ATTACHMENT_BYTES) {
-        throw new Error(`"${file.filename}" is over 3 MB, the limit for attachments on this account.`);
-      }
-    }
     const attachments = files.map((file) => ({
       "@odata.type": "#microsoft.graph.fileAttachment",
       name: file.filename,
@@ -939,7 +958,11 @@ export class GraphProvider implements MailProvider {
       ...(file.contentId ? { contentId: file.contentId, isInline: true } : {}),
     }));
 
+    // A forward draft already holds the original's files, so those are not uploaded and have no size limit.
+    const mayAlreadyBeThere = draft.inReplyTo?.mode === "forward" && draft.inReplyTo.ownFiles;
+    if (!mayAlreadyBeThere) checkUploadSizes(attachments);
     if (draft.inReplyTo && (await this.sendAsReply(draft.inReplyTo, message, attachments))) return;
+    checkUploadSizes(attachments);
     await this.request("POST", "/me/sendMail", {
       message: attachments.length > 0 ? { ...message, attachments } : message,
       saveToSentItems: true,
@@ -954,7 +977,7 @@ export class GraphProvider implements MailProvider {
   private async sendAsReply(
     inReplyTo: NonNullable<Draft["inReplyTo"]>,
     message: Record<string, unknown>,
-    attachments: Record<string, unknown>[] = [],
+    attachments: GraphUpload[] = [],
   ): Promise<boolean> {
     // The composer passes the app's message id; Graph wants its own.
     const originalId = parseMessageId(inReplyTo.nativeId)?.nativeId ?? inReplyTo.nativeId;
@@ -975,7 +998,11 @@ export class GraphProvider implements MailProvider {
     try {
       // The composer already wrote the quoted original into the text, so it replaces Graph's own.
       await this.request("PATCH", draftPath, message);
-      for (const attachment of attachments) {
+      const uploads = inReplyTo.mode === "forward"
+        ? await this.settleForwardFiles(draftPath, message, attachments, inReplyTo.ownFiles === true)
+        : attachments;
+      checkUploadSizes(uploads);
+      for (const attachment of uploads) {
         await this.request("POST", `${draftPath}/attachments`, attachment);
       }
       await this.request("POST", `${draftPath}/send`);
@@ -987,6 +1014,49 @@ export class GraphProvider implements MailProvider {
 
     if (inReplyTo.mode !== "forward") this.markAnswered(originalId);
     return true;
+  }
+
+  /**
+   * A forward draft starts with the original's files and embedded images. With `ownFiles`, the message's
+   * attachments are the whole list: a file the draft already holds stays (and is not uploaded again),
+   * every other one is removed. Images the new body no longer refers to are removed either way, as
+   * they would go out twice. Returns the attachments that still have to be uploaded.
+   */
+  private async settleForwardFiles(
+    draftPath: string,
+    message: Record<string, unknown>,
+    uploads: GraphUpload[],
+    ownFiles: boolean,
+  ): Promise<GraphUpload[]> {
+    const body = message.body as { contentType: string; content: string };
+    if (!ownFiles && body.contentType !== "HTML") return uploads;
+    const waiting = [...uploads];
+    try {
+      const remove: string[] = [];
+      let next: string | null = `${draftPath}/attachments`;
+      while (next) {
+        const page: z.infer<typeof forwardAttachmentsSchema> = forwardAttachmentsSchema.parse(await this.request("GET", next));
+        for (const file of page.value) {
+          if (file.isInline) {
+            const cid = file.contentId?.replace(/^<|>$/g, "");
+            if (cid && body.contentType === "HTML" && !body.content.includes(`cid:${cid}`)) remove.push(file.id);
+            continue;
+          }
+          if (!ownFiles) continue;
+          const same = waiting.findIndex((upload) => !upload.isInline && upload.name === file.name && upload.contentBytes === file.contentBytes);
+          if (same >= 0) waiting.splice(same, 1);
+          else remove.push(file.id);
+        }
+        next = this.relativeLink(page["@odata.nextLink"]);
+      }
+      for (const id of remove) await this.request("DELETE", `${draftPath}/attachments/${encodeURIComponent(id)}`);
+    } catch (error) {
+      // A file the person left out must never go out, so the send fails.
+      if (ownFiles) throw error;
+      // Otherwise the message is complete, only with a spare copy of an image, so it is sent anyway.
+      reportError("send", "Could not remove spare images from a forwarded message", error);
+    }
+    return waiting;
   }
 
   /** Shows the reply mark at once instead of waiting for the next refresh. */
@@ -1085,11 +1155,11 @@ export class GraphProvider implements MailProvider {
     const started = Date.now();
     try {
       for (let attempt = 0; ; attempt += 1) {
-        const token = await this.getAccessToken();
-        // Only the call itself holds a place at the gate, not the wait before it is tried again.
-        const { response, text } = await this.gate.run(lane, () =>
-          this.exchange(method, path, body, extraHeaders, token),
-        );
+        const { response, text } = await this.throughDrops(method, path, async () => {
+          const token = await this.getAccessToken();
+          // Only the call itself holds a place at the gate, not the wait before it is tried again.
+          return this.gate.run(lane, () => this.exchange(method, path, body, extraHeaders, token));
+        });
         // A throttled call was not carried out, so any method can go again; a failing server may
         // have carried it out, so only reads are repeated. Graph answers a transient backend fault
         // with a bare 500 `UnknownError`, so that is retried like a 502/503/504.
@@ -1128,6 +1198,28 @@ export class GraphProvider implements MailProvider {
     }
   }
 
+  /**
+   * A read whose connection broke before the answer arrived is made again: a line left over from
+   * before a sleep or a network change fails once and then works. A write may have been carried
+   * out, so it is never repeated.
+   */
+  private async throughDrops<T>(method: HttpMethod, path: string, call: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await call();
+      } catch (error) {
+        const pause = DROPPED_PAUSES_MS[attempt];
+        if (method !== "GET" || pause === undefined || !isDroppedConnection(error)) throw error;
+        logEvent(
+          "graph",
+          `${method} ${describePath(path)} -> ${describeError(error)}, retry ${attempt + 1}/${DROPPED_PAUSES_MS.length} in ${pause / 1000}s`,
+          "info",
+        );
+        await this.wait(pause);
+      }
+    }
+  }
+
   /** One call to Graph, read to the end: the connection counts against the mailbox's limit until then. */
   private async exchange(
     method: HttpMethod,
@@ -1157,7 +1249,9 @@ export class GraphProvider implements MailProvider {
       const message = reason
         ? [code, reason].filter(Boolean).join(": ")
         : `${code ?? "Error"} (HTTP ${response.status})`;
-      reportError(
+      // A read that met a busy or failing server is read again at the next sync; a write is lost.
+      const report = method === "GET" && isServerTrouble(response.status) ? reportWarning : reportError;
+      report(
         "sync",
         `Outlook request failed: ${method} ${describePath(path)}`,
         `HTTP ${response.status} ${code ?? "no code"}${reason ? `: ${reason}` : ""}`,

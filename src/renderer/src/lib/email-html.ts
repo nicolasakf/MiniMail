@@ -1,3 +1,35 @@
+import DOMPurify from "dompurify";
+
+/**
+ * Removes anything that can run code or navigate. Scripts would be blocked by the
+ * frame's sandbox and CSP anyway; stripping them here is defense in depth.
+ */
+export function sanitizeEmailHtml(html: string): string {
+  return DOMPurify.sanitize(html, {
+    ADD_TAGS: ["style"],
+    FORBID_TAGS: [
+      "script",
+      "iframe",
+      "object",
+      "embed",
+      "link",
+      "meta",
+      "base",
+      // Form controls could fake a login box inside a message.
+      "form",
+      "input",
+      "button",
+      "textarea",
+      "select",
+      "option",
+    ],
+    FORBID_ATTR: ["srcset"],
+    ALLOW_DATA_ATTR: false,
+    // Keeps leading <style> blocks, which the HTML parser would otherwise hoist out of the body.
+    FORCE_BODY: true,
+  });
+}
+
 /**
  * The frame always paints a white page, but Chromium evaluates `prefers-color-scheme` inside it
  * from the app's theme. In dark mode, senders' dark-mode rules (light text meant for a dark page)

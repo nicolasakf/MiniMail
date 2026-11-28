@@ -12,6 +12,8 @@ import {
 } from "@shared/types";
 
 import { api } from "@/lib/api";
+import { composeForward } from "@shared/forward";
+
 import { composeText, type ComposeSeed } from "@/lib/compose";
 import {
   attachmentBytes,
@@ -91,6 +93,7 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
   const [subject, setSubject] = useState(seed.subject);
   const [sendAt, setSendAt] = useState(seed.sendAt);
   const [quoted, setQuoted] = useState(seed.quoted ?? "");
+  const [forwarded, setForwarded] = useState(seed.forwarded);
   const [attachments, setAttachments] = useState<DraftAttachment[]>(seed.attachments ?? []);
   const [error, setError] = useState<string | null>(null);
   const [phase, setPhase] = useState<ComposerPhase>("idle");
@@ -109,7 +112,7 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
 
   // The handlers below run long after the render that created them (a save awaits the disk), so
   // they read the newest values from here instead of the ones they were created with.
-  const current = { accountId, to, cc, bcc, toText, ccText, bccText, subject, quoted, sendAt, attachments };
+  const current = { accountId, to, cc, bcc, toText, ccText, bccText, subject, quoted, forwarded, sendAt, attachments };
   const latest = useRef(current);
   useLayoutEffect(() => {
     latest.current = current;
@@ -224,7 +227,9 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     if (problem) return setError(problem);
 
     const rich = fields.bodyHtml === undefined ? null : prepareRichBody(fields.bodyHtml, fields.quoted);
-    const files = [...fields.attachments, ...(rich?.inline ?? [])];
+    const forward = fields.forwarded ? composeForward(readBodyText(), rich?.html, fields.forwarded) : null;
+    const html = forward?.html ?? rich?.html;
+    const files = [...fields.attachments, ...(rich?.inline ?? []), ...(forward?.inline ?? [])];
     const fileProblem = attachmentProblem(files);
     if (fileProblem) return setError(fileProblem);
     const draft: Draft = {
@@ -233,8 +238,8 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
       cc: recipients.cc,
       bcc: recipients.bcc,
       subject: fields.subject.trim() || "(no subject)",
-      text: composeText(readBodyText(), fields.quoted),
-      ...(rich ? { html: rich.html } : {}),
+      text: forward?.text ?? composeText(readBodyText(), fields.quoted),
+      ...(html ? { html } : {}),
       ...(files.length ? { attachments: files } : {}),
       inReplyTo: seed.inReplyTo,
     };
@@ -321,8 +326,8 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
   }, []);
 
   return {
-    fields: { accountId, to, cc, bcc, toText, ccText, bccText, showCc, showBcc, subject, sendAt, quoted, attachments },
-    set: { setAccountId, setTo, setCc, setBcc, setToText, setCcText, setBccText, setShowCc, setShowBcc, setSubject, setSendAt, setQuoted },
+    fields: { accountId, to, cc, bcc, toText, ccText, bccText, showCc, showBcc, subject, sendAt, quoted, forwarded, attachments },
+    set: { setAccountId, setTo, setCc, setBcc, setToText, setCcText, setBccText, setShowCc, setShowBcc, setSubject, setSendAt, setQuoted, setForwarded },
     bodyHtml,
     error,
     setError,

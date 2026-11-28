@@ -85,6 +85,7 @@ function deps(): import("./cli-page").PageDeps {
     ask: async () => decision,
     unsubscribe: async (rows) => unsubscribed(rows.length),
     accounts: () => [{ id: "a", provider: "imap", email: "me@example.com", displayName: "Me" } as unknown as Account],
+    attachmentContent: async (_messageId, id) => ({ filename: "a.pdf", contentType: "application/pdf", contentBase64: btoa(id) }),
     drafts: {
       list: () => stored,
       save: async (draft) => {
@@ -302,6 +303,17 @@ describe("drafts", () => {
     );
     expect(stored[0]!.to.map((contact) => contact.email)).toEqual(["anna@example.com", "bob@example.com"]);
     expect(stored[0]!.cc.map((contact) => contact.email)).toEqual(["cy@example.com", "dee@example.com"]);
+  });
+
+  it("forwards the original's files only when asked to", async () => {
+    const withFile = { ...original(), attachments: [{ id: "2", filename: "a.pdf", contentType: "application/pdf", size: 3 }] };
+    const compose = { mode: "forward" as const, accountId: "a", original: withFile, to: [{ name: "", email: "dee@example.com" }] };
+    await page.handlePageRequest({ kind: "draft", op: "create", compose }, deps());
+    expect(stored[0]!.attachments).toBeUndefined();
+    expect(stored[0]!.inReplyTo?.ownFiles).toBe(true);
+    stored.length = 0;
+    await page.handlePageRequest({ kind: "draft", op: "create", compose: { ...compose, withAttachments: true } }, deps());
+    expect(stored[0]!.attachments?.map((file) => file.filename)).toEqual(["a.pdf"]);
   });
 
   it("builds a forward with what was written above the forwarded message, to the people named", async () => {

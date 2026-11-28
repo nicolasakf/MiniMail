@@ -66,6 +66,24 @@ describe("scheduled delivery", () => {
     reopened.stop();
   });
 
+  it("keeps what is due until the computer is ready, then sends it once", async () => {
+    const { send, restore, remove, notify } = fixture();
+    let ready = false;
+    const queue = new ComposeDelivery(join(folder, "delivery"), cipher, send, restore, remove, notify, () => {}, () => ready);
+    queue.schedule(record, draft, Date.now() + 1);
+    queue.start();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(send).not.toHaveBeenCalled();
+    expect(queue.list()).toEqual([expect.objectContaining({ status: "scheduled" })]);
+
+    ready = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(send).toHaveBeenCalledExactlyOnceWith(draft);
+    expect(queue.list()).toEqual([]);
+    expect(notify).not.toHaveBeenCalled();
+    queue.stop();
+  });
+
   it("holds an unconfirmed delivery for review without sending it again", async () => {
     const { send, restore, make } = fixture();
     send.mockRejectedValueOnce(new Error("Connection closed"));

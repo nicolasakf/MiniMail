@@ -32,6 +32,8 @@ export class ComposeDelivery {
     private readonly removeDraft: (id: string) => void,
     private readonly notify: (title: string, body: string) => void,
     private readonly changed: () => void,
+    /** False while the computer sleeps or is offline: what is due then waits. */
+    private readonly ready: () => boolean = () => true,
   ) {
     try {
       if (existsSync(path)) {
@@ -106,7 +108,8 @@ export class ComposeDelivery {
     if (this.running || this.loadError) return;
     this.running = true;
     try {
-      for (;;) {
+      // Asked before each message: one cut off by a sleep may or may not have gone out.
+      while (this.ready()) {
         const entry = this.state.pending.find((item) => item.status === "scheduled" && item.sendAt <= Date.now());
         if (!entry) break;
         const { draft, record } = entry;

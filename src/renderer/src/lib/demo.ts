@@ -58,6 +58,7 @@ const ME_GMAIL: Account = {
   provider: "gmail",
   email: "alex.morgan@gmail.com",
   displayName: "Alex Morgan",
+  alias: "Personal",
   auth: "oauth",
   hue: 210,
 };
@@ -66,6 +67,7 @@ const ME_UNIVERSITY: Account = {
   provider: "outlook",
   email: "alex@university.example",
   displayName: "Alex Morgan",
+  alias: "University",
   auth: "oauth",
   hue: 150,
   outlookKind: "work-school",
@@ -75,6 +77,7 @@ const ME_ZOHO: Account = {
   provider: "zoho",
   email: "alex@acme.example",
   displayName: "Alex Morgan",
+  alias: "Work",
   auth: "password",
   hue: 30,
   zohoRegion: "com",
@@ -292,6 +295,18 @@ function categoryBacklog(): Seed[] {
         person("Slow Mail", "letters@slowmail.example"),
       ],
       subjects: ["This week in review", "Five things worth reading", "A short note from the editor", "The long read"],
+    },
+    {
+      signal: "newsletter",
+      count: 45,
+      senders: [
+        person("Fabrikam Outlet", "deals@fabrikam-outlet.example"),
+        person("Contoso Travel", "offers@contoso-travel.example"),
+        person("Wingtip Toys", "hello@wingtiptoys.example"),
+        person("Litware Coffee", "news@litware-coffee.example"),
+        person("Adventure Works", "gear@adventure-works.example"),
+      ],
+      subjects: ["Weekend sale: 25% off", "New arrivals you'll love", "Last chance: free shipping", "Members' deals are back"],
     },
     {
       signal: "invitation",
@@ -737,6 +752,60 @@ function seedMessages(): MessageDetail[] {
       html: NEWSLETTER_HTML("Notes from a small garden", "What a balcony taught one writer about patience, light and tomatoes."),
     },
 
+    // --- Ads ------------------------------------------------------------------------
+    {
+      key: "ad-1",
+      account: ME_GMAIL,
+      from: person("Fabrikam Outlet", "deals@fabrikam-outlet.example"),
+      subject: "Black Friday week: 40% off everything",
+      date: at(0, 8, 15),
+      unread: true,
+      signal: "newsletter",
+      html: NEWSLETTER_HTML("40% off everything", "Our biggest sale of the year starts today. Shop jackets, boots and bags before they are gone."),
+      text: "Our biggest sale of the year starts today. Shop jackets, boots and bags before they are gone.",
+    },
+    {
+      key: "ad-2",
+      account: ME_GMAIL,
+      from: person("Contoso Travel", "offers@contoso-travel.example"),
+      subject: "Flights to Lisbon from $89: offer ends Sunday",
+      date: at(1, 11, 40),
+      signal: "newsletter",
+      html: NEWSLETTER_HTML("Lisbon from $89", "Sun, tiles and pastel de nata. Book by Sunday for our lowest fares of the season."),
+      text: "Sun, tiles and pastel de nata. Book by Sunday for our lowest fares of the season.",
+    },
+    {
+      key: "ad-3",
+      account: ME_ZOHO,
+      from: person("Wingtip Toys", "hello@wingtiptoys.example"),
+      subject: "Last chance: free shipping ends tonight",
+      date: at(1, 17, 5),
+      unread: true,
+      signal: "newsletter",
+      html: NEWSLETTER_HTML("Free shipping ends tonight", "Order before midnight and your gifts ship free."),
+      text: "Order before midnight and your gifts ship free.",
+    },
+    {
+      key: "ad-4",
+      account: ME_GMAIL,
+      from: person("Litware Coffee", "news@litware-coffee.example"),
+      subject: "Your cart misses you: 15% off inside",
+      date: at(2, 10, 30),
+      signal: "newsletter",
+      html: NEWSLETTER_HTML("15% off your cart", "The beans you picked are still waiting. Use the code inside at checkout."),
+      text: "The beans you picked are still waiting. Use the code inside at checkout.",
+    },
+    {
+      key: "ad-5",
+      account: ME_GMAIL,
+      from: person("Adventure Works", "gear@adventure-works.example"),
+      subject: "New arrivals for winter trails",
+      date: at(3, 9, 0),
+      signal: "newsletter",
+      html: NEWSLETTER_HTML("New for winter trails", "Warm layers, grippy soles and a headlamp that lasts all night."),
+      text: "Warm layers, grippy soles and a headlamp that lasts all night.",
+    },
+
     // --- Invitations ---------------------------------------------------------------
     {
       key: "invite-4",
@@ -830,6 +899,34 @@ function seedMessages(): MessageDetail[] {
       text: "Congratulations! Open the attached form and send us your details to claim your prize.",
     },
     {
+      key: "spam-2",
+      folder: "spam",
+      account: ME_GMAIL,
+      from: person("Sam Okafor", "sam.okafor@fabrikam-talent.example"),
+      subject: "Interview next week: does Tuesday work?",
+      date: at(1, 15, 20),
+      unread: true,
+      text: "Hi Alex, thanks for applying for the product designer role. We would love to meet you next week. Does Tuesday at 10am work for you?",
+    },
+    {
+      key: "spam-3",
+      folder: "spam",
+      account: ME_GMAIL,
+      from: person("Account Security", "alert@acc0unt-verify.example"),
+      subject: "Your account will be suspended in 24 hours",
+      date: at(0, 4, 40),
+      text: "We noticed unusual activity. Confirm your password at the link below or lose access to your account.",
+    },
+    {
+      key: "spam-4",
+      folder: "spam",
+      account: ME_ZOHO,
+      from: person("Quick Coin", "profit@quickcoin.example"),
+      subject: "Turn $250 into $10,000 this month",
+      date: at(2, 2, 5),
+      text: "Our members doubled their savings in weeks. Reply now to reserve your spot.",
+    },
+    {
       key: "response-1",
       account: ME_UNIVERSITY,
       from: person("Marcus Chen", "marcus.chen@example.com"),
@@ -905,10 +1002,13 @@ function seedMessages(): MessageDetail[] {
 const BUILT_IN_IDS = new Set(defaultCategories().map((category) => category.id));
 const CODE_PATTERN = /(verification|security|login|sign[- ]?in|one[- ]time|confirmation) code|magic link/i;
 const RECEIPT_PATTERN = /\b(receipt|invoice|payment confirmation|your tickets)\b/i;
+/** Mail that sells: in the demo, bulk mail whose subject offers a sale, a deal or new stock. */
+const AD_PATTERN = /% off|\bsale\b|\bdeals?\b|\boffers?\b|free shipping|new arrivals|your cart/i;
 
 /**
  * Stand-in for the Jev classifier, which needs a real gateway key: verification wording, then a
- * word from a custom category's name, then receipt wording, then the header-based guess. Good enough to show the UI.
+ * word from a custom category's name, then receipt wording, then sales wording in bulk mail (Ads), then the header-based
+ * guess. Good enough to show the UI.
  */
 function demoCategoryId(message: MessageSummary, categories: readonly Category[]): string | null {
   if (message.folder === "sent" || message.folder === "drafts") return null;
@@ -931,6 +1031,13 @@ function demoCategoryId(message: MessageSummary, categories: readonly Category[]
     categories.some((category) => category.id === "receipts")
   ) {
     return "receipts";
+  }
+  if (
+    message.signal === "newsletter" &&
+    AD_PATTERN.test(message.subject) &&
+    categories.some((category) => category.id === "ads")
+  ) {
+    return "ads";
   }
   return ruleBasedCategoryId(message.signal, categories);
 }

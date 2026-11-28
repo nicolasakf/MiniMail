@@ -54,6 +54,12 @@ export function reportError(area: string, title: string, cause?: unknown, extras
   reportEvent({ level: "error", area, title, detail: describeCause(cause), ...extras });
 }
 
+/** Something failed that passes by itself: kept in the Log, but not shown as an error. */
+export function reportWarning(area: string, title: string, cause?: unknown, extras: EventExtras = {}): void {
+  if (typeof cause === "object" && cause !== null) reported.add(cause);
+  reportEvent({ level: "warning", area, title, detail: describeCause(cause), ...extras });
+}
+
 /** The user (or the app on their behalf) did something. */
 export function recordAction(area: string, title: string, detail = "", extras: EventExtras = {}): void {
   reportEvent({ level: "action", area, title, detail, ...extras });

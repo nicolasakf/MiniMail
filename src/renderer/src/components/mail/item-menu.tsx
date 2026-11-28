@@ -253,7 +253,7 @@ export function ItemMenu({ x, y, entries, onClose }: ItemMenuProps) {
           // cmdk only reports the highlighted entry when the list is controlled.
           value={highlighted}
           onValueChange={setHighlighted}
-          className="[&_[cmdk-input-wrapper]]:mx-1.5 [&_[cmdk-input-wrapper]]:mt-1.5 [&_[cmdk-input-wrapper]]:rounded-xl [&_[cmdk-input-wrapper]]:px-3 [&_[cmdk-input-wrapper]]:shadow-raise-2 [&_[cmdk-input-wrapper]]:transition-shadow [&_[cmdk-input-wrapper]:focus-within]:shadow-raise-2-glow [&_[cmdk-input-wrapper]_svg]:size-3.5"
+          className="[&_[cmdk-input-wrapper]]:mx-1.5 [&_[cmdk-input-wrapper]]:mt-1.5 [&_[cmdk-input-wrapper]]:rounded-xl [&_[cmdk-input-wrapper]]:px-3 [&_[cmdk-input-wrapper]]:shadow-raise-2 [&_[cmdk-input-wrapper]_svg]:size-3.5"
         >
           <CommandInput
             ref={inputRef}

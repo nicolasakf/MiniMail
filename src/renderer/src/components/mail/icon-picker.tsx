@@ -79,7 +79,7 @@ export function IconPicker({ value, hue, onChange, label }: IconPickerProps) {
                   "flex size-8 items-center justify-center rounded-[10px] text-muted-foreground outline-none hover:text-foreground",
                   FLAT_KEY_IN,
                   "text-muted-foreground",
-                  name === value && "shadow-pressed text-sidebar-primary hover:text-sidebar-primary",
+                  name === value && "key-on text-sidebar-primary hover:text-sidebar-primary",
                 )}
               >
                 <CategoryIcon icon={name} className="size-4" />

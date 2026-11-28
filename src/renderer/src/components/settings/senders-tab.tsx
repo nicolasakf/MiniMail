@@ -32,7 +32,7 @@ import type { Account, Contact } from "@shared/types";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { FLAT_KEY } from "@/components/ui/keys";
+import { CHIP_KEY, FLAT_KEY } from "@/components/ui/keys";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNotificationSettings } from "@/hooks/use-notification-settings";
 import { useBlockList } from "@/lib/blocklist";
@@ -68,28 +68,28 @@ const STATUS: Record<SenderStatus, StatusInfo> = {
     adjective: "priority",
     icon: Zap,
     info: "Shows mail from these senders and domains on the Priority card while it is unread.",
-    on: "grain shadow-raise-2 bg-amber/15 text-amber hover:bg-amber/15",
+    on: "key-on text-amber",
   },
   muted: {
     name: "Mute",
     adjective: "muted",
     icon: BellOff,
     info: "Stops notifications for mail from these senders and domains.",
-    on: "grain shadow-raise-2 bg-purple/15 text-purple hover:bg-purple/15",
+    on: "key-on text-purple",
   },
   blocked: {
     name: "Block",
     adjective: "blocked",
     icon: ShieldBan,
     info: "Moves mail from these senders and domains to the Trash.",
-    on: "grain shadow-raise-2 bg-destructive/15 text-destructive hover:bg-destructive/15",
+    on: "key-on text-destructive",
   },
 };
 
 /** The filter chips name the lists, not the actions: "Muted", not "Mute". */
 /** Colors of the chip of the list being shown: raised, lightly tinted like the switch of the same list. */
 const FILTER_ON: Record<SenderFilter, string> = {
-  all: "grain shadow-raise-2 bg-sidebar-primary/15 text-sidebar-primary hover:bg-sidebar-primary/15",
+  all: "key-on text-sidebar-primary",
   priority: STATUS.priority.on,
   muted: STATUS.muted.on,
   blocked: STATUS.blocked.on,
@@ -343,7 +343,7 @@ function AddBox({
         <div className="relative min-w-[16rem] flex-1">
           {/* Clicking the empty part of the box types into it, like a plain input would. */}
           <div
-            className="corner-squircle flex min-h-10 flex-wrap items-center gap-1.5 rounded-xl bg-transparent px-2 py-1 shadow-raise-2 transition-shadow focus-within:shadow-raise-2-glow"
+            className="corner-squircle flex min-h-10 flex-wrap items-center gap-1.5 rounded-xl bg-transparent px-2 py-1 shadow-raise-2"
             aria-invalid={problems.length > 0}
             onMouseDown={(event) => {
               if (event.target === event.currentTarget) {
@@ -381,7 +381,8 @@ function AddBox({
                     tabIndex={-1}
                     aria-label={`Remove ${chip.label}`}
                     className={cn(
-                      "flex size-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/15 hover:text-foreground",
+                      "flex size-4 shrink-0 items-center justify-center hover:text-foreground",
+                      CHIP_KEY,
                       valid ? "text-muted-foreground" : "text-destructive",
                     )}
                     onClick={() => removeAt(index)}
@@ -719,9 +720,9 @@ export function SendersTab({ accounts }: { accounts: readonly Account[] }) {
       ) : found.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">Nothing matches.</p>
       ) : (
-        <ul aria-label="Senders and domains" className="border-t">
+        <ul aria-label="Senders and domains" className="edge-t">
           {visible.map((row) => (
-            <li key={row.label} className="flex items-center gap-3 border-b py-2">
+            <li key={row.label} className="edge-b flex items-center gap-3 py-2">
               <EntryAvatar entry={row} signals={signals} size={32} />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium">{row.label}</p>

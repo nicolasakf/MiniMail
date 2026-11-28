@@ -102,6 +102,7 @@ export function ComposerFields({ session, accounts, focusTo }: {
           text={fields.toText}
           onTextChange={set.setToText}
           contacts={contacts}
+          accounts={accounts}
           autoFocus={focusTo}
           placeholder="name@example.com"
           trailing={
@@ -120,13 +121,13 @@ export function ComposerFields({ session, accounts, focusTo }: {
       {fields.showCc && (
         <FieldRow label="Cc">
           <RecipientField label="Cc" value={fields.cc} onChange={set.setCc} text={fields.ccText}
-            onTextChange={set.setCcText} contacts={contacts} autoFocus={revealed === "cc"} />
+            onTextChange={set.setCcText} contacts={contacts} accounts={accounts} autoFocus={revealed === "cc"} />
         </FieldRow>
       )}
       {fields.showBcc && (
         <FieldRow label="Bcc">
           <RecipientField label="Bcc" value={fields.bcc} onChange={set.setBcc} text={fields.bccText}
-            onTextChange={set.setBccText} contacts={contacts} autoFocus={revealed === "bcc"} />
+            onTextChange={set.setBccText} contacts={contacts} accounts={accounts} autoFocus={revealed === "bcc"} />
         </FieldRow>
       )}
 

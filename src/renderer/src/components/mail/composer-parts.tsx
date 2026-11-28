@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 
 import { AlertCircle, CalendarClock, ChevronDown, Clock3, Ellipsis, Loader2, Paperclip, Send, X } from "lucide-react";
 
-import type { DraftAttachment } from "@shared/types";
+import type { DraftAttachment, ForwardedMessage } from "@shared/types";
 
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
@@ -18,9 +18,10 @@ import { FileIcon } from "@/components/ui/file-icon";
 import { attachmentBytes, formatBytes } from "@/lib/composer-state";
 import { composeTimeLabel, joinMoment, sendLaterOptions, sendTimeHint, splitMoment } from "@/lib/send-later";
 import { cn } from "@/lib/utils";
-import { FLAT_KEY, FLAT_KEY_IN } from "@/components/ui/keys";
+import { CHIP_KEY, FLAT_KEY, FLAT_KEY_IN } from "@/components/ui/keys";
 
 import { ToolButton } from "./composer-ui";
+import { MessageBody } from "./message-body";
 
 /** The times Send Later offers, worked out when the menu opens so "in one hour" is never stale. */
 function SendLaterItems({ sendAt, onSchedule, onClear, onPick }: {
@@ -46,6 +47,10 @@ function SendLaterItems({ sendAt, onSchedule, onClear, onPick }: {
   );
 }
 
+/** Each half of the Send key: it brightens like Compose when pointed at and sinks while held. */
+const SEND_HALF =
+  "outline-none transition-[box-shadow,filter] hover:brightness-110 focus-visible:brightness-110 active:shadow-pressed disabled:pointer-events-none disabled:opacity-60";
+
 /** Send (or Schedule), with the Send Later choices behind its arrow. */
 export function SendButton({ sendAt, sending, disabled, canSchedule, onSend, onSchedule, onClear, onPick }: {
   sendAt: number | undefined;
@@ -61,26 +66,27 @@ export function SendButton({ sendAt, sending, disabled, canSchedule, onSend, onS
   const picking = useRef(false);
   const label = sendAt ? "Schedule" : "Send";
   return (
-    <div className="corner-squircle grain inline-flex h-9 shrink-0 items-stretch overflow-hidden rounded-xl bg-sidebar-primary text-sidebar-primary-foreground shadow-raise-1">
+    <div className="corner-squircle grain inline-flex h-9 shrink-0 items-stretch overflow-hidden rounded-xl bg-sidebar-primary text-sidebar-primary-foreground shadow-raise-1 has-[:focus-visible]:shadow-raise-1-glow">
       <button
         type="button"
         disabled={disabled}
         title={`${label} (⌘↵)`}
         onClick={onSend}
-        className="inline-flex items-center gap-2 pl-3.5 pr-3 text-sm font-medium outline-none transition-colors hover:bg-white/10 focus-visible:bg-white/15 disabled:pointer-events-none disabled:opacity-60"
+        className={cn("inline-flex items-center gap-2 pl-3.5 pr-3 text-sm font-medium", SEND_HALF)}
       >
         {sending ? <Loader2 className="size-4 animate-spin" /> : sendAt ? <Clock3 className="size-4" /> : <Send className="size-4" />}
         {label}
       </button>
       {canSchedule && (
         <DropdownMenu>
+          <span aria-hidden className="groove-v my-1.5" />
           <DropdownMenuTrigger asChild>
             <button
               type="button"
               disabled={disabled}
               aria-label="Send later options"
               title="Send later"
-              className="grid w-8 place-items-center border-l border-black/15 outline-none transition-colors hover:bg-white/10 focus-visible:bg-white/15 disabled:pointer-events-none disabled:opacity-60 data-[state=open]:bg-white/15"
+              className={cn("grid w-8 place-items-center data-[state=open]:brightness-110", SEND_HALF)}
             >
               <ChevronDown className="size-4" />
             </button>
@@ -143,7 +149,7 @@ function SchedulePicker({ sendAt, onSet, onCancel }: { sendAt: number | undefine
             event.preventDefault();
             if (valid) onSet(time);
           }}
-          className="h-9 min-w-0 flex-1 rounded-xl bg-transparent px-3 text-sm shadow-raise-3 outline-none focus-visible:shadow-raise-3-glow"
+          className="h-9 min-w-0 flex-1 rounded-xl bg-transparent px-3 text-sm shadow-raise-3 outline-none"
         />
         <Button type="button" disabled={!valid} onClick={() => time !== undefined && onSet(time)}
           className="h-9 rounded-xl bg-sidebar-primary px-4 text-sm text-sidebar-primary-foreground hover:bg-sidebar-primary/90">
@@ -189,7 +195,7 @@ export function ErrorNotice({ message, onDismiss }: { message: string | null; on
       <AlertCircle className="mt-0.5 size-4 shrink-0" />
       <p className="min-w-0 flex-1 break-words">{message}</p>
       <button type="button" aria-label="Dismiss" onClick={onDismiss}
-        className="rounded-full p-0.5 transition-shadow hover:shadow-pressed">
+        className={cn("p-0.5", CHIP_KEY)}>
         <X className="size-3.5" />
       </button>
     </div>
@@ -211,7 +217,7 @@ export function AttachmentList({ files, onRemove }: { files: readonly DraftAttac
           <button
             type="button"
             aria-label={`Remove ${file.filename}`}
-            className="rounded-full p-0.5 text-muted-foreground transition-shadow hover:text-foreground hover:shadow-pressed"
+            className={cn("p-0.5 text-muted-foreground hover:text-foreground", CHIP_KEY)}
             onClick={() => onRemove(index)}
           >
             <X className="size-3.5" />
@@ -232,7 +238,7 @@ export function QuotedText({ value, onChange }: { value: string; onChange: (valu
         aria-expanded={shown}
         aria-label={shown ? "Hide the quoted message" : "Show the quoted message"}
         title={shown ? "Hide the quoted message" : "Show the quoted message"}
-        className={cn("inline-flex h-5 items-center rounded-md px-2 text-muted-foreground outline-none hover:text-foreground aria-expanded:shadow-pressed", FLAT_KEY)}
+        className={cn("inline-flex h-5 items-center rounded-md px-2 text-muted-foreground outline-none hover:text-foreground aria-expanded:key-on aria-expanded:text-sidebar-primary", FLAT_KEY)}
         onClick={() => setShown((previous) => !previous)}
       >
         <Ellipsis className="size-4" />
@@ -249,6 +255,22 @@ export function QuotedText({ value, onChange }: { value: string; onChange: (valu
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * The original of a forwarded HTML message, as it will be sent. It cannot be edited (the editor
+ * would lose its layout), only left out.
+ */
+export function ForwardedOriginal({ value, onRemove }: { value: ForwardedMessage; onRemove: () => void }) {
+  return (
+    <section aria-label="Forwarded message" className="space-y-2 px-5 pb-4">
+      <div className="flex items-start gap-2">
+        <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">{value.header}</p>
+        <ToolButton label="Remove the forwarded message" className="size-7 shrink-0 rounded-lg" onClick={onRemove}><X /></ToolButton>
+      </div>
+      <MessageBody message={{ html: value.html, text: value.text, from: value.from, authenticated: value.authenticated }} />
+    </section>
   );
 }
 

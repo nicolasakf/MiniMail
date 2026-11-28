@@ -447,6 +447,65 @@ describe("GraphProvider", () => {
     expect(path(calls[0])).toBe("POST /me/messages/AAMk-1%3D/createForward");
   });
 
+  it("drops a forward draft's embedded images that the new body no longer uses", async () => {
+    const calls = stubFetch((call) => {
+      if (call.url.endsWith("/createForward")) return json({ id: "d5" }, 201);
+      if (call.method === "GET") {
+        return json({ value: [
+          { id: "old", isInline: true, contentId: "logo@sender" },
+          { id: "used", isInline: true, contentId: "big@sender" },
+          { id: "file", isInline: false },
+        ] });
+      }
+      return new Response(null, { status: 202 });
+    });
+    await provider().send({ ...replyDraft("forward"), html: '<img src="cid:big@sender">' });
+    expect(calls.filter((call) => call.method === "DELETE").map(path)).toEqual(["DELETE /me/messages/d5/attachments/old"]);
+    expect(path(calls[calls.length - 1])).toBe("POST /me/messages/d5/send");
+  });
+
+  const pdf = { filename: "a.pdf", contentType: "application/pdf", contentBase64: "AAAA" };
+  const forwardDraftWithFiles = () => stubFetch((call) => {
+    if (call.url.endsWith("/createForward")) return json({ id: "d6" }, 201);
+    if (call.method === "GET") {
+      return json({ value: [
+        { id: "kept", name: "a.pdf", isInline: false, contentBytes: "AAAA" },
+        { id: "left-out", name: "secret.pdf", isInline: false, contentBytes: "BBBB" },
+      ] });
+    }
+    return new Response(null, { status: 202 });
+  });
+
+  it("sends a forward with only the files the message lists, reusing the ones Outlook already put there", async () => {
+    const calls = forwardDraftWithFiles();
+    const draft = replyDraft("forward");
+    await provider().send({ ...draft, inReplyTo: { ...draft.inReplyTo, ownFiles: true }, attachments: [pdf] });
+    expect(calls.map(path)).toEqual([
+      "POST /me/messages/AAMk-1%3D/createForward",
+      "PATCH /me/messages/d6",
+      "GET /me/messages/d6/attachments",
+      "DELETE /me/messages/d6/attachments/left-out",
+      "POST /me/messages/d6/send",
+    ]);
+  });
+
+  it("does not send a forward when a file that was left out cannot be removed", async () => {
+    const calls = stubFetch((call) => {
+      if (call.url.endsWith("/createForward")) return json({ id: "d7" }, 201);
+      if (call.method === "GET") return json({ error: { code: "ErrorAccessDenied", message: "No." } }, 403);
+      return new Response(null, { status: 204 });
+    });
+    const draft = replyDraft("forward");
+    await expect(provider().send({ ...draft, inReplyTo: { ...draft.inReplyTo, ownFiles: true } })).rejects.toThrow();
+    expect(calls.map(path)).not.toContain("POST /me/messages/d7/send");
+  });
+
+  it("leaves the original's files on a forward saved before the choice was kept", async () => {
+    const calls = forwardDraftWithFiles();
+    await provider().send(replyDraft("forward"));
+    expect(calls.filter((call) => call.method === "DELETE")).toEqual([]);
+  });
+
   it("sends a reply as a new message when the original is gone", async () => {
     const calls = stubFetch((call) =>
       call.url.endsWith("/createReply")

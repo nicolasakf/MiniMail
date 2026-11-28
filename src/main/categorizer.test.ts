@@ -562,6 +562,14 @@ describe("Categorizer", () => {
     expect(recorded.some((report) => report.title === "Sorting paused after a failure")).toBe(true);
   });
 
+  it("records a sort the model did not answer in time as a warning", async () => {
+    classify.mockRejectedValueOnce(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    categorizer.apply([msg({ id: "1" })], "inbox");
+    await settle();
+    expect(recorded.filter((report) => report.level === "error")).toEqual([]);
+    expect(recorded.filter((report) => report.level === "warning").map((report) => report.title)).toEqual(["Could not sort an email"]);
+  });
+
   it("records each verdict, so 'no category' can be told apart from a failure", async () => {
     classify.mockResolvedValueOnce({ categoryId: null, probability: 0.3 });
     categorizer.apply([msg({ id: "1", subject: "Tech Networking Event" })], "inbox");

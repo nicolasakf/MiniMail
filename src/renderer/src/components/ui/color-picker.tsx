@@ -382,7 +382,7 @@ export function ColorPicker({
             className="size-8 shrink-0 rounded-md shadow-raise-3"
             style={{ backgroundColor: color }}
           />
-          <div className="flex min-w-0 flex-1 items-center corner-squircle rounded-xl bg-transparent shadow-raise-2 transition-shadow focus-within:shadow-raise-2-glow">
+          <div className="flex min-w-0 flex-1 items-center corner-squircle rounded-xl bg-transparent shadow-raise-2">
             <span className="pl-2 text-xs font-medium text-muted-foreground">
               Hex
             </span>
@@ -392,7 +392,7 @@ export function ColorPicker({
               aria-invalid={normalizeHexColor(hexInput) === null}
               maxLength={7}
               spellCheck={false}
-              className="h-8 border-0 px-2 font-mono text-xs uppercase shadow-none focus-visible:shadow-none"
+              className="h-8 border-0 px-2 font-mono text-xs uppercase shadow-none"
               onChange={handleHexChange}
               onBlur={handleHexBlur}
               onKeyDown={(event) => {

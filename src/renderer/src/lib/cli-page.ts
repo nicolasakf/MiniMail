@@ -2,11 +2,12 @@ import { isBlockedEntry, type BlockKind } from "@shared/blocklist";
 import type { ConfirmCard, ConfirmDecision, DraftChanges, DraftCompose, DraftInfo, PageRequest, PageResult, UnsubscribeOutcome } from "@shared/cli-page";
 import type { NotificationSettings } from "@shared/notifications";
 import type { PriorityKind } from "@shared/priority";
-import type { Account, MailAction, MessageSummary, SavedDraft } from "@shared/types";
+import type { Account, DraftAttachment, MailAction, MessageSummary, SavedDraft } from "@shared/types";
 
 import type { ActResult } from "@/hooks/use-mailbox";
 import { getBlockList } from "@/lib/blocklist";
-import { buildReplySeed, newMessageSeed } from "@/lib/compose";
+import { buildReplySeed, loadForwardFiles, newMessageSeed, withForwardFiles } from "@/lib/compose";
+import { attachmentProblem } from "@/lib/composer-state";
 import { countedTargets, recordAction, recordInfo } from "@/lib/events";
 import { mutedCheck, withMute } from "@/lib/mute";
 import { setBlockedClearingPriority, setPriority } from "@/lib/priority";
@@ -34,6 +35,8 @@ export interface PageDeps {
   unsubscribe: (rows: readonly MessageSummary[]) => Promise<UnsubscribeOutcome>;
   /** The connected accounts, for the composer's own rules about who a reply goes to. */
   accounts: () => Account[];
+  /** Downloads one file of a message, for a forward that includes them. */
+  attachmentContent: (messageId: string, attachmentId: string) => Promise<DraftAttachment>;
   /** The drafts kept on this computer. `save` and `remove` reject when the file could not be written. */
   drafts: {
     list: () => SavedDraft[];
@@ -104,11 +107,18 @@ function infoOf(draft: SavedDraft): DraftInfo {
 }
 
 /** The draft a reply, forward or new message starts from, built the way the composer builds it. */
-function draftFromCompose(compose: DraftCompose, deps: PageDeps): SavedDraft {
-  const seed =
+async function draftFromCompose(compose: DraftCompose, deps: PageDeps): Promise<SavedDraft> {
+  let seed =
     compose.mode === "new" || !compose.original
       ? newMessageSeed(compose.accountId)
       : buildReplySeed(compose.original, compose.mode, deps.accounts());
+  // As in the composer, a forward carries the original's files only when asked to.
+  if (compose.mode === "forward" && compose.original && compose.original.attachments.length > 0) {
+    seed = withForwardFiles(seed, compose.withAttachments ? await loadForwardFiles(compose.original, deps.attachmentContent) : []);
+  }
+  const files = [...(seed.attachments ?? []), ...(compose.attachments ?? [])];
+  const problem = attachmentProblem(files);
+  if (problem) throw new Error(problem);
   const written = compose.body ?? "";
   return {
     id: deps.drafts.newId(),
@@ -121,10 +131,11 @@ function draftFromCompose(compose: DraftCompose, deps: PageDeps): SavedDraft {
     bcc: compose.bcc ?? [],
     pendingText: { to: "", cc: "", bcc: "" },
     subject: compose.subject ?? seed.subject,
-    // A forward carries the original below what is written; a reply keeps its quote apart, as the composer does.
+    // A plain-text forward carries the original in the body; an HTML one and a reply's quote are kept apart, as in the composer.
     body: compose.mode === "forward" ? `${written}${seed.body}` : written,
-    ...(compose.attachments && compose.attachments.length > 0 ? { attachments: compose.attachments } : {}),
+    ...(files.length > 0 ? { attachments: files } : {}),
     ...(seed.quoted ? { quoted: seed.quoted } : {}),
+    ...(seed.forwarded ? { forwarded: seed.forwarded } : {}),
     ...(seed.inReplyTo ? { inReplyTo: seed.inReplyTo } : {}),
   };
 }
@@ -145,7 +156,7 @@ function changedDraft(previous: SavedDraft, changes: DraftChanges): SavedDraft {
 async function draft(request: Extract<PageRequest, { kind: "draft" }>, deps: PageDeps): Promise<PageResult> {
   const ref = newUndoRef("draft");
   if (request.op === "create") {
-    const created = draftFromCompose(request.compose, deps);
+    const created = await draftFromCompose(request.compose, deps);
     await deps.drafts.save(created);
     recordAction("drafts", "Wrote a draft via CLI", "", { context: created.subject || "(no subject)", ref, accountId: created.accountId });
     undoStack.push({ ref, label: "Wrote a draft", context: created.subject, run: () => void deps.drafts.remove(created.id) });

@@ -122,6 +122,7 @@ export function seedFromDraft(draft: SavedDraft): ComposeSeed {
     sendAt: draft.sendAt,
     attachments: draft.attachments,
     quoted: draft.quoted,
+    forwarded: draft.forwarded,
     inReplyTo: draft.inReplyTo,
     serverMessageId: draft.serverMessageId,
   };

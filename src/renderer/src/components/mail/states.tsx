@@ -99,15 +99,20 @@ export function EmptyList({
  * Shows each account that failed to load as a persistent error toast, so one broken account
  * never hides the others and the list is not pushed down by a banner. A toast stays until the
  * account loads again or it is dismissed, and is not re-shown for the same unchanged error.
+ * A server that could not be reached (`transient`) says nothing while there is mail to show; with
+ * an empty list it is a warning, so the mail does not look gone.
  */
 export function AccountErrorToasts({
   errors,
   accounts,
+  empty,
   onRetry,
   onManage,
 }: {
   errors: readonly AccountError[];
   accounts: readonly Account[];
+  /** The list has no mail to show. */
+  empty: boolean;
   onRetry: () => void;
   onManage: () => void;
 }) {
@@ -120,7 +125,10 @@ export function AccountErrorToasts({
   useEffect(() => {
     // Several lists can fail at once with the same error; say each distinct message once.
     const messages = new Map<string, Set<string>>();
+    const passing = new Set<string>();
     for (const error of errors) {
+      if (error.transient && !empty) continue;
+      if (error.transient) passing.add(error.accountId);
       messages.set(error.accountId, (messages.get(error.accountId) ?? new Set()).add(error.message));
     }
     const current = new Map([...messages].map(([accountId, set]) => [accountId, [...set].join("\n")]));
@@ -128,7 +136,9 @@ export function AccountErrorToasts({
       if (shown.current.get(accountId) === message) continue;
       shown.current.set(accountId, message);
       const account = accounts.find((candidate) => candidate.id === accountId);
-      toast.error("Couldn't load mail", {
+      // A warning toast is not recorded again: the main process already logged the failure.
+      const show = passing.has(accountId) ? toast.warning : toast.error;
+      show("Couldn't load mail", {
         id: `account-error-${accountId}`,
         description: account ? `${accountLabel(account)}: ${message}` : message,
         duration: Infinity,
@@ -142,7 +152,7 @@ export function AccountErrorToasts({
       shown.current.delete(accountId);
       toast.dismiss(`account-error-${accountId}`);
     }
-  }, [errors, accounts]);
+  }, [errors, accounts, empty]);
 
   return null;
 }

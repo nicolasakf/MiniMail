@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import DOMPurify from "dompurify";
 import { ImageOff, ShieldCheck } from "lucide-react";
 import { useTheme } from "next-themes";
 
@@ -11,43 +10,13 @@ import { Button } from "@/components/ui/button";
 import { useThemePalette, type ThemePalette } from "@/hooks/use-theme-palette";
 import { useAppearance } from "@/lib/appearance";
 import { api } from "@/lib/api";
-import { chooseEmailRender, hasDarkModeRules, pinLightColorScheme, preFlipRgb, type EmailRender } from "@/lib/email-html";
+import { chooseEmailRender, hasDarkModeRules, pinLightColorScheme, preFlipRgb, sanitizeEmailHtml, type EmailRender } from "@/lib/email-html";
 import { trustSender, untrustSender, useTrustedSenders } from "@/lib/trusted-senders";
 import { cn } from "@/lib/utils";
 
 const REMOTE_CONTENT = /(?:src|background)\s*=\s*["']?\s*https?:|url\(\s*["']?\s*https?:/i;
 const EXTERNAL_LINK = /^(https?:|mailto:)/i;
 const URL_PATTERN = /(https?:\/\/[^\s<>"')]+)/g;
-
-/**
- * Removes anything that can run code or navigate. Scripts would be blocked by the
- * frame's sandbox and CSP anyway; stripping them here is defense in depth.
- */
-export function sanitizeEmailHtml(html: string): string {
-  return DOMPurify.sanitize(html, {
-    ADD_TAGS: ["style"],
-    FORBID_TAGS: [
-      "script",
-      "iframe",
-      "object",
-      "embed",
-      "link",
-      "meta",
-      "base",
-      // Form controls could fake a login box inside a message.
-      "form",
-      "input",
-      "button",
-      "textarea",
-      "select",
-      "option",
-    ],
-    FORBID_ATTR: ["srcset"],
-    ALLOW_DATA_ATTR: false,
-    // Keeps leading <style> blocks, which the HTML parser would otherwise hoist out of the body.
-    FORCE_BODY: true,
-  });
-}
 
 const FLIP = "invert(1) hue-rotate(180deg)";
 

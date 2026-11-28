@@ -28,6 +28,8 @@ export interface NotifierDeps {
   accountIds: () => string[];
   /** MiniMail is the window in front. */
   focused: () => boolean;
+  /** False while the computer sleeps: nothing is listed then. Always awake when not given. */
+  awake?: () => boolean;
   /** Shows a system notification. The promise, when given, says how it ended (only the sample waits for it). */
   show: (notification: ShownNotification) => void | Promise<NotificationTestResult>;
   /**
@@ -113,6 +115,7 @@ export class Notifier {
 
   /** Looks for new mail and notifies. Safe to call as often as you like. */
   async check(force = false): Promise<void> {
+    if (this.deps.awake?.() === false) return; // The refresh after waking checks again.
     if (this.running) {
       this.rerun = true;
       return;

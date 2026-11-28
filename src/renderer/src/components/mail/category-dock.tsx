@@ -54,7 +54,7 @@ export function CategoryDock({ groups, selectedKey, onSelect, onOpen, onMenu }: 
                 className={cn(
                   "relative flex cursor-default items-center justify-center rounded-full outline-none transition-shadow",
                   selectedKey === group.key
-                    ? "ring-2 ring-sidebar-primary/60"
+                    ? "key-on -m-1 p-1 text-sidebar-primary"
                     : "hover:shadow-raise-2",
                 )}
               >

@@ -21,8 +21,9 @@ import {
 } from "@shared/ai-providers";
 
 import type { CategoryStore } from "./category-store";
-import { recordInfo, reportError } from "./events";
+import { recordInfo, reportError, reportWarning } from "./events";
 import { describeAiError, type Classifier } from "./jev";
+import { isWrappedConnectionError } from "./sync-failures";
 
 /** Classification calls running at once; the provider handles more, but a mailbox sync should stay gentle. */
 const CONCURRENCY = 4;
@@ -469,7 +470,9 @@ export class Categorizer {
     } catch (error) {
       if (generation !== this.generation) return;
       this.lastError = describeAiError(error, this.sortProvider());
-      reportError("sorting", "Could not sort an email", this.lastError, {
+      // A model that could not be reached, or did not answer in time, is asked again after the pause.
+      const report = isWrappedConnectionError(error) ? reportWarning : reportError;
+      report("sorting", "Could not sort an email", this.lastError, {
         context: describeMessage(message),
         accountId: message.accountId,
       });

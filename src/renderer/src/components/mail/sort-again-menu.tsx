@@ -152,7 +152,7 @@ export function SortAgainMenu({
           </fieldset>
         </div>
 
-        <div className="space-y-2 border-t p-3">
+        <div className="edge-t space-y-2 p-3">
           <p className="text-xs text-muted-foreground" aria-live="polite">
             {chosen.length === 0
               ? "Choose at least one folder."

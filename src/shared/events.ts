@@ -1,8 +1,9 @@
 /**
- * The app's event journal: everything that goes wrong (errors) and, for context, what the user and
- * the app did. The main process keeps the journal; the Log popover shows it.
+ * The app's event journal: everything that goes wrong and, for context, what the user and the app did.
+ * A `warning` is a failure that passes by itself (the server could not be reached): it is kept, but
+ * does not count as an error. The main process keeps the journal; the Log popover shows it.
  */
-export type EventLevel = "error" | "action" | "info";
+export type EventLevel = "error" | "warning" | "action" | "info";
 
 /** Events older than this are neither kept on disk nor shown. */
 export const EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;

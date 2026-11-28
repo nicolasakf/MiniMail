@@ -45,8 +45,8 @@ function Chips({ chips }: { chips: CalendarChip[] | undefined }) {
           aria-pressed={chip.active}
           onClick={chip.onSelect}
           className={cn(
-            "corner-squircle plate-3 rounded-lg px-3 py-1.5 text-xs font-medium outline-none transition-[box-shadow,background-color] focus-visible:shadow-raise-3-glow",
-            chip.active ? "shadow-pressed text-sidebar-primary" : "text-foreground hover:bg-face",
+            "corner-squircle press-sink plate-3 rounded-lg px-3 py-1.5 text-xs font-medium outline-none transition-[box-shadow,background-color] focus-visible:shadow-raise-3-glow",
+            chip.active ? "key-on text-sidebar-primary" : "text-foreground hover:bg-face",
           )}
         >
           {chip.label}

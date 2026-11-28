@@ -305,7 +305,7 @@ export const GroupCard = memo(function GroupCard({
 
       <div
         // Scrolls down to the older senders; a long name is cut with "…" rather than scrolled sideways.
-        className="flex flex-col overflow-y-auto overflow-x-hidden px-1.5 [scrollbar-width:thin]"
+        className="flex flex-col overflow-y-auto overflow-x-hidden px-1.5"
         style={{ maxHeight: CARD_SENDERS * CARD_SENDER_HEIGHT_PX }}
       >
         {shown.map((chip) => (

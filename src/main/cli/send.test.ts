@@ -34,6 +34,14 @@ describe("draftToSend", () => {
     expect(sent.inReplyTo).toEqual(inReplyTo);
   });
 
+  it("sends a forward with the original's HTML under what was written", () => {
+    const forwarded = { header: "Forwarded", html: "<table></table>", text: "orig", from: { name: "", email: "sam@x.com" } };
+    const sent = draftToSend(saved({ mode: "forward", body: "FYI", forwarded }));
+    expect(sent.html).toBe("<div>FYI</div><br><div>Forwarded</div><br><div><table></table></div>");
+    expect(sent.text).toBe("FYI\n\nForwarded\n\norig");
+    expect(draftDigest(saved({ forwarded }))).not.toBe(draftDigest(saved({ forwarded: { ...forwarded, html: "<p></p>" } })));
+  });
+
   it("gives an empty subject the name the composer gives it", () => {
     expect(draftToSend(saved({ subject: "   " })).subject).toBe("(no subject)");
   });

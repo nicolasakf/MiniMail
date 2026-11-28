@@ -14,7 +14,7 @@ const { spawn } = require("node:child_process");
 
 const PROTOCOL = 1;
 /** Options that stand alone; the word after them is not their value. Kept equal to the catalog by a test. */
-const SWITCHES = new Set(["unread", "full", "headers", "remove", "thread"]);
+const SWITCHES = new Set(["unread", "full", "headers", "remove", "thread", "with-attachments"]);
 const START_WAIT_MS = 20_000;
 const RETRY_MS = 300;
 

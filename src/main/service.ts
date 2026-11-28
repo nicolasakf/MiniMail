@@ -45,6 +45,7 @@ import { ImapProvider } from "./providers/imap";
 import type { SummaryStore } from "./providers/summary-cache";
 import { describeError, type AttachmentFile, type BodyView, type MailAuth, type MailProvider } from "./providers/types";
 import { recordAction, recordInfo, reportError } from "./events";
+import { isConnectionError, reportSyncFailure } from "./sync-failures";
 import { perfLog, perfTime } from "./perf";
 import { unsubscribeFrom } from "./unsubscribe";
 import type { AccountSecret, AccountStore } from "./store";
@@ -273,8 +274,8 @@ export class MailService {
         if (before) changes.push(diffList(accounts[index].id, before[index], outcome.value));
       } else {
         const message = describeError(outcome.reason);
-        reportError("sync", `Could not sync ${accounts[index].provider} (${query.folder})`, message, { accountId: accounts[index].id });
-        errors.push({ accountId: accounts[index].id, message });
+        reportSyncFailure(`Could not sync ${accounts[index].provider} (${query.folder})`, outcome.reason, { accountId: accounts[index].id }, message);
+        errors.push({ accountId: accounts[index].id, message, ...(isConnectionError(outcome.reason) ? { transient: true } : {}) });
       }
     });
     messages.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
@@ -469,7 +470,7 @@ export class MailService {
           try {
             return await provider.list(folder, CONTACT_SCAN_LIMIT);
           } catch (error) {
-            reportError("sync", `Could not read ${folder} to build the address book`, `${account.provider}: ${describeError(error)}`, { accountId: account.id });
+            reportSyncFailure(`Could not read ${folder} to build the address book`, error, { accountId: account.id }, `${account.provider}: ${describeError(error)}`);
             return provider.cached?.(folder) ?? [];
           }
         }),

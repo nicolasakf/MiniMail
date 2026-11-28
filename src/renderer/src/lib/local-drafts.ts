@@ -28,7 +28,7 @@ export function draftMessage(draft: SavedDraft, owner: MessageSummary["from"]): 
     from: owner,
     to: [...draft.to, ...draft.cc, ...draft.bcc],
     subject: draft.subject.trim() || "(no subject)",
-    snippet: draft.body.replace(/\s+/g, " ").trim(),
+    snippet: (draft.body.trim() || draft.forwarded?.text || "").replace(/\s+/g, " ").trim(),
     date: draft.savedAt,
     unread: false,
     pinned: false,

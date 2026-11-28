@@ -34,7 +34,7 @@ import { api } from "@/lib/api";
 import { collectArtifacts, withAnswer, type ThreadAttachment, type ThreadInvitation } from "@/lib/artifacts";
 import { EMAIL_WIDTH_REM, useAppearance } from "@/lib/appearance";
 import { earlierMessages } from "@/lib/completion";
-import { buildReplySeed, newMessageSeed, type ComposeSeed } from "@/lib/compose";
+import { buildReplySeed, newMessageSeed, withForwardFiles, type ComposeSeed } from "@/lib/compose";
 import { accountFor, contactLabel, formatFullDate, normalizeSubject } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
 import { useIsMac } from "@/hooks/use-platform";
@@ -60,6 +60,7 @@ import { categoryMenuIcon } from "./category-icon";
 import { ContactCard } from "./contact-card";
 import { MessageBody } from "./message-body";
 import { FindBar } from "./find-bar";
+import { ForwardCard } from "./forward-card";
 import { FolderBadge } from "./folder-badge";
 import { MessageAttachments, ThreadCard } from "./thread-card";
 import { AccountMark } from "./account-mark";
@@ -248,7 +249,7 @@ function PriorityMenuButton({ thread, own }: { thread: Thread; own: readonly str
               className={cn(
                 "corner-squircle electron-no-drag flex h-9 items-center gap-0.5 rounded-xl pl-2 pr-1.5",
                 FLAT_KEY,
-                on ? "text-amber" : "text-foreground",
+                on ? "key-on text-amber" : "text-foreground",
               )}
             >
               <Zap className={cn("size-[18px]", on && "fill-current")} />
@@ -338,7 +339,7 @@ function FilterMenuButton<K extends string>({
                 "corner-squircle electron-no-drag flex items-center gap-0.5",
                 FLAT_KEY,
                 inBar ? "h-8 rounded-[10px] px-1.5" : "h-9 rounded-xl pl-2 pr-1.5",
-                on ? activeClass : !inBar && "text-foreground",
+                on ? ["key-on", activeClass] : !inBar && "text-foreground",
               )}
             >
               <Icon className={inBar ? "size-4" : "size-[18px]"} />
@@ -828,8 +829,15 @@ export function ThreadView({
     ...buildReplySeed(message, mode, accounts),
     earlier: earlierMessages(mailMessages, details, message.id),
   });
+  /** The message whose forward is waiting for the answer about its files. */
+  const [forwardAsking, setForwardAsking] = useState<string | null>(null);
+  const forwardAsk = latest && forwardAsking === latest.id ? latest : null;
+  // Moving to another message drops the question, so it does not come back on returning.
+  if (forwardAsking && latest && latest.id !== forwardAsking) setForwardAsking(null);
   const startCompose = (mode: "reply" | "replyAll" | "forward") => {
-    if (latest) onCompose(replySeed(latest, mode));
+    if (!latest) return;
+    if (mode === "forward" && latest.attachments.length > 0) setForwardAsking(latest.id);
+    else onCompose(replySeed(latest, mode));
   };
 
   // R replies, E replies to all, F forwards (once the full message has loaded).
@@ -841,17 +849,18 @@ export function ThreadView({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (shortcutsDisabled || !latest || isTypingTarget(event.target)) return;
+      // While the forward card is open, its buttons are what the keyboard is for.
+      if (shortcutsDisabled || forwardAsk || !latest || isTypingTarget(event.target)) return;
       const mode = modes[event.key.toLowerCase()];
       if (!mode) return;
       event.preventDefault();
-      onCompose(replySeed(latest, mode));
+      startCompose(mode);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-    // replySeed only reads what these already list, or what changes with them.
+    // startCompose only reads what these already list, or what changes with them.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accounts, details, latest, onCompose, shortcutsDisabled]);
+  }, [accounts, details, forwardAsk, latest, onCompose, shortcutsDisabled]);
 
   // What the conversation holds, listed in the dropdown left of Reply.
   // Listed once the whole conversation is here, so the list does not grow while older messages arrive.
@@ -982,9 +991,18 @@ export function ThreadView({
           <ToolbarButton label="Reply all" hint="E" onClick={() => startCompose("replyAll")}>
             <ReplyAll className="size-[18px]" />
           </ToolbarButton>
-          <ToolbarButton label="Forward" hint="F" onClick={() => startCompose("forward")}>
-            <Forward className="size-[18px]" />
-          </ToolbarButton>
+          <ForwardCard
+            message={forwardAsk}
+            onDismiss={() => setForwardAsking(null)}
+            onForward={(files) => {
+              setForwardAsking(null);
+              if (forwardAsk) onCompose(withForwardFiles(replySeed(forwardAsk, "forward"), files));
+            }}
+          >
+            <ToolbarButton label="Forward" hint="F" onClick={() => startCompose("forward")}>
+              <Forward className="size-[18px]" />
+            </ToolbarButton>
+          </ForwardCard>
         </div>
       </header>
 
@@ -1022,7 +1040,7 @@ export function ThreadView({
             </p>
 
             {error && (
-              <div className="flex items-center gap-3 rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-sm">
+              <div className="corner-squircle flex items-center gap-3 rounded-lg bg-destructive/10 p-3 text-sm">
                 <span className="min-w-0 flex-1">Could not load this conversation: {error}</span>
                 <Button size="sm" variant="outline" onClick={() => setAttempt((count) => count + 1)}>
                   Try again
@@ -1136,7 +1154,7 @@ export function ThreadView({
                   <Pencil className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                   <span className="shrink-0 font-semibold">Draft</span>
                   <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
-                    {draft.body.replace(/\s+/g, " ").trim() || "Empty"}
+                    {(draft.body.trim() || draft.forwarded?.text || "").replace(/\s+/g, " ").trim() || "Empty"}
                   </span>
                   <span className="shrink-0 text-xs text-muted-foreground">{formatFullDate(draft.savedAt)}</span>
                 </button>
