@@ -8,6 +8,7 @@ import {
   type CompletionSettings,
 } from "@shared/completion";
 import type { Contact } from "@shared/types";
+import { wellFormed } from "@shared/well-formed";
 
 import { chatModel } from "./ai-provider";
 import { DescribedError, describeAiError } from "./jev";
@@ -76,7 +77,7 @@ export function completionPrompt(request: CompletionRequest): string {
   if (quoted) lines.push("", context.mode === "forward" ? "The message being forwarded:" : "The message being answered:", "<message>", quoted, "</message>");
 
   lines.push("", `The draft so far, with the cursor at ${CURSOR}:`, "<draft>", `${request.before}${CURSOR}${request.after}`, "</draft>");
-  return lines.join("\n");
+  return wellFormed(lines.join("\n"));
 }
 
 /** The longest a suggestion may be, whatever the model wrote. */

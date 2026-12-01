@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { ChatProvider } from "@shared/ai-providers";
 import { textForModel, type CodeSource } from "@shared/verification-code";
+import { wellFormed } from "@shared/well-formed";
 import type { Contact } from "@shared/types";
 
 import { chatModel } from "./ai-provider";
@@ -20,12 +21,9 @@ const answerSchema = z.object({ code: z.string().nullable() });
 
 /** The prompt for one email: sender, subject and the start of the body, links masked. */
 export function buildCodePrompt(input: CodeSource & { from: Contact }): string {
-  return [
-    `From: ${input.from.name} <${input.from.email}>`,
-    `Subject: ${input.subject}`,
-    "",
-    textForModel(input.text),
-  ].join("\n");
+  return wellFormed(
+    [`From: ${input.from.name} <${input.from.email}>`, `Subject: ${input.subject}`, "", textForModel(input.text)].join("\n"),
+  );
 }
 
 /** One small call to `modelId` that rejects when it cannot be used; the answer itself does not matter. */

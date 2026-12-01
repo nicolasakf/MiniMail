@@ -2,6 +2,7 @@ import { NO_CATEGORY_NAME } from "@shared/categories";
 import { DEFAULT_SORT_MODEL } from "@shared/ai-models";
 import { DEFAULT_SORT_MODELS, PROVIDER_LABELS, type AiProvider } from "@shared/ai-providers";
 import type { Category, Contact, SmartCategory } from "@shared/types";
+import { wellFormed } from "@shared/well-formed";
 
 import { callSystemOne } from "./ai-provider";
 
@@ -96,9 +97,10 @@ export function buildClassificationRequest(
   return {
     state: {
       email: {
-        from: { name: input.from.name, address: input.from.email },
-        subject: input.subject,
-        preview: redactForClassification(input.preview),
+        from: { name: wellFormed(input.from.name), address: wellFormed(input.from.email) },
+        subject: wellFormed(input.subject),
+        // After the cut, which can split a character itself; previews saved earlier may hold a half too.
+        preview: wellFormed(redactForClassification(input.preview)),
       },
       headerFacts: SIGNAL_FACTS[input.signal],
     },
