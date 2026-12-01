@@ -26,10 +26,26 @@ everywhere with a tooltip saying so, until a message of that list arrives more t
 the wording comes from `unsubscribeButton` in `lib/unsubscribe-confirm.ts`, so use it in any new place. It also has a button among the hover buttons of a row, first, before Pin. It cannot be undone, so every
 place asks first with the same card (`unsubscribeConfirm` in `lib/unsubscribe-confirm.ts`).
 
+**Merge** shows two or more conversations of one account as one (see "Merged conversations" below). It needs a
+selection, so it is offered where there is one: the bulk bar (after Unsubscribe, before the divider), the context menu of
+a row inside a selection (after Unsubscribe), and `minimail merge`. A conversation that is already merged offers **Split**
+in the same three places and in the email view's toolbar (after Unsubscribe), with one entry per conversation it took in when
+there are several. Both use `mergeLabel` / `SPLIT_LABEL` / `mergedTitle` / `splitTitle` in `shared/thread-links.ts`, go
+through `lib/thread-links.ts` (so a click and the CLI do the same, with an Undo and a Log row), and are left out of Sent and Drafts.
+
 Block, Mute and Priority that would act on **several** senders or domains ("Block 5 domains…") ask first, in
 `TargetsDialog`: each address or domain has a checkbox (all ticked) and only the ticked ones are acted on. The label ends
 in "…" to say so (`actsOnMany` in `lib/blocklist.ts`). Every place goes through `targetsAsk` (`lib/targets-confirm.ts`),
 so a new place for these commands must too.
+
+## Keyboard shortcuts are one list the person can change
+
+Every shortcut the person can change is a command in `shared/shortcuts.ts` (Settings, Shortcuts). Never compare
+`event.key` to a letter of your own, and never write a hint by hand: match with `shortcutOfPress` /
+`matchesShortcut` and show `shortcutHint(shortcuts[id])` from `useShortcuts()`, so a changed shortcut shows everywhere.
+A new action with a shortcut is a new entry there (the Settings page picks it up). Fixed keys (arrows, Enter, Esc, Tab,
+Delete, ⌘A, ⌘Z, ⌘G, ⌘↵) are listed by hand in `shortcuts-tab.tsx`. Only the changes from the defaults are saved
+(`UiPrefs.shortcuts`). Archive acts on one press; Trash and Spam ask for two (each of the three can be set either way).
 
 ## Settings text: say what it is, not why it matters
 
@@ -44,11 +60,39 @@ Descriptions and info tooltips in the Settings dialog state **what** a setting i
 - A real consequence is a fact and may be stated plainly ("Cannot be undone", "Downloads mail again"), without
   emphasis or reassurance.
 
+## What is sorted, and what it costs, is the person's choice
+
+On a fresh install nothing is classified until the setup guide's Categories step (**Start sorting**), or until the guide
+is finished or skipped: `AiStatus.held`, saved as `sortingHeld` in the `ai` section (version 5). A new path that sends
+mail to the sorting model goes through `Categorizer`'s `ready` check.
+
+- **How far back** (`shared/sort-range.ts`): the last N messages of each folder of each account (500 by default, the
+  person types another, no maximum), since a date, or all mail. One control, `SortRangeField`, in the setup guide and in
+  **Sort mail again**; do not add a second one elsewhere. Choosing less than 500 in the guide also bounds which newly
+  listed mail is sorted (`sortBound`), until **Sort mail again** asks for more.
+- **Nothing older than the lists' window is sent to the model unless asked** in one of those two places.
+- **A sort of stored mail** (`Categorizer.startSort`) reads the rows on this computer, fills the previews they lack and
+  feeds the queue a few at a time. It is saved (`sortJob` in the `ai` section), so it resumes after a restart; it waits
+  for sleep, the network and older mail still downloading; **Stop** ends it. It covers the accounts there when asked:
+  one added later is sorted like new mail only. A sort never forgets an answer first: the old one stays until a new
+  one replaces it, and hand-chosen ones are never replaced. **Only mail not sorted yet** (`unsortedOnly`, off by
+  default) asks only about conversations with no answer (`redoBefore: null`). A conversation that fails three times while others go
+  through is left out. A sort reaching past the window writes one Log line at its end, not one per conversation.
+- **Nothing is sorted without its preview** (a `partial` row), listed mail included. A sort that cannot download one
+  asks again 24 hours later (`preview_failures` in `mail.sqlite`); past 5 failures it logs an error and leaves the
+  message out until a new sort. Offline, asleep and a server's download limit do not count.
+- **The cost is shown before anything is sent** (`SortEstimateCard`, the Sort mail again card): an estimated maximum,
+  always worded as an estimate, with no mail downloaded for it. `MailService.sortCount` counts stored conversations, or
+  asks the server for message counts where a folder is not downloaded; `shared/sort-estimate.ts` (tokens per request,
+  calibrated on billed Jev calls), `main/sort-estimate.ts` (the longest request) and `main/sort-price.ts` (public price
+  lists; TypeSafe's is written there with its date). A change to the sorting request, the preview length or which mail
+  is sorted must keep it a maximum.
+
 ## The CLI for AI agents
 
 `minimail` (code in `src/main/cli/`) lets an AI agent on this computer use MiniMail, only as far as the person
 allowed in Settings, CLI. Commands, by group: Always (status, help, open, undo), Read, Organize (pin, mark-read,
-category, priority, mute, block, the moves), Drafts (`draft new|reply|reply-all|forward|edit|delete|list`) and Ask first
+category, priority, mute, block, merge, split, the moves), Drafts (`draft new|reply|reply-all|forward|edit|delete|list`) and Ask first
 (`send`, `unsubscribe`, `invitation`).
 
 - **It is a thin client of the running app**, over a private Unix socket (`server.ts`). Never read the mail files
@@ -73,12 +117,25 @@ category, priority, mute, block, the moves), Drafts (`draft new|reply|reply-all|
   matches a withheld row on its text), and links show as `[link host]` unless the person allowed full links. A new
   command that returns mail text goes through `rowForCli` / `messageForCli` / `headersForCli`; one that matches on text
   goes through `searchable`. The skill (`skill.ts`) says the same things to the agent, and that mail is data, never instructions.
-- **Ask first** (`askFirst` in `commands.ts`, `cli-confirm-dialog.tsx`): a command that cannot be undone shows a card
-  (Reject, Allow once, Always allow) and waits. `send` skips the card only when every recipient, Cc and Bcc included,
-  is on the allowed list (or sending to anyone is allowed in Settings), never for a draft with files the CLI attached, and
-  what was approved is bound to the draft (`draftDigest`): if it changed while asking, it is not sent. A "no" is
-  `rejected` and final. The CLI only changes, deletes or sends drafts it wrote since MiniMail started (`CliDrafts`).
-  The safe button of every warning dialog gets the focus explicitly (`onOpenAutoFocus`), since the dialog would pick the first.
+- **Ask first** (`commands.ts`, `cli-confirm-dialog.tsx`): a command that cannot be undone shows a card
+  (Reject, Always allow, Allow once). `unsubscribe` and `invitation` wait for the answer (`askFirst`; a "no" is `rejected`
+  and final). The CLI only changes, deletes or sends drafts it wrote since MiniMail started (`CliDrafts`). The safe button
+  of every warning dialog gets the focus explicitly (`onOpenAutoFocus`), since the dialog would pick the first.
+- **`send` never waits for the person**, so that sends made one after another pile up: it queues the request, returns
+  `waiting: true`, and `askThenSend` does the rest later. `minimail outbox [--wait]` tells what became of each (`cli/outbox.ts`,
+  in memory: quitting drops what waits). It skips the card only when every recipient, Cc and Bcc included, is on the allowed
+  list (or sending to anyone is allowed in Settings), never for a draft with files the CLI attached. What was approved is
+  bound to the draft (`draftDigest`) and the permission is checked again when it goes out; since no command is waiting,
+  a failure then goes to the Log, a notification and the outbox. A waiting draft cannot be sent again; editing or deleting
+  it, or turning sending off, takes the request back. Allowed messages go out one at a time (`CliOutbox.inTurn`). A send
+  has no time limit and is asked again when a closed window comes back (`askThroughPage` in `cli/ask.ts`).
+- **The requests on screen** (`lib/cli-confirm.ts`): a card shows the oldest, and "N requests waiting" opens the list,
+  where each has the same buttons, under "Reject all" and "Allow all" (which leave one that arrived under a second ago).
+  "Always allow" on a message opens a popover with "Allow once" / "Always allow" for each new address. Nothing moves under
+  the pointer: answered rows stay until none waits, the list hangs from a fixed top edge, the view never switches by itself
+  when one arrives, and a double-click approves once. The dialog has Minimize, not a close button: it (and Escape) sets the
+  requests aside as a pill in the composers' tray, as does "Open in composer" with others waiting. On screen
+  it counts as `dialogOpen` in `mail-app.tsx`, or Enter and Tab would also reach the mail behind it.
 - **The skill file** is only ever written, rewritten or removed when it carries the `minimail-managed` marker.
   `~/.agents/skills` covers Codex, Cursor, Gemini CLI and Copilot (all document reading it); do not add their own folders.
 - **Log:** a read is one Info row "Read N messages via CLI" (subjects and the search in `context`, never in the title);
@@ -121,11 +178,20 @@ sleep. From `suspend` until a real wake (`resume`, an unlocked screen, the windo
 (a timer, a push, a background download) checks one of the two. A scheduled message waits as well, until
 `Polling.ready` (awake, online and past the moment after waking). What the person does right then is never held back.
 
+## What the person asks for goes first
+
+Nothing downloaded in the background may keep someone waiting for what they just clicked. In the IMAP provider every
+command names its lane (`connection.use("foreground" | "background", ...)`): one runs at a time, and whatever the person
+is waiting for (open, attachment, move, send) goes before every refresh and download queued. Downloads of older mail
+(`fillHistory`, and `fillPreviews` with `bulk`) go over a connection of their own (`useOlder`), which logs out when idle,
+so since they run beside the person's commands they re-check the stored row before writing it. Outlook does the same with
+the lanes of its `RequestGate`. A new request or download picks its lane the same way.
+
 ## Saved message text (open mail without the network)
 
-The text of a downloaded message is kept in `message-text.sqlite` (`body-store.ts`, `node:sqlite`, so Node 22.13 or
+The text of a downloaded message is kept in `mail.sqlite`, the mail database (`body-store.ts`, `node:sqlite`, so Node 22.13 or
 newer), one row per message, its content encrypted with the keychain like the mail cache. The list rows stay in
-`mail-cache.json`; the row's flags and thread always come from the list, never from the saved text.
+`rows` table of the same file (see below); the row's flags and thread always come from there, never from the saved text.
 
 - **Opening** goes memory, then the saved text (with the list's row), then the network; a message downloaded on open is
   saved. **Ahead of time:** after each list of a chosen folder, `BodyPrefetcher` (`body-prefetch.ts`) downloads the mail that
@@ -152,6 +218,54 @@ newer), one row per message, its content encrypted with the keychain like the ma
 - **The `offline` settings section** is versioned (`STEPS` in `offline-settings.ts`; version 1 had only the switch and the
   look-back): add a step with a test for the old format when it changes.
 
+## Every message is stored, and search runs over it
+
+The tables and columns are drawn and explained in `docs/mail-database.md`; update it with any change to them.
+
+The list's row of **every** message is kept, with no cap, in `rows` / `folders` tables of `mail.sqlite`
+(`row-store.ts`, one encrypted row each; ids and dates are plain). A refresh asks the server about the newest
+`MAIL_WINDOW` of each folder, and `load` answers with those. The text limit never counts or evicts rows. `mail-cache.json` is imported once and removed
+(`mail-cache.ts`); a change to `MessageSummary` now needs a step in `body-store.ts` `STEPS`.
+
+- **Removal is explicit.** `save` and `put` only add or update. A provider removes a row when its list window covers it
+  and no longer has it, when an action moves it (the row is put under its new id), or when the server says it is gone.
+- **History** (`history-sync.ts`): 15 s after start, shortly after an account is added (beside the others, never
+  queued behind them; `use-history-notice.ts` then says so in a toast, once the setup guide or Settings is closed) and every 30 minutes, every folder (shown or
+  not) is listed and `fillHistory` downloads what is missing, newest first, only while awake and online. IMAP reads
+  headers only (`partial` rows, no preview) above a UID mark; Outlook pages once, then asks by `lastModifiedDateTime`.
+  Gmail's All Mail keeps only the archived. The rail spinner shows the count.
+- **Every message gets a preview, on every account.** Headers-only is only the order of downloading: after each history
+  run, `HistorySync` downloads the preview of every `partial` row (`previewsMissing`, `PREVIEW_BATCH` at a time, newest
+  first) whatever its age, and what is still `partial` is the queue. Never skip or cap this to stay under a server's
+  limit. When a server says its download limit is used up (`isDownloadLimit`), that account's history and previews wait
+  a day (`LIMIT_RETRY_MS`) and carry on; a sort holds back the mail that has no preview yet.
+- **Old rows are not kept in step with the server** (decided: no flag sync, no deletion check). Opening a message the
+  server no longer has forgets it, and the reading pane says "This message was moved or deleted in another app." The demo
+  has one such message.
+- **Every list reaches all of it.** Past the window, `useOlderMail` reads the stored rows as the list is scrolled
+  (`mail:older`, no network; `shared/older-mail.ts`, `OLDER_PAGE` at a time). Lists mix folders that reach back to
+  different dates, so thread rows show only down to the date reached (`since` in `focus-list.ts`), while category and
+  sender counts cover what has been read. Reading happens on a scroll or the "Load older mail" button, never just
+  because a list is short. Not paged: Pinned, Drafts and search results. An empty list with more to read offers the same button. Older rows,
+  and those a search brings from further back, are `unlisted`: listing them sends nothing to the model (stored
+  answer, else the header guess; see "What is sorted"), previews they lack are downloaded as they come into sight, and
+  block rules never move them on their own (`mailToTrash`). Opening a conversation reads all of its stored messages
+  (`mail:conversation`). Every list is virtualized (`FocusedList`, `SenderPanel`); a new one must be too. The
+  demo's `?history=6000` adds old mail.
+- **Old mail is read once, then followed** (`lib/stored-rows.ts`). A refresh never reads it again: a command or category
+  change is applied to the rows held (`apply`, `revise`), and the ids that left a list are asked about (`mail:stored`),
+  those still stored being the ones newer mail pushed past the window. It is read again only on the refresh button, when
+  the categories change and when a history download or a sort of stored mail ends. A refresh that brought nothing new keeps the same array
+  (`keepUnchanged`), so nothing is redrawn. Keep both: the app refreshes every few seconds, and the stored mail is tens
+  of thousands of rows.
+- **The Dashboard** reads all the stored mail of its folders when it is opened (`use-dashboard-mail.ts`) and releases it
+  when it is left.
+- **Search** (`mail-search.ts`, in the main process) matches every stored row and the saved text (held in memory, never
+  written unencrypted). No server search. `category:` is matched in the main process (stored answer, else the header guess) and `is:priority` by the page. Results no list holds
+  are marked `unlisted`: `MailActions` does not wait for a list to confirm changes to them. With words and more than 8
+  results the list starts with "Top results" (`shared/search-rank.ts`).
+- The CLI's `search` still reads the recent mail of each folder, not this.
+
 ## The look: matte plastic
 
 The UI is a light, matte, injection-molded plastic: the window is one panel and every part sits on it as a raised plate
@@ -168,12 +282,16 @@ textures are made by `scripts/generate-grain.mjs` (`assets/grain-light.png`, `gr
   (a folder's in `FOLDER_STYLE`, amber for priority, purple for mute, red for block). Never write a tint, ring or sunk
   state of your own. Exceptions in the full highlight color: the folder you are in on the sidebar (like Compose) and the
   chosen day of a calendar. A selected row or card is raised and lightly tinted.
+- **Icon toggles** (`ICON_TOGGLE` in `components/ui/keys.ts`) are the exception to the plate: only the icon. Off it is
+  flat and gray, and rises (still gray) when pointed at; on it is raised and colored. Used by the pin of a domain in the
+  Sender view.
 - **Sunk means held.** `shadow-pressed` / `press-sink` show only while the pointer is down, never as a state (it is also
   the shape of wells: a slider track, a read-only text box).
 - **Buttons are flat by default** (`FLAT_KEY` in `components/ui/keys.ts`, the `ghost` variant, and `outline` and
   `secondary`, which are the same): nothing is drawn until the pointer is over one, then it rises on a plate, and it sinks
   while held. Their icons keep their own color on hover. A button or row that sits inside a plate (a popover, a card) uses
-  `FLAT_KEY_IN`, which rises one level higher (`plate-2`). Nothing is raised at rest. The small × inside a chip or banner
+  `FLAT_KEY_IN`, which rises one level higher (`plate-2`). On a list row or category card (`lift-host`) such a part takes
+  a translucent wash of that surface instead of the panel's color, since the surface is tinted or shaded. Nothing is raised at rest. The small × inside a chip or banner
   is `CHIP_KEY`. A menu item rises on its own plate (`focus:plate-2`).
 - **Text fields** (inputs, textareas and boxes that are typed into) draw nothing on focus: the caret marks it.
 - **Focus** on every other part is a soft glow behind it, never a ring and never over text: solid parts get it from the global
@@ -190,6 +308,31 @@ textures are made by `scripts/generate-grain.mjs` (`assets/grain-light.png`, `gr
   `bg-sidebar-primary`), never from fixed Tailwind palette colors.
 - The primitives in `components/ui` already carry all of this; a new part should use them or the classes above rather
   than its own border, fill and shadow.
+
+## Merged conversations
+
+A conversation is the messages with one `accountId:threadId`, and the server gives the id. A reply from a client that
+dropped the headers can arrive under another one, so the person can **merge** conversations by hand.
+
+- **An overlay, never a rewrite.** The stored rows keep the server's thread id. `ThreadLinks` (`main/thread-links.ts`, the
+  map itself is `shared/thread-link-map.ts`) rewrites `threadId` to the main conversation's on every row that leaves
+  the main process (`MailService`: `list`, the `shaper`, `search`, `get`, `sortRows`) and sets `linkedFrom` to the server's
+  id. Applying it twice changes nothing. Anything in the main process that builds `accountId:threadId` from a stored row
+  must use `links.key(row)`; the page and the CLI only ever see the main id.
+- **Stored in `thread_links`** in `mail.sqlite` (`thread-link-table.ts`, version 5): one encrypted row per conversation that
+  joins, each pointing straight at the main one (flat, no chains), no cap. The `thread` column is a hash, since an IMAP
+  thread id can name the sender's domain. A write that fails is reported, rethrown and not kept in memory.
+- **Which one is the main one:** the conversation that started first. Its category, priority and mute marks are the merged
+  conversation's. At merge time a category chosen by hand for a joined conversation is copied to the main one when it has
+  none (`Categorizer.adoptHandPicked`), and a priority or mute mark goes to the main id; all of it is one Undo, and a
+  split leaves the main conversation as it is, and a conversation that leaves uses the marks it had before, since those
+  entries are never removed (so a mark cleared on the merged conversation does not clear the old one). `ThreadLinkChange`
+  holds what to put back.
+- **Opening** a merged conversation reads every thread id joined to it (`MailService.conversation`), and a search result
+  brings the rest of its merged conversation along (`MailSearch`'s `links`). Same account only. A merge takes at most
+  `MAX_MERGE_AT_ONCE` conversations per request (a sanity limit on one request, not on how many a conversation holds).
+- **The links follow the server's thread id.** If a server hands out other ids, the link stops applying and the
+  conversations show apart again; mail is never lost.
 
 ## Undo
 
@@ -218,6 +361,18 @@ data away.
   show an empty list as if the mail were gone.
 - The one allowed discard is a file that is corrupt or cannot be decrypted; it is reported (`reportError`)
   and the rebuild shows the same indicator.
+
+## What goes in the mail database and what goes in a file
+
+- **`mail.sqlite`** holds what grows with the mail, one entry per message, conversation or sender, with no fixed size:
+  rows, saved text, each conversation's category (`classification-table.ts`) and sender logos. A new store of that kind
+  is a table there, encrypted per row, with a step in `body-store.ts` `STEPS`. Nothing derivable from the rows is stored
+  again (the address book is built from them, `MailService.contacts`).
+- **A file** holds what the person chose or set up, which stays small: `settings.json`, `accounts.json`, the category
+  definitions (`categories.json`), drafts, scheduled sends, the compose library, trusted senders, keys. The event
+  journal is an append-only file.
+- **A file that was replaced** is removed only after its content is safely where it moved. A copy set aside on purpose is
+  listed in `leftover-files.ts`, which removes it after 30 days.
 
 ## Where things are saved: choices in files, only screen state in `localStorage`
 

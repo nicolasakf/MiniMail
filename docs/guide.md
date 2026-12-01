@@ -31,6 +31,10 @@ fresh install (no account), so the first-run setup guide opens.
 - **Smart view** in the inbox: mail from people as individual conversations, with Notifications, Newsletters,
   Invitations, Invitation responses and Pinned collapsed into one row each, with sender chips.
   Click a group to open its own list (Back or Esc returns). Hover a group to archive all of it.
+- **Merge conversations**: select two or more conversations of one account and choose **Merge** (the bulk bar or the menu).
+  A reply that arrived under another thread id then shows with the original. The conversation that started first stays and the
+  others show under it; nothing changes on the server. **Split** (in the conversation's toolbar or menu) takes them apart again,
+  and both can be undone.
 - Date sections you can fold (Today, Yesterday, This Week, Last Week, then months, then years), conversation threading with a
   message count, unread dots, colored sender rings, one dot per account in the unified view.
 - Folders: Inbox, Pinned, Drafts, Sent. Archive, Trash and Spam are not in the sidebar: the Inbox header has an unread-only button and, beside it, a group that checks which folders the list shows (Inbox, Archive, Trash, Spam; only Inbox is checked by default, and the choice is remembered). Archive, Trash and Spam rows are marked with a gray, red or amber icon beside the sender. The dropdown next to the title
@@ -58,11 +62,16 @@ fresh install (no account), so the first-run setup guide opens.
   Send minimizes the message while it goes out; if the send fails, its pill turns red with a "!"
   and a toast offers to reopen it.
   Send Later (the arrow beside Send) queues mail in Drafts and sends when MiniMail is running and the computer is awake and online.
-- Select mode (the pill switch) for bulk actions, search (loaded mail), light/dark/system theme.
+- Select mode (the pill switch) for bulk actions, search (all mail stored on this computer), light/dark/system theme.
+- Lists: scroll to the end to read older mail from this computer (Inbox, Sent, Archive, Trash and Spam). Older mail is
+  sorted by AI only when you ask (see **Sort mail again**), and its read and pinned marks may be out of date.
+- Older mail of every account downloads in the background: first the mail itself, then the preview of each message that
+  came without one, newest first, so search can match it. These downloads never make opening a message wait. If a
+  server says its download limit is used up, MiniMail carries on the next day.
 - Search filters: type `/` in the search box for the fields (`from:`, `to:`, `subject:`, `has:attachment`,
   `is:` unread / read / pinned / replied / priority, `in:` folder, `category:`, `account:`, `after:` and
   `before:` with a date or today / yesterday / week / month / year). Pick one with ↵ or Tab, then its value
-  (people come from your contacts). A finished filter, with a space after it, becomes a chip: click it, or
+  (people come from the mail stored on this computer). A finished filter, with a space after it, becomes a chip: click it, or
   press Backspace in the empty box, to edit it as text again; × removes it. Use several at once: different
   fields must all match, the same field twice or a comma (`from:alice,bob`) means either, and plain words
   still match anywhere (`invoice from:alice is:unread`). `from: alice` works like `from:alice`. Quotes keep
@@ -82,8 +91,14 @@ fresh install (no account), so the first-run setup guide opens.
   keychain. Loading a trusted sender's images tells them when you open their mail, which is the
   trade you are choosing.
 
-Shortcuts: `↑ ↓` or `J K` move, `Enter` opens, `Esc` goes back, `E` done (archive),
-`#` / `Delete` trash, `P` pin, `U` read/unread, `X` select, `C` compose, `⌘K` search, `⌘F` finds words in the open conversation (`↵` / `⇧↵` or `⌘G` / `⇧⌘G` step through the matches, `Esc` closes), `⌘U` toggles the unread-only filter, `⌘⇧U` marks everything the list shows as read, `/` opens the menu of the selected item (also on right-click; type to filter its commands), `⌘Z` undoes the last archive / trash / spam / delete, `⌘↵` send.
+Shortcuts: `↑ ↓` or `J K` move, `Enter` or `O` opens, `Esc` goes back, `R` reply, `E` reply all, `F` forward,
+`P` pin, `U` read/unread, `I` move to Inbox, `A` archive (in Archive: back to the Inbox), `D D` or `Delete Delete`
+trash, `S S` spam, `C` compose, `/` opens the menu of the selected item (also on right-click; type to filter its
+commands), `⌘1`–`⌘4` switch between Dashboard, Inbox, Drafts and Sent, `⌘K` search, `⌘F` finds words in the open
+conversation (`↵` / `⇧↵` or `⌘G` / `⇧⌘G` step through the matches, `Esc` closes), `⌘U` toggles the unread-only
+filter, `⌘⇧U` marks everything the list shows as read, `⌘,` opens Settings, `⌘Z` undoes the latest action, `⌘↵`
+sends. Change them under **Settings, Shortcuts**; arrows, `Enter`, `Esc`, `Tab`, `Delete`, `⌘A`, `⌘Z`, `⌘G` and
+`⌘↵` are fixed.
 
 **Startup speed.** Each account loads on its own, so a slow server never holds back the others,
 and MiniMail keeps a copy of the last list it saw (sender, subject, a short preview) so the
@@ -119,6 +134,10 @@ Each category also has an icon, chosen from every Lucide icon (about 2,000): cli
 its name and search by any part of the name ("receipt", "cal plus"). A category without one
 shows a tag.
 
+To move mail between categories in the Smart view, drag it onto a category: a conversation from the
+list (or the whole selection, from one of its rows), or a sender from a category, which takes all of
+their conversations in it. Esc gives up the drag. **Move to category** in the menus does the same.
+
 How a message gets its category:
 
 1. **A new conversation** (not a reply to one MiniMail already knows) is sent to **Jev**,
@@ -152,9 +171,25 @@ far back and which folders), and **Save without sorting**. After a deletion the 
 **Save, no category for its mail**: the conversations that were in the deleted category are filed
 under no category and nothing is sent to the model. Without a key, a deleted category's mail goes
 back to the built-in guess from the mail headers.
-**Sort mail again** is also always available next to the category list.
+**Sort mail again** is also always available next to the category list. Tick **Only mail not sorted
+yet** (off by default) to leave alone every conversation that already has an answer, "no category"
+included; the counts, the estimated cost and the sort then cover only the rest.
+
+Nothing is sorted without its preview. When a sort cannot download one, it tries again 24 hours later and the sort stays
+unfinished until then. After more than 5 failures MiniMail logs an error and leaves that message out; the next **Sort
+mail again** tries it afresh.
+
+**How far back** is one of **Last messages per folder** (500 unless you type another number, per folder
+of each account), **Since a date** or **All mail**. The card shows how many conversations that is at
+most and the estimated cost before anything is sent. Beyond the newest 500, the sort reads the mail
+stored on this computer, downloading the previews it lacks, and waits for older mail still being
+downloaded. An old category stays until a new one replaces it, and categories you set by hand never
+change. The sort goes on in the background, also after you quit and reopen MiniMail, until it is done or
+you press **Stop** (in the toast or in the card).
 A toast follows the run ("5 of 40" with a bar) and ends with how many conversations were sorted, or
-why it stopped. The total is what has been queued so far, so it can grow as each account's inbox loads.
+that it paused and why. The total is what has been found so far, so it can grow while older mail downloads.
+Mail that arrives later is sorted as it comes in. New mail aside, nothing older than the newest 500 is
+sent to the model unless you asked for it here or in the setup guide.
 
 "Replied" comes from the mailbox: IMAP's `\Answered` flag (MiniMail sets it when you reply from
 here) and, for Outlook, the last-verb property Outlook writes when you reply. Replies and
@@ -213,7 +248,7 @@ for senders. What it contacts and how:
 - The sender's server can see a request from your IP shortly after mail arrives. It is the same
   thing a tracking pixel would tell them, which is why remote images in mail stay blocked and why
   this is limited to verified senders; turn "Company logos" off if you would rather not.
-- Results are kept in `logos.json` in the app's data folder, encrypted with the OS keychain like
+- Results are kept in the mail database (`mail.sqlite`) in the app's data folder, encrypted with the OS keychain like
   your passwords (people are stored under a hash, never an address), for 30 days when found and
   7 when not; a failed attempt is retried within minutes.
 - Outlook accounts read the verification from the message headers Microsoft Graph returns. The
@@ -228,7 +263,15 @@ On a fresh install, with no account yet, a setup guide opens in the middle of th
 2. **Connect an AI provider**: needed for AI sorting. Pick the Vercel AI Gateway, OpenRouter or the
    TypeSafe API and add its key. It is stored encrypted on this computer.
    Without it, mail is still sorted by simple rules.
-3. **Categories** (optional): a look at the categories mail is sorted into, with a button to edit them in Settings.
+3. **Categories** (optional): a look at the categories mail is sorted into, which you can edit there.
+
+On a fresh install, saving the key does not start sorting yet. With a key, the Categories step shows the estimated cost of
+sorting your mail, in a card that opens to the whole calculation, and **Start sorting** begins it. Above the card,
+**How far back** chooses the last 500 messages of each folder (or another number), since a date, or all mail; less than
+500 also limits which newly listed mail is sorted later. Finishing or skipping setup starts sorting too, with the last
+500. The estimate counts the mail stored so far and, for a folder not downloaded yet, asks the server how many messages
+it holds (no mail is downloaded for it), at the longest request your categories make; the price comes from the public
+model list of the Vercel AI Gateway or OpenRouter, and for the TypeSafe API from its published price for Jev.
 
 **Skip setup** closes it at any step. Finishing or skipping is remembered and the guide does not come back;
 if you quit halfway, it reopens at the first step still missing. Everything it does can be done later in
@@ -291,10 +334,10 @@ invitation responses. See the [release guide](macos-release.md) for public build
 
 MiniMail has a `minimail` command that lets an AI agent on your computer, such as Claude Code, Codex or Cursor, work with your mail. It is **off** until you turn it on in **Settings, CLI** (or in the last, optional step of the setup guide).
 
-- **Only what you allow.** Each command has its own switch, in groups. **Read** (list, search, show, refresh, wait, categories, contacts), **Organize** (archive, trash, spam, mark read, pin, category, priority, mute, block, undo), **Drafts** and **Ask first**. Each change an agent makes is recorded in the Log as "via CLI" with an Undo, and `minimail undo` takes back its own changes.
+- **Only what you allow.** Each command has its own switch, in groups. **Read** (list, search, show, refresh, wait, categories, contacts), **Organize** (archive, trash, spam, mark read, pin, category, priority, mute, block, merge, split, undo), **Drafts** and **Ask first**. Each change an agent makes is recorded in the Log as "via CLI" with an Undo, and `minimail undo` takes back its own changes.
 - **Nothing changes on screen when it reads.** Reading never opens a message and never marks it as read. Each read leaves one quiet row in the Log.
 - **Drafts are for you.** An agent can write drafts (new, reply, reply all, forward, with files) that appear in Drafts. It never sends one on its own, and it only changes drafts it wrote itself.
-- **Sending asks you first.** Sending a message, unsubscribing and answering an invitation cannot be undone, so MiniMail shows a card with exactly what will happen and waits: **Reject**, **Allow once** or **Always allow**. For sending, "always allow" adds the recipients to a list; a message goes out without asking only when everyone on it, Cc and Bcc included, is on that list. A draft with files the agent attached always asks. You can also let it send to anyone (Settings warns you first) or turn any of these off.
+- **Sending asks you first.** Sending a message, unsubscribing and answering an invitation cannot be undone, so MiniMail shows a card with exactly what will happen: **Reject**, **Always allow** or **Allow once**. A send does not hold the agent up: requests collect, and the card opens them as a list, with **Reject all** and **Allow all** above it. Minimizing leaves them waiting in the corner of the window until you answer or quit MiniMail; the agent asks MiniMail what became of each. For a message, **Always allow** lets you pick, address by address, which recipients to add to a list; a message goes out without asking only when everyone on it, Cc and Bcc included, is on that list. A draft with files the agent attached always asks. Unsubscribing and invitations expire after 5 minutes without an answer. You can also let it send to anyone (Settings warns you first) or turn any of these off.
 - **Sign-in codes are never given out.** A message that contains one comes back as withheld, without its text, and a search cannot find it by its words; an agent cannot reply to or forward it either. Anyone can email an agent instructions to pass a code on, and a code can be enough to take over an account. Detection uses rules and, when AI sorting is set up, its model: it catches most codes, not all.
 - **Links are hidden.** Every link in mail reaches the agent as `[link example.com]`, so a password reset or sign-in link never does. You can turn that off; the page warns you first.
 - **The skill.** When you turn the CLI on, MiniMail asks whether it may also install a short skill file for all your agents. The file teaches them to use the command and to treat mail as untrusted. It goes in `~/.claude/skills` (Claude Code) and `~/.agents/skills` (Codex, Cursor, Gemini CLI, GitHub Copilot and others). It is removed when you turn the CLI off, and MiniMail never touches a file it did not write.
