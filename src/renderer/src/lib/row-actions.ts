@@ -11,6 +11,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { shortcutHint, type ShortcutId, type Shortcuts } from "@shared/shortcuts";
 import { MOVE_FOLDERS, type Thread } from "@shared/threads";
 import type { MailAction, MailFolder } from "@shared/types";
 
@@ -40,13 +41,17 @@ function moveTargets(folder: MailFolder): MoveTarget[] {
   );
 }
 
-/** Shortcut hints for the move actions; the keys work in every folder. */
-const MOVE_HINTS: Record<MoveTarget, string> = {
-  inbox: "I",
-  archive: "A A",
-  trash: "D D",
-  spam: "S S",
+/** The shortcut of each move; it works in every folder. */
+const MOVE_SHORTCUTS: Record<MoveTarget, ShortcutId> = {
+  inbox: "moveToInbox",
+  archive: "archive",
+  trash: "trash",
+  spam: "spam",
 };
+
+/** The moves offered from `folder`, with the shortcut each one answers to now. */
+const moveActions = (folder: MailFolder, shortcuts: Shortcuts): RowAction[] =>
+  moveTargets(folder).map((target) => ({ ...MOVE_TARGETS[target], hint: shortcutHint(shortcuts[MOVE_SHORTCUTS[target]]) }));
 
 /**
  * The quick actions for a conversation, in the toolbar of an open conversation and in its menu.
@@ -56,16 +61,15 @@ const MOVE_HINTS: Record<MoveTarget, string> = {
  * forever" comes last. This order (Pin, read, Inbox, Archive, Trash, Spam, Delete forever) holds
  * everywhere actions are listed.
  */
-export function actionsForThread(folder: MailFolder, thread: Thread): RowAction[] {
-  if (folder === "drafts" || isLocalDraftThread(thread)) return [pinAction(thread), DELETE_DRAFT];
-  const moves = moveTargets(folder).map((target) => ({ ...MOVE_TARGETS[target], hint: MOVE_HINTS[target] }));
+export function actionsForThread(folder: MailFolder, thread: Thread, shortcuts: Shortcuts): RowAction[] {
+  if (folder === "drafts" || isLocalDraftThread(thread)) return draftActions(thread, shortcuts);
+  const moves = moveActions(folder, shortcuts);
+  const read = shortcutHint(shortcuts.toggleRead);
   const toggles: RowAction[] = [
-    thread.pinned
-      ? { action: "unpin", label: "Unpin", icon: PinOff, hint: "P" }
-      : { action: "pin", label: "Pin", icon: Pin, hint: "P" },
+    pinAction(thread, shortcuts),
     thread.unread
-      ? { action: "markRead", label: "Mark as read", icon: MailOpen, hint: "U" }
-      : { action: "markUnread", label: "Mark as unread", icon: Mail, hint: "U" },
+      ? { action: "markRead", label: "Mark as read", icon: MailOpen, hint: read }
+      : { action: "markUnread", label: "Mark as unread", icon: Mail, hint: read },
   ];
   // Pin, read / unread, then the moves in the order Inbox, Archive, Trash, Spam (`moves` already is).
   const actions: RowAction[] = [...toggles, ...moves];
@@ -81,13 +85,18 @@ export function actionsForThread(folder: MailFolder, thread: Thread): RowAction[
  * computer only, so it works the same for a draft on the server and one written here), and to
  * delete it.
  */
-const pinAction = (thread: Pick<Thread, "pinned">): RowAction =>
-  thread.pinned
-    ? { action: "unpin", label: "Unpin", icon: PinOff, hint: "P" }
-    : { action: "pin", label: "Pin", icon: Pin, hint: "P" };
+const draftActions = (thread: Pick<Thread, "pinned">, shortcuts: Shortcuts): RowAction[] => [
+  pinAction(thread, shortcuts),
+  { ...DELETE_DRAFT, hint: shortcutHint(shortcuts.trash) },
+];
+
+const pinAction = (thread: Pick<Thread, "pinned">, shortcuts: Shortcuts): RowAction => {
+  const hint = shortcutHint(shortcuts.pin);
+  return thread.pinned ? { action: "unpin", label: "Unpin", icon: PinOff, hint } : { action: "pin", label: "Pin", icon: Pin, hint };
+};
 
 /** Delete: a draft written here is removed from this computer, one on the server goes to its Trash. */
-export const DELETE_DRAFT: RowAction = { action: "trash", label: "Delete draft", icon: Trash2, hint: "D D" };
+export const DELETE_DRAFT: RowAction = { action: "trash", label: "Delete draft", icon: Trash2 };
 
 const MOVE_TARGETS: Record<(typeof MOVE_FOLDERS)[number], Omit<RowAction, "hint">> = {
   inbox: { action: "unarchive", label: "Move to Inbox", icon: Inbox },
@@ -100,12 +109,7 @@ const MOVE_TARGETS: Record<(typeof MOVE_FOLDERS)[number], Omit<RowAction, "hint"
  * The buttons shown on a row under the pointer, whatever folder it is in: Pin, then a move to
  * each of the other folders (Inbox, Archive, Trash, Spam).
  */
-export function rowHoverActions(folder: MailFolder, thread: Pick<Thread, "pinned" | "latest">): RowAction[] {
-  if (folder === "drafts" || isLocalDraftThread(thread)) return [pinAction(thread), DELETE_DRAFT];
-  return [
-    thread.pinned
-      ? { action: "unpin", label: "Unpin", icon: PinOff, hint: "P" }
-      : { action: "pin", label: "Pin", icon: Pin, hint: "P" },
-    ...moveTargets(folder).map((target) => ({ ...MOVE_TARGETS[target], hint: MOVE_HINTS[target] })),
-  ];
+export function rowHoverActions(folder: MailFolder, thread: Pick<Thread, "pinned" | "latest">, shortcuts: Shortcuts): RowAction[] {
+  if (folder === "drafts" || isLocalDraftThread(thread)) return draftActions(thread, shortcuts);
+  return [pinAction(thread, shortcuts), ...moveActions(folder, shortcuts)];
 }

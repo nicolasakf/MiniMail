@@ -37,6 +37,8 @@ function build() {
   const setLimit = vi.fn();
   const forget = vi.fn();
   const dropAccount = vi.fn();
+  const compact = vi.fn();
+  const dropCategories = vi.fn();
   const provider = { list: vi.fn(async () => [row]), cached: vi.fn(() => [row]), close: vi.fn(async () => undefined) };
   const accounts = new AccountStore(join(dir, "accounts.json"));
   accounts.add(account, { kind: "password", password: "x" });
@@ -44,16 +46,29 @@ function build() {
     accounts,
     {},
     async () => undefined,
-    { apply: (rows: MessageSummary[]) => rows } as unknown as Categorizer,
+    { apply: (rows: MessageSummary[]) => rows, dropAccount: dropCategories } as unknown as Categorizer,
     undefined,
     undefined,
-    { dropAccount, setLimit } as unknown as BodyStore,
+    { dropAccount, setLimit, compact } as unknown as BodyStore,
     { schedule, scheduleCached, forget } as unknown as BodyPrefetcher,
   );
   vi.spyOn(service as unknown as { providerFor: () => unknown }, "providerFor").mockReturnValue(provider);
   vi.spyOn(service as unknown as { providerForId: () => unknown }, "providerForId").mockReturnValue(provider);
-  return { service, schedule, scheduleCached, setLimit, forget, dropAccount, provider };
+  return { service, schedule, scheduleCached, setLimit, forget, dropAccount, dropCategories, provider };
 }
+
+describe("MailService address book", () => {
+  it("is built from what is stored, without asking the server", async () => {
+    const { service, provider } = build();
+    provider.cached.mockImplementation((...args: unknown[]) =>
+      args[0] === "sent"
+        ? [{ ...row, folder: "sent", from: { name: "Me", email: "me@example.com" }, to: [{ name: "Bea", email: "bea@example.com" }] }]
+        : [],
+    );
+    expect(await service.contacts()).toMatchObject([{ email: "bea@example.com", name: "Bea", sentTo: 1 }]);
+    expect(provider.list).not.toHaveBeenCalled();
+  });
+});
 
 describe("MailService and mail downloaded ahead of time", () => {
   it("hands what a read of a folder shows to the prefetcher, which decides if the folder is chosen", async () => {
@@ -83,9 +98,10 @@ describe("MailService and mail downloaded ahead of time", () => {
   });
 
   it("forgets an account's saved messages when it is removed", async () => {
-    const { service, forget, dropAccount } = build();
+    const { service, forget, dropAccount, dropCategories } = build();
     await service.removeAccount("a");
     expect(forget).toHaveBeenCalledWith("a");
     expect(dropAccount).toHaveBeenCalledWith("a");
+    expect(dropCategories).toHaveBeenCalledWith("a");
   });
 });

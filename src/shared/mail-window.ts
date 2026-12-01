@@ -1,7 +1,8 @@
 /**
  * How many of the newest messages per account and folder MiniMail lists. Every view asks for
- * the same window (folder lists, the Dashboard, the copy kept on disk), so whatever one of them
- * shows, the others have too: a message the Dashboard counts can always be found in its folder.
+ * the same window (folder lists, the Dashboard), so whatever one of them shows, the others have
+ * too: a message the Dashboard counts can always be found in its folder. Older messages are still
+ * stored and searched (`main/row-store.ts`).
  */
 export const MAIL_WINDOW = 500;
 

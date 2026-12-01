@@ -57,7 +57,36 @@ describe("AiSettingsStore", () => {
     expect(reopened.sortProvider()).toBe("typesafe");
     expect(reopened.codeProvider()).toBe("openrouter");
     expect(reopened.sortModel()).toBe("jev-latest");
-    expect(savedSection(path, "ai").version).toBe(4);
+    expect(savedSection(path, "ai").version).toBe(5);
+  });
+
+  it("holds nothing for a version 4 file (before the first sort could wait), and remembers a hold", () => {
+    const path = join(dir, "settings.json");
+    seedSection(path, "ai", { version: 4, sortProvider: "openrouter", sortModel: "typesafe/jev-1.13", sortFolders: ["inbox"], completionEnabled: true });
+    const settings = new AiSettingsStore(sectionAt(path, "ai"));
+    expect(settings.sortingHeld()).toBe(false);
+
+    settings.setSortingHeld(true);
+    expect(savedSection(path, "ai")).toMatchObject({ version: 5, sortingHeld: true, sortProvider: "openrouter", completionEnabled: true });
+    expect(new AiSettingsStore(sectionAt(path, "ai")).sortingHeld()).toBe(true);
+  });
+
+  it("reads a file from before sorting could go further back, and remembers a bound and an unfinished sort", () => {
+    const path = join(dir, "settings.json");
+    seedSection(path, "ai", { version: 5, sortProvider: "openrouter", sortModel: "typesafe/jev-1.13", sortFolders: ["inbox"], sortingHeld: false });
+    const settings = new AiSettingsStore(sectionAt(path, "ai"));
+    expect(settings.sortBound()).toBeNull();
+    expect(settings.sortJob()).toBeNull();
+
+    settings.setSortBound({ kind: "recent", count: 100 });
+    const job = { range: { kind: "all" as const }, folders: ["inbox" as const], accounts: ["a1"], redoBefore: 5 };
+    settings.setSortJob(job);
+    const reopened = new AiSettingsStore(sectionAt(path, "ai"));
+    expect(reopened.sortBound()).toEqual({ kind: "recent", count: 100 });
+    expect(reopened.sortJob()).toEqual(job);
+    expect(reopened.sortProvider()).toBe("openrouter");
+    reopened.setSortJob(null);
+    expect(new AiSettingsStore(sectionAt(path, "ai")).sortJob()).toBeNull();
   });
 
   it("reads a version 3 file (before text completion) with completion off, and keeps everything else", () => {
@@ -80,7 +109,7 @@ describe("AiSettingsStore", () => {
     // The next change upgrades the file and carries everything it held over.
     settings.setCompletion({ enabled: true, length: "paragraph", model: "openai/gpt-4.1-nano" });
     expect(savedSection(path, "ai")).toMatchObject({
-      version: 4,
+      version: 5,
       sortProvider: "openrouter",
       codeModel: "reflection/beam-1.0-501b-a23b",
       sortFolders: ["inbox", "archive"],
@@ -106,7 +135,7 @@ describe("AiSettingsStore", () => {
   it("gives a version 4 file saved before completion had a model of its own the default completion model", () => {
     const path = join(dir, "settings.json");
     seedSection(path, "ai", {
-      version: 4,
+      version: 5,
       codeModel: "reflection/beam",
       sortFolders: ["inbox"],
       completionEnabled: true,
@@ -118,7 +147,7 @@ describe("AiSettingsStore", () => {
     expect(settings.codeModel()).toBe("reflection/beam");
 
     settings.setCompletion({ enabled: true, length: "paragraph", model: " mistral/ministral-8b " });
-    expect(savedSection(path, "ai")).toMatchObject({ version: 4, codeModel: "reflection/beam", completionModel: "mistral/ministral-8b" });
+    expect(savedSection(path, "ai")).toMatchObject({ version: 5, codeModel: "reflection/beam", completionModel: "mistral/ministral-8b" });
     expect(new AiSettingsStore(sectionAt(path, "ai")).completion().model).toBe("mistral/ministral-8b");
   });
 

@@ -8,6 +8,8 @@ import type { BlockList } from "./blocklist";
 import type { CompletionSettings } from "./completion";
 import type { ImapSettings } from "./imap-settings";
 import type { PriorityList } from "./priority";
+import type { ShortcutOverrides } from "./shortcuts";
+import type { SortRange } from "./sort-range";
 import type { UnsubscribedLists } from "./unsubscribe";
 
 export type Provider = "gmail" | "outlook" | "zoho" | "imap";
@@ -127,6 +129,8 @@ export interface AiStatus {
   codeModel: string;
   /** Folders whose newly arrived mail is sorted automatically (the Inbox by default; none means new mail is not sorted automatically). */
   sortFolders: SortFolder[];
+  /** Nothing is sorted yet: the setup guide has not started the first sort. */
+  held: boolean;
   /** The composer's text completion, which runs on `codeModel`. */
   completion: CompletionSettings;
   /** Last classification failure, cleared by the next success. */
@@ -134,22 +138,37 @@ export interface AiStatus {
   /** Conversations waiting to be classified. */
   pending: number;
   /**
-   * Progress of the last "sort mail again", or null if none was started. `total` grows as
-   * each account's inbox is listed, so it is the count so far, not a promise of the final one.
+   * Progress of the last sort of stored mail ("Sort mail again", or the setup guide going back past
+   * the newest mail), or null if there was none since MiniMail started. `total` grows while older
+   * mail is still downloading, so it is the count so far.
    */
   sorting: SortProgress | null;
+  /** How far back the sort that is not finished goes; null when there is none. It can be stopped. */
+  job: SortRange | null;
 }
 
 /** Folders "sort mail again" can include. */
 export const SORT_FOLDERS = ["inbox", "archive", "trash", "spam"] as const;
 export type SortFolder = (typeof SORT_FOLDERS)[number];
 
-/** Options of "sort mail again": how far back, and which extra folders join the Inbox. */
+/** Options of "sort mail again": how far back, and which folders. */
 export interface SortOptions {
-  /** ISO date; only conversations with mail from then on are sorted again. Omitted means all. */
-  since?: string;
-  /** Folders to sort; omitted means the Inbox only. */
+  /** Omitted means the newest `MAIL_WINDOW` messages of each folder. */
+  range?: SortRange;
+  /** Folders to sort; omitted means all of them. */
   folders?: SortFolder[];
+}
+
+/** What "sort mail again" is started with. */
+export interface SortAgainOptions extends SortOptions {
+  /** Only conversations with no answer yet ("no category" is an answer); omitted asks about all of them again. */
+  unsortedOnly?: boolean;
+}
+
+/** What a sort is asked to estimate: the same choices, and whether answers already given are asked again. */
+export interface SortEstimateRequest extends SortOptions {
+  /** True for "Sort mail again"; false for the first sort, which only asks about mail with no answer. */
+  redo?: boolean;
 }
 
 /** What to do with conversations filed under a category the user just deleted. */
@@ -157,9 +176,6 @@ export interface SaveCategoriesOptions {
   /** "none" files them under no category; omitted sends them back to the classifier. */
   orphans?: "none";
 }
-
-/** Conversations a sort would send to Jev, per folder (what is on this computer for that folder). */
-export type SortCounts = Record<SortFolder, number>;
 
 export interface SortAccountProgress {
   accountId: string;
@@ -250,6 +266,15 @@ export interface MessageSummary {
    * mail out (the rail shows a sorting spinner instead) so it never appears and then jumps.
    */
   sorting?: boolean;
+  /** Saved from headers alone (older mail): the preview is not downloaded yet. */
+  partial?: boolean;
+  /** Set on a search result that no folder list holds: no list refresh will ever show it again. */
+  unlisted?: boolean;
+  /**
+   * Set by the main process on a message of a conversation the person merged into another: the thread id
+   * the server gave it, while `threadId` is the main conversation's. Never saved with the row.
+   */
+  linkedFrom?: string;
 }
 
 export interface AttachmentInfo {
@@ -282,6 +307,11 @@ export interface Invitation {
   url?: string | null;
   /** The notes the organizer wrote, as plain text with their links in it, or null when there are none. Undefined: saved before this was read. */
   notes?: string | null;
+  /**
+   * The time zone name the start was written in, or null when it names none. Undefined: saved before the
+   * calendar's own time zones were read, so `start` and `end` may be wrong.
+   */
+  timeZone?: string | null;
 }
 
 export interface MessageDetail extends MessageSummary {
@@ -478,6 +508,8 @@ export interface UiPrefs {
   minimizedCategories: string[];
   /** The searches typed in the search box, newest first, each once. */
   recentSearches: string[];
+  /** Settings, Shortcuts: only the keyboard shortcuts changed from the defaults. */
+  shortcuts: ShortcutOverrides;
 }
 
 /** Most drafts kept at once; saving another drops the oldest. */
@@ -500,6 +532,48 @@ export interface ListChange {
   updated: number;
   /** Conversations inside the window that the server no longer has in this folder. */
   removed: number;
+}
+
+/** Older mail of some folders, read from this computer, a page further back each time (see `older-mail.ts`). */
+export interface OlderRequest {
+  folders: MailFolder[];
+  accountIds?: string[];
+  /** The date the list is already complete down to; absent on the first request. */
+  reached?: number;
+  /** One page further back than `reached`; otherwise everything down to it is read again. */
+  extend?: boolean;
+}
+
+export interface OlderResponse {
+  /** Messages no folder list holds, newest first. */
+  messages: MessageSummary[];
+  /** The list is complete down to this date (ms). */
+  horizon: number;
+  /** Whether older messages remain. */
+  more: boolean;
+}
+
+/** A search over everything stored on this computer. */
+export interface SearchRequest {
+  /** The search box's text, filters included. */
+  query: string;
+  /** The folders the results come from. */
+  folders: MailFolder[];
+  /** Empty or absent means every account. */
+  accountIds?: string[];
+}
+
+export interface SearchResponse {
+  /** The matching messages, newest first. */
+  messages: MessageSummary[];
+  /** The other messages of their conversations, so an old one opens complete. */
+  related: MessageSummary[];
+}
+
+/** The download of older mail's rows now under way: what each account has done of what it has to do. */
+export interface HistoryState {
+  /** The accounts whose older mail is downloading; `previews` once the mail itself is in and its previews follow. */
+  accounts: { accountId: string; done: number; total: number; previews?: boolean }[];
 }
 
 export interface ListResult {

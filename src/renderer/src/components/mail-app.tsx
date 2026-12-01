@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { Archive, ArrowUpRight, Ban, BellOff, FolderInput, Inbox, ListX, Mail, MailOpen, PanelRightClose, PanelRightOpen, Pencil, Pin, PinOff, ShieldAlert, ShieldBan, Trash2, User, Zap, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpRight, Ban, BellOff, FolderInput, Inbox, ListX, Mail, MailOpen, Merge, PanelRightClose, PanelRightOpen, Pencil, Pin, PinOff, ShieldAlert, ShieldBan, Split, Trash2, User, Zap, type LucideIcon } from "lucide-react";
 import { toast } from "@/lib/toast";
 
 import { iconFor, senderDomain as domainOf } from "@shared/categories";
@@ -21,14 +21,19 @@ import { planUnsubscribe, unsubscribeCommand } from "@shared/unsubscribe";
 import { dropFolderDuplicates, matchesDrill, receivedMail, type DashboardRange } from "@shared/dashboard";
 import { isPriorityEntry, isPriorityMessage, isPriorityThread, priorityInbox, PRIORITY_GROUP, PRIORITY_GROUP_DEF } from "@shared/priority";
 import { isEmptySearch, matchesSearch, parseSearch } from "@shared/search-query";
+import { commandForPress, DEFAULT_SHORTCUTS, matchesShortcut, shortcutHint, shortcutOfPress, type ShortcutId } from "@shared/shortcuts";
+import { topThreads } from "@shared/search-rank";
 import { buildSenders, threadsFromDomain, threadsFromSender } from "@shared/sender-list";
 import { conversationFolder, groupThreads, MOVE_DESTINATION, withRelatedMessages, type Thread } from "@shared/threads";
 import type { OpenConversationRequest } from "@shared/notifications";
+import { canMerge, isMerged, MAX_MERGE_AT_ONCE, mergeLabel, originalConversations, SPLIT_LABEL } from "@shared/thread-links";
 import type { Contact, MailAction, MailFolder, MessageSummary, ShownFolder, UiPrefs } from "@shared/types";
 
 import { Composer } from "@/components/mail/composer";
 import { Dashboard, type DashboardSelection, type VolumeGrouping } from "@/components/mail/dashboard";
 import { FocusedList } from "@/components/mail/focused-list";
+import type { DragFiling } from "@/hooks/use-drag-select";
+import { draggedConversations } from "@/lib/category-drag";
 import { ScheduledMail } from "@/components/mail/scheduled-mail";
 import { categoryMenuIcon } from "@/components/mail/category-icon";
 import { ItemMenu, type MenuEntry } from "@/components/mail/item-menu";
@@ -50,20 +55,22 @@ import {
 import { AccountErrorToasts, EmptyList, ListSkeleton, NoAccounts } from "@/components/mail/states";
 import { BlockMenuButton, CategoryMenuButton, MuteMenuButton, PrioritySelectionMenuButton, ThreadView } from "@/components/mail/thread-view";
 import { useIsMac } from "@/hooks/use-platform";
+import { useShortcuts } from "@/hooks/use-shortcuts";
 import { SettingsDialog, type SettingsTab } from "@/components/settings/settings-dialog";
 import { CliConfirmDialog } from "@/components/mail/cli-confirm-dialog";
 import { OnboardingDialog } from "@/components/mail/onboarding-dialog";
 import { useOnboarding } from "@/hooks/use-onboarding";
+import { useHistoryNotice } from "@/hooks/use-history-notice";
 import { ConfirmPopover } from "@/components/ui/confirm-popover";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCategories } from "@/hooks/use-categories";
 import { useDashboardMail } from "@/hooks/use-dashboard-mail";
-import { useConversationMail } from "@/hooks/use-conversation-mail";
+import { useConversationMail, useStoredConversation } from "@/hooks/use-conversation-mail";
 import { useMinimizedCategories } from "@/hooks/use-minimized-categories";
 import { useHiddenFolderMatches } from "@/hooks/use-hidden-folder-matches";
 import { useCliPage } from "@/hooks/use-cli-page";
-import { askPerson } from "@/lib/cli-confirm";
+import { askPerson, takeBackRequest, useCliDialogOpen, useRequestsAside } from "@/lib/cli-confirm";
 import { unsubscribeForCli } from "@/lib/cli-unsubscribe";
 import { SHOWN_FOLDERS, searchLookupsFor, useMailbox } from "@/hooks/use-mailbox";
 import { api } from "@/lib/api";
@@ -89,10 +96,28 @@ import { prioritySections, setBlockedClearingPriority, setPriority, togglePriori
 import { actionsForThread, DELETE_DRAFT } from "@/lib/row-actions";
 import { cn } from "@/lib/utils";
 import { countedTargets, recordAction, reportError } from "@/lib/events";
+import { mergeConversations, splitConversations, type LinkDeps } from "@/lib/thread-links";
 import { newUndoRef, undoStack } from "@/lib/undo-stack";
 
-/** The folders behind ⌘2–⌘4, in rail order (⌘1 is the Dashboard). */
-const RAIL_FOLDERS: readonly MailFolder[] = ["inbox", "drafts", "sent"];
+/** The sidebar's tabs and the command of each; the Dashboard comes first. */
+const RAIL_SHORTCUTS: readonly { id: ShortcutId; folder: MailFolder | null }[] = [
+  { id: "dashboard", folder: null },
+  { id: "inboxFolder", folder: "inbox" },
+  { id: "draftsFolder", folder: "drafts" },
+  { id: "sentFolder", folder: "sent" },
+];
+
+/** What the fixed keys stand for in a list, beside the shortcuts the person can change. */
+const FIXED_KEY_COMMANDS: Readonly<Record<string, ShortcutId>> = {
+  ArrowDown: "next",
+  ArrowUp: "previous",
+  Enter: "open",
+  Backspace: "trash",
+  Delete: "trash",
+};
+
+/** Keys that are only held while another is pressed. */
+const MODIFIER_KEYS: ReadonlySet<string> = new Set(["Shift", "Control", "Meta", "Alt", "CapsLock"]);
 
 /** What the split view's pane shows for a selected row: its conversation, or nothing for a category row. */
 function paneIdFor(item: ListItem | undefined): string | null {
@@ -187,6 +212,11 @@ interface ComposeState {
   minimized: boolean;
 }
 
+/** The "Top results" block: how many conversations it holds, and how long the list must be to have one. */
+const TOP_RESULTS = 3;
+const TOP_RESULTS_ABOVE = 8;
+const NO_THREADS: Thread[] = [];
+
 /**
  * The whole client: rail, the list in the chosen view (by category, by sender, or plain),
  * conversation view and dialogs.
@@ -246,11 +276,21 @@ export function MailApp() {
     actions,
     actionVersion,
     actionChanged,
+    foundRows,
+    related,
+    older,
+    reviseElsewhere,
+    applyElsewhere,
+    fillPreviews,
+    forget,
+    history,
   } = useMailbox(shownFolders, searchLookups);
   /** Files conversations under a category (or none) and says so; the menu and the open conversation share it. */
+  /** The mail of the Dashboard list on screen, which can reach further back than the lists do. */
+  const dashboardRows = useRef<readonly MessageSummary[]>([]);
   const fileUnderCategory = useCallback(
     (targets: string[], categoryId: string | null) => {
-      void assignCategory(targets, categoryId);
+      void assignCategory(targets, categoryId, { elsewhere: dashboardRows.current });
       const where = categoryId === null ? "no category" : (categories.find((c) => c.id === categoryId)?.name ?? "category");
       toast(`${targets.length > 1 ? `${targets.length} conversations` : "Conversation"} moved to ${where}`);
     },
@@ -289,7 +329,7 @@ export function MailApp() {
    * The open conversation after an action moved it out of the list (archived, trashed, ...): it stays
    * on screen, filed under its new folder, instead of closing.
    */
-  const [held, setHeld] = useState<{ thread: Thread; folder: MailFolder } | null>(null);
+  const [held, setHeld] = useState<{ thread: Thread; folder: MailFolder; gone?: boolean } | null>(null);
   /** The folder the list on screen belongs to: a Dashboard list mixes folders, like the Inbox list. */
   const listFolder: MailFolder = inDrill ? "inbox" : folder;
   /** The folder a conversation is in; in a list that mixes folders that can be Archive, Trash or Spam. */
@@ -310,6 +350,26 @@ export function MailApp() {
     (id) => accounts.find((account) => account.id === id)?.email ?? id,
   );
   const { reload: reloadDashboard } = dashboardMail;
+  // A command or category change on old mail reaches the Dashboard's copy of it too.
+  reviseElsewhere.current = dashboardMail.revise;
+  applyElsewhere.current = dashboardMail.apply;
+  // Old mail is read once. It is read again when the categories change (its labels do), when a
+  // download of older mail ends and when a sort of stored mail does.
+  const categoryKey = categories.map((category) => category.id).join(",");
+  const downloadingHistory = history.accounts.length > 0;
+  const sortingStored = ai !== null && ai.job !== null;
+  const readWith = useRef({ categoryKey, downloadingHistory, sortingStored });
+  const { reread: rereadList } = older;
+  const { reread: rereadDashboard } = dashboardMail;
+  useEffect(() => {
+    const was = readWith.current;
+    readWith.current = { categoryKey, downloadingHistory, sortingStored };
+    const recategorized = was.categoryKey !== "" && was.categoryKey !== categoryKey;
+    const ended = (was.downloadingHistory && !downloadingHistory) || (was.sortingStored && !sortingStored);
+    if (!recategorized && !ended) return;
+    rereadList();
+    rereadDashboard();
+  }, [categoryKey, downloadingHistory, sortingStored, rereadList, rereadDashboard]);
   actionChanged.current = () => {
     if (onDashboard) void reloadDashboard(true);
   };
@@ -336,6 +396,8 @@ export function MailApp() {
       dashboardMessages.filter((message) => keys.has(`${message.accountId}:${message.threadId}`)),
     );
   }, [drillMatches, dashboardMessages]);
+
+  dashboardRows.current = drillThreads.flatMap((thread) => thread.messages);
 
   /** Whether a message of a Dashboard list is in the account and folders the toolbar shows. */
   const inDrillView = useCallback(
@@ -483,6 +545,7 @@ export function MailApp() {
   const [composes, setComposes] = useState<readonly ComposeState[]>([]);
   const [composerTray, setComposerTray] = useState<HTMLElement | null>(null);
   const activeComposer = composes.some((item) => !item.minimized);
+  const cliRequestsAside = useRequestsAside();
   const setComposeMinimized = useCallback((id: number, minimized: boolean) => {
     setComposes((previous) =>
       previous.map((item) => (item.id === id ? { ...item, minimized } : minimized ? item : { ...item, minimized: true })),
@@ -551,6 +614,7 @@ export function MailApp() {
   const [minimizedExpanded, setMinimizedExpanded] = useState(readMinimizedExpanded);
   const [collapsedDates, setCollapsedDates] = useState(readCollapsedDates);
   const isMac = useIsMac();
+  const shortcuts = useShortcuts();
   /** The settings dialog: open or not, the page it opens on, and whether Accounts opens on the add picker. */
   const [settingsDialog, setSettingsDialog] = useState<{ open: boolean; tab: SettingsTab; adding: boolean }>({
     open: false,
@@ -560,11 +624,15 @@ export function MailApp() {
   /** The first-run setup guide. While it is up, the keys belong to it, as they do for Settings. */
   const onboarding = useOnboarding(accountsLoaded, accounts.length);
   const onboardingOpen = onboarding.open;
-  const dialogOpen = settingsDialog.open || onboardingOpen;
+  // A request from the CLI waiting on screen is a dialog too: Enter on its buttons must not also open mail behind it.
+  const cliDialogOpen = useCliDialogOpen();
+  const dialogOpen = settingsDialog.open || onboardingOpen || cliDialogOpen;
+  useHistoryNotice(accounts, accountsLoaded, dialogOpen);
 
-  // Section boundaries (Today / Yesterday / This Week) are recomputed whenever the data changes.
+  // Section boundaries (Today / Yesterday / This Week) are recomputed whenever the data or the day changes.
+  const today = new Date().toDateString();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const now = useMemo(() => new Date(), [threads]);
+  const now = useMemo(() => new Date(), [threads, today]);
 
   // Categories collapse into group rows on the Inbox only; other folders list by date.
   const focused = activeView === "category" && (inDrill || folder === "inbox");
@@ -605,20 +673,47 @@ export function MailApp() {
   const appearance = useAppearance();
   const categoryLayout = effectiveCategoryLayout(appearance);
   const { minimized, setCategoryMinimized } = useMinimizedCategories();
+  /** With text in the search box, minimized categories are listed in their usual places; the saved choice is kept. */
+  const searching = query.trim() !== "";
+  /** The Dashboard's lists are made from its own mail, which is not paged. */
+  const olderSince = inDrill ? undefined : older.since;
+  /** More of the list to read from this computer, for the list on screen. */
+  const olderList = olderSince === undefined ? undefined : { loading: older.loading, onLoad: older.loadMore };
+  /** With words in the box and a long list of results, the likeliest few are put on top of the dated list. */
+  const searchWords = useMemo(() => parseSearch(query).words, [query]);
+  const best = useMemo(
+    () =>
+      searchWords.length > 0 && !openGroup && !senderView && !inDrill && folder !== "drafts" && listThreads.length > TOP_RESULTS_ABOVE
+        ? topThreads(listThreads, searchWords, TOP_RESULTS, { isPriority: (thread) => isPriorityThread(priority, thread) })
+        : NO_THREADS,
+    [searchWords, openGroup, senderView, inDrill, folder, listThreads, priority],
+  );
   const { items, dockGroups } = useMemo(() => {
+    const top = new Set(best.map((thread) => thread.id));
+    const others = (list: Thread[]) => (top.size === 0 ? list : list.filter((thread) => !top.has(thread.id)));
+    const withTop = (rest: ListItem[]): ListItem[] =>
+      best.length === 0
+        ? rest
+        : [
+            { type: "section", key: "section:top", label: "Top results" },
+            ...best.map((thread): ListItem => ({ type: "thread", key: thread.id, thread })),
+            // The category rows carry no heading of their own.
+            ...(rest[0]?.type === "section" ? [] : [{ type: "section", key: "section:rest", label: "All results" } as const]),
+            ...rest,
+          ];
     if (!focused || openGroup) {
       // Drafts keep their pinned ones at the top, under a heading, as the Inbox does.
       const pinnedSection = folder === "drafts" && !inDrill ? { collapsed: pinnedCollapsed } : undefined;
-      return { items: buildFlatList(listThreads, now, { pinnedSection, collapsedSections: collapsedDates }), dockGroups: [] };
+      return { items: withTop(buildFlatList(others(listThreads), now, { pinnedSection, collapsedSections: collapsedDates, since: olderSince })), dockGroups: [] };
     }
-    const all = buildFocusedList(threads, { now, categories, pinnedCollapsed, collapsedSections: collapsedDates });
+    const all = buildFocusedList(others(threads), { now, categories, pinnedCollapsed, collapsedSections: collapsedDates, since: olderSince });
     // Minimized categories leave the category rows (and their place in the keyboard navigation).
-    const isDocked = (item: ListItem): item is GroupListItem => item.type === "group" && minimized.has(item.kind);
+    const isDocked = (item: ListItem): item is GroupListItem => item.type === "group" && !searching && minimized.has(item.kind);
     const rest: ListItem[] = all.filter((item) => !isDocked(item));
     const docked = all.filter(isDocked);
     // Cards keep their dock at the list's right edge. Rows get a foldable "Minimized" heading right
     // after the category rows: folded it shows the categories as icons, unfolded as slim rows.
-    if (categoryLayout === "vertical" || docked.length === 0) return { items: rest, dockGroups: docked };
+    if (categoryLayout === "vertical" || docked.length === 0) return { items: withTop(rest), dockGroups: docked };
     const at = rest.findIndex((item) => item.type !== "group");
     const heading: ListItem = {
       type: "section",
@@ -629,8 +724,8 @@ export function MailApp() {
     };
     const slim = minimizedExpanded ? docked.map((group): ListItem => ({ ...group, slim: true })) : [];
     rest.splice(at < 0 ? rest.length : at, 0, heading, ...slim);
-    return { items: rest, dockGroups: docked };
-  }, [focused, openGroup, folder, inDrill, threads, listThreads, now, categories, pinnedCollapsed, collapsedDates, minimized, categoryLayout, minimizedExpanded]);
+    return { items: withTop(rest), dockGroups: docked };
+  }, [best, focused, openGroup, folder, inDrill, threads, listThreads, now, categories, pinnedCollapsed, collapsedDates, searching, minimized, categoryLayout, minimizedExpanded, olderSince]);
   const navigable = useMemo(() => items.filter((item) => item.type !== "section"), [items]);
   /**
    * Split view: the selected conversation is read beside the list instead of replacing it. The Drafts
@@ -645,7 +740,9 @@ export function MailApp() {
     // Looked up unfiltered: reading a conversation must not make it vanish from under the reader.
     () =>
       openThreadId
-        ? ((inDrill ? drillThreads : allThreads).find((thread) => thread.id === openThreadId) ??
+        ? // A conversation the server no longer has stays as it was while it is open, to say what happened.
+          ((held?.gone && held.thread.id === openThreadId ? held.thread : undefined) ??
+          (inDrill ? drillThreads : allThreads).find((thread) => thread.id === openThreadId) ??
           // A draft written here is not in the server's list: it is found among the Drafts rows.
           localDraftThreads.find((thread) => thread.id === openThreadId) ??
           (held?.thread.id === openThreadId ? held.thread : undefined))
@@ -660,20 +757,24 @@ export function MailApp() {
   /** The draft written here that the split view's pane shows, if that is what is open. */
   const paneDraftId = openThread && isLocalDraftThread(openThread) ? draftIdOf(openThread.latest.id) : null;
   const paneDraft = paneDraftId ? savedDrafts.find((draft) => draft.id === paneDraftId) : undefined;
-  const conversationMail = useConversationMail(openThread !== undefined && (folder !== "drafts" || paneDraft !== undefined));
+  // Bumped when conversations are merged or split, so the open conversation is read again with the new thread ids.
+  const [linksVersion, setLinksVersion] = useState(0);
+  const conversationMail = useConversationMail(openThread !== undefined && (folder !== "drafts" || paneDraft !== undefined), linksVersion);
+  const storedConversation = useStoredConversation(openThread && !isLocalDraftThread(openThread) ? openThread.latest.id : undefined, linksVersion);
   /**
    * The open conversation with all its messages; actions still use `openThread` itself. A draft
    * written here is shown as the conversation it answers, ending with the draft, as in the email view.
    */
   const viewedThread = useMemo(() => {
     if (!openThread) return undefined;
-    if (!paneDraft) return withRelatedMessages(openThread, conversationMail);
+    // The stored mail and the search bring the rest of an old conversation, which the recent lists no longer hold.
+    if (!paneDraft) return withRelatedMessages(openThread, [...conversationMail, ...related, ...storedConversation]);
     const original = paneDraft.inReplyTo ? conversationMail.find((message) => message.id === paneDraft.inReplyTo?.nativeId) : undefined;
     const conversation = original ? groupThreads([original])[0] : undefined;
     if (!conversation) return openThread;
     // The toolbar acts on the draft (pin, delete), so the pin is the draft's and reading it marks nothing.
     return { ...withRelatedMessages(conversation, conversationMail), pinned: openThread.pinned, unread: false };
-  }, [openThread, paneDraft, conversationMail]);
+  }, [openThread, paneDraft, conversationMail, related, storedConversation]);
 
   // Keep a valid keyboard selection as the list changes underneath it.
   useEffect(() => {
@@ -828,6 +929,15 @@ export function MailApp() {
     [navigable, split, openThreadId, showInPane],
   );
 
+  /** Opening found that the server no longer has these messages: they leave the list, the reader says why. */
+  const forgetGone = useCallback(
+    (thread: Thread, ids: string[]) => {
+      setHeld({ thread, folder: threadFolder(thread), gone: true });
+      forget(ids);
+    },
+    [forget, threadFolder],
+  );
+
   const actOnThread = useCallback(
     (action: MailAction, thread: Thread) => {
       // A move to a folder the list shows only changes the row's folder mark: it stays put.
@@ -922,6 +1032,24 @@ export function MailApp() {
 
   const { settings: notifySettings, update: updateNotify } = useNotificationSettings();
 
+  /**
+   * Merging or splitting changes which thread id the main process gives the rows, so the stored mail held here
+   * (older rows, the Dashboard's copy) is read again and the lists refresh.
+   */
+  const linkDeps = useMemo<LinkDeps>(
+    () => ({
+      notifySettings: () => notifySettings,
+      updateNotify,
+      changed: () => {
+        setLinksVersion((version) => version + 1);
+        rereadList();
+        rereadDashboard();
+        void refresh(true);
+      },
+    }),
+    [notifySettings, updateNotify, rereadList, rereadDashboard, refresh],
+  );
+
   // The CLI acts through this page, so what an agent does has an Undo and a Log row like a click.
   useCliPage({
     perform: mailboxPerform,
@@ -929,7 +1057,9 @@ export function MailApp() {
     assignCategory,
     notifySettings: () => notifySettings,
     updateNotify,
+    links: linkDeps,
     ask: askPerson,
+    withdraw: takeBackRequest,
     unsubscribe: (rows) => unsubscribeForCli(rows, unsubscribedLists, { unsubscribe: api.mail.unsubscribe, remember: recordUnsubscribed }),
     accounts: () => accounts,
     attachmentContent: api.mail.attachmentContent,
@@ -982,6 +1112,38 @@ export function MailApp() {
       });
     },
     [notifySettings, ownAddresses, updateNotify],
+  );
+
+  /** Shows these conversations as one (see `mergeConversations`). */
+  const mergeThreads = useCallback(
+    async (targets: readonly Thread[]) => {
+      if (!canMerge(targets)) return;
+      if (targets.length > MAX_MERGE_AT_ONCE) {
+        toast.error(`Merge at most ${MAX_MERGE_AT_ONCE} conversations at a time.`);
+        return;
+      }
+      try {
+        const outcome = await mergeConversations(targets, linkDeps);
+        if (outcome.status === "nothing") toast("These conversations are already one");
+        else toast(outcome.title, { action: { label: "Undo", onClick: () => undoStack.undo(outcome.ref) } });
+      } catch (error) {
+        toast.error(`Could not merge the conversations: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+    [linkDeps],
+  );
+
+  /** Takes merged conversations apart: all of each, or for one conversation only the ones named (see `splitConversations`). */
+  const splitThreads = useCallback(
+    async (targets: readonly Thread[], which?: string[]) => {
+      try {
+        const outcome = await splitConversations(targets, which, linkDeps);
+        if (outcome.status === "done") toast(outcome.title, { action: { label: "Undo", onClick: () => undoStack.undo(outcome.ref) } });
+      } catch (error) {
+        toast.error(`Could not split the conversation: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+    [linkDeps],
   );
 
   /**
@@ -1386,6 +1548,30 @@ export function MailApp() {
     [checkRange],
   );
 
+  /** Dragging a row, or a sender on a category, onto a category files it there, like "Move to category". */
+  const filing: DragFiling = {
+    pick: (source) => {
+      // A conversation among the "Top results" is not counted in its category's card, so it does not go with its sender.
+      const listed = source.type === "sender" ? threads.filter((thread) => !best.includes(thread)) : threads;
+      const dragged = draggedConversations(source, listed, checked);
+      if (!dragged) return null;
+      const anchor = anchorKey.current;
+      return {
+        ...dragged,
+        restore: () => {
+          anchorKey.current = anchor;
+          setSelectedKey(selectedKey);
+          setChecked(checked);
+        },
+      };
+    },
+    drop: ({ ids }, kind) => {
+      fileUnderCategory(ids, kind);
+      // The selection is done with once it was what moved; a row dragged from outside it leaves it alone.
+      if (ids.some((id) => checked.has(id))) setChecked(new Set());
+    },
+  };
+
   /** ⌘A: selects every conversation on screen. `navigable` is exactly that list, group rows aside. */
   const selectAll = useCallback(() => {
     const ids = navigable.flatMap((item) => (item.type === "thread" ? [item.thread.id] : []));
@@ -1579,7 +1765,7 @@ export function MailApp() {
           actOnThread(action, thread);
         },
       });
-      const actions = actionsForThread(threadFolder(thread), thread);
+      const actions = actionsForThread(threadFolder(thread), thread, shortcuts);
       for (const entry of actions.filter((a) => !isDanger(a.action))) entries.push(actionEntry(entry));
       if (categories.length > 0 && listFolder !== "sent" && listFolder !== "drafts") {
         // A menu opened on a row inside a multi-selection acts on the whole selection.
@@ -1708,6 +1894,37 @@ export function MailApp() {
           });
         }
       }
+      if (listFolder !== "sent" && listFolder !== "drafts") {
+        // A menu opened on a row inside a multi-selection acts on the whole selection: two or more merge, a merged one splits.
+        const targets =
+          checked.has(thread.id) && checked.size > 1 ? threads.filter((t) => checked.has(t.id)) : [thread];
+        if (canMerge(targets)) {
+          entries.push({ id: "merge", label: mergeLabel(targets.length), icon: Merge, run: () => void mergeThreads(targets) });
+        } else if (targets.some(isMerged)) {
+          const joined = targets.length === 1 ? originalConversations(thread).filter((conversation) => !conversation.main) : [];
+          entries.push({
+            id: "split",
+            label: SPLIT_LABEL,
+            icon: Split,
+            run: () => void splitThreads(targets),
+            // One conversation that took in several: each can be split off on its own.
+            ...(joined.length > 1
+              ? {
+                  run: () => undefined,
+                  children: [
+                    { id: "split:all", label: "Split all", icon: Split, run: () => void splitThreads(targets) },
+                    ...joined.map((conversation): MenuEntry => ({
+                      id: `split:${conversation.threadId}`,
+                      label: conversation.subject.trim() || "(no subject)",
+                      icon: Split,
+                      run: () => void splitThreads(targets, [conversation.threadId]),
+                    })),
+                  ],
+                }
+              : {}),
+          });
+        }
+      }
       // Spam, trash and delete go last, set apart from the everyday commands; Block follows Spam.
       const danger = actions.filter((a) => isDanger(a.action)).map(actionEntry);
       if (listFolder !== "sent" && listFolder !== "drafts") {
@@ -1760,22 +1977,27 @@ export function MailApp() {
           id: "toggleRead",
           label: item.hasUnread ? "Mark all as read" : "Mark all as unread",
           icon: item.hasUnread ? MailOpen : Mail,
-          hint: "U",
+          hint: shortcutHint(shortcuts.toggleRead),
           run: () => toggleGroupRead(item.kind, item.hasUnread),
         },
-        minimized.has(item.kind)
-          ? {
-              id: "restore",
-              label: "Restore",
-              icon: PanelRightOpen,
-              run: () => setCategoryMinimized(item.kind, false),
-            }
-          : {
-              id: "minimize",
-              label: "Minimize",
-              icon: PanelRightClose,
-              run: () => setCategoryMinimized(item.kind, true),
-            },
+        // Not while searching: every category is listed then, so neither would change anything on screen.
+        ...(searching
+          ? []
+          : [
+              minimized.has(item.kind)
+                ? {
+                    id: "restore",
+                    label: "Restore",
+                    icon: PanelRightOpen,
+                    run: () => setCategoryMinimized(item.kind, false),
+                  }
+                : {
+                    id: "minimize",
+                    label: "Minimize",
+                    icon: PanelRightClose,
+                    run: () => setCategoryMinimized(item.kind, true),
+                  },
+            ]),
         {
           id: "editCategories",
           label: "Edit categories",
@@ -1790,6 +2012,7 @@ export function MailApp() {
     itemMenu,
     navigable,
     dockGroups,
+    searching,
     minimized,
     setCategoryMinimized,
     openThread,
@@ -1808,12 +2031,15 @@ export function MailApp() {
     blocklist,
     blockThreads,
     muteThreads,
+    mergeThreads,
+    splitThreads,
     unsubscribeThreads,
     unsubscribedLists,
     notifySettings,
     ownAddresses,
     threads,
     openFromList,
+    shortcuts,
   ]);
 
   // A menu whose item vanished (archived from elsewhere, list refreshed) has nothing left to show.
@@ -1829,11 +2055,12 @@ export function MailApp() {
   }, []);
   useEffect(() => clearPendingConfirm, [clearPendingConfirm]);
 
-  // ⌘, (Ctrl+, elsewhere) opens Settings from anywhere, even while typing or composing.
+  // Settings opens from anywhere by its shortcut; with ⌘ / Ctrl (⌘, by default) even while typing or composing.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "," || event.shiftKey || event.altKey) return;
-      if (!(isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
+      const press = shortcutOfPress(event, isMac);
+      if (!matchesShortcut(shortcuts.settings, press)) return;
+      if (!press?.mod && (activeComposer || dialogOpen || isTypingTarget(event.target))) return;
       event.preventDefault();
       if (onboardingOpen) return; // the setup guide has the window until it is finished or skipped
       setSettingsDialog((previous) =>
@@ -1842,53 +2069,42 @@ export function MailApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMac, onboardingOpen]);
+  }, [isMac, shortcuts, activeComposer, dialogOpen, onboardingOpen]);
 
-  // ⌘U (Ctrl+U elsewhere) toggles the toolbar's unread-only filter, in the lists and the Dashboard's
-  // drill-downs alike. In a text field it is left alone.
+  // The unread-only filter and Mark all as read (⌘U and ⇧⌘U by default) act on what the toolbar shows, in the
+  // lists and the Dashboard's drill-downs alike. In a text field they are left alone.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== "u" || event.shiftKey || event.altKey) return;
-      if (!(isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
-      if (activeComposer || dialogOpen || isTypingTarget(event.target)) return;
-      if (onDashboard && !drill) return; // the charts have no list to filter
-      event.preventDefault();
-      setUnreadOnly(!unreadOnly);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMac, activeComposer, dialogOpen, onDashboard, drill, unreadOnly, setUnreadOnly]);
-
-  // ⇧⌘U (Ctrl+Shift+U elsewhere) marks everything the list shows as read; same guards as ⌘U.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== "u" || !event.shiftKey || event.altKey) return;
-      if (!(isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
+      const press = shortcutOfPress(event, isMac);
+      const unread = matchesShortcut(shortcuts.unreadOnly, press);
+      if (!unread && !matchesShortcut(shortcuts.markAllRead, press)) return;
       if (activeComposer || dialogOpen || isTypingTarget(event.target)) return;
       if (onDashboard && !drill) return; // the charts have no list
       event.preventDefault();
-      markAllRead();
+      if (unread) setUnreadOnly(!unreadOnly);
+      else markAllRead();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMac, activeComposer, dialogOpen, onDashboard, drill, markAllRead]);
+  }, [isMac, shortcuts, activeComposer, dialogOpen, onDashboard, drill, unreadOnly, setUnreadOnly, markAllRead]);
 
-  // ⌘1–⌘4 (Ctrl+1–4 elsewhere) switch the rail's tabs: Dashboard, Inbox, Drafts, Sent.
+  // The sidebar's tabs (⌘1–⌘4 by default): Dashboard, Inbox, Drafts, Sent.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.shiftKey || event.altKey || activeComposer || dialogOpen) return;
-      if (!(isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
-      const tab = ["1", "2", "3", "4"].indexOf(event.key);
-      if (tab < 0) return;
+      if (activeComposer || dialogOpen) return;
+      const press = shortcutOfPress(event, isMac);
+      const tab = RAIL_SHORTCUTS.find(({ id }) => matchesShortcut(shortcuts[id], press));
+      if (!tab || (!press?.mod && isTypingTarget(event.target))) return;
       event.preventDefault();
-      if (tab === 0) openDashboard();
-      else navigateFolder(RAIL_FOLDERS[tab - 1]);
+      if (tab.folder === null) openDashboard();
+      else navigateFolder(tab.folder);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMac, activeComposer, dialogOpen, openDashboard, navigateFolder]);
+  }, [isMac, shortcuts, activeComposer, dialogOpen, openDashboard, navigateFolder]);
 
-  // Keyboard shortcuts, in the spirit of Spark: arrows/J/K move, Enter opens.
+  // Keyboard shortcuts, in the spirit of Spark: arrows/J/K move, Enter opens. The letters are the defaults:
+  // the person can change them (Settings, Shortcuts); arrows, Enter, Esc, Tab and Delete stay.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey) return;
@@ -1903,11 +2119,13 @@ export function MailApp() {
         return;
       }
 
-      // ⌘K / Ctrl+K searches; it works from a text field too, and plain K stays "up".
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === "k") {
+      const press = shortcutOfPress(event, isMac);
+      const typing = isTypingTarget(event.target);
+      // Search (⌘K by default): with ⌘ / Ctrl it works from a text field too, and plain K stays "up".
+      if (matchesShortcut(shortcuts.search, press) && (press?.mod || !typing)) {
         if (fullOpen) return; // no list on screen to search
         setItemMenu(null);
-        // Already searching: ⌘K again puts the cursor back in the box with its text selected.
+        // Already searching: the shortcut again puts the cursor back in the box with its text selected.
         if (searchOpen) window.dispatchEvent(new CustomEvent(FOCUS_SEARCH_EVENT, { detail: { select: true } }));
         else setSearchOpen(true);
         event.preventDefault();
@@ -1940,11 +2158,16 @@ export function MailApp() {
         event.preventDefault();
         return;
       }
-      if (event.metaKey || event.ctrlKey || isTypingTarget(event.target)) return;
+      if (typing || MODIFIER_KEYS.has(event.key)) return;
+      const command = commandForPress(shortcuts, press);
+      // With ⌘ / Ctrl only the shortcuts that were given it act here.
+      if ((event.metaKey || event.ctrlKey) && !command) return;
+      /** What the key means here: a command, or else the key itself (Escape, Tab, left and right). */
+      const meaning: string = command ?? FIXED_KEY_COMMANDS[event.key] ?? event.key;
 
       // Any other key (Shift and friends excepted) abandons a half-confirmed shortcut.
-      const pressed = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-      if (pendingConfirm.current && pressed !== pendingConfirm.current.key && pressed !== "Shift") {
+      const pressed = (command ? shortcutHint(press) : undefined) ?? event.key;
+      if (pendingConfirm.current && pressed !== pendingConfirm.current.key) {
         clearPendingConfirm();
       }
 
@@ -1961,9 +2184,18 @@ export function MailApp() {
         actOnThread(action, target);
         if (fullOpen && action === "deleteForever") leaveFull(true);
       };
-      /** Archive, trash and spam need the same key twice within a few seconds: the first press only arms it. */
-      const confirmThenAct = (action: MailAction) => {
-        if (!target && !bulk) return;
+      /**
+       * A move set to "twice" (Trash and Spam by default) needs the same key again within a few seconds:
+       * the first press only arms it. Otherwise it acts at once. A key held down never repeats a move.
+       */
+      const moveByKey = (action: MailAction, id: "archive" | "trash" | "spam") => {
+        if (event.repeat || (!target && !bulk)) return;
+        // Delete and Backspace stand for Trash and ask as often as its shortcut does (twice when it has none).
+        if (!(shortcuts[id] ?? DEFAULT_SHORTCUTS[id])?.twice) {
+          clearPendingConfirm();
+          act_(action);
+          return;
+        }
         const subject = bulk ? `bulk:${[...checked].join(",")}` : (target?.id ?? "");
         const pending = pendingConfirm.current;
         if (pending && pending.key === pressed && pending.action === action && pending.threadId === subject) {
@@ -1984,13 +2216,11 @@ export function MailApp() {
       // a domain or hand the keyboard back to the mail. Mail shortcuts wait until the list has it
       // again, so a key meant for the senders never archives a conversation out of sight.
       if (senderPanelFocused) {
-        switch (event.key) {
-          case "ArrowDown":
-          case "j":
+        switch (meaning) {
+          case "next":
             moveSenderSelection(1);
             break;
-          case "ArrowUp":
-          case "k":
+          case "previous":
             moveSenderSelection(-1);
             break;
           case "ArrowLeft":
@@ -1999,18 +2229,17 @@ export function MailApp() {
           case "ArrowRight":
             stepSenderPanel("right");
             break;
-          case "Enter":
-          case "o":
+          case "open":
           case "Escape":
             setSenderPanelFocus(false);
             break;
           case "Tab":
-          case "c":
+          case "compose":
             break; // handled below, as everywhere
           default:
             return;
         }
-        if (event.key !== "Tab" && event.key !== "c") {
+        if (meaning !== "Tab" && meaning !== "compose") {
           event.preventDefault();
           return;
         }
@@ -2025,7 +2254,7 @@ export function MailApp() {
         return;
       }
 
-      switch (event.key) {
+      switch (meaning) {
         case "Escape":
           if (fullOpen) leaveFull();
           else if (checked.size > 0) setChecked(new Set());
@@ -2046,15 +2275,13 @@ export function MailApp() {
           setItemMenu(null);
           break;
         }
-        case "ArrowDown":
-        case "j":
+        case "next":
           if (fullOpen) break;
           // Vertical cards sit side by side: Down goes to the list below them, not to the next card.
           if (selectedItem?.type === "group" && categoryLayout === "vertical") moveBelowCards();
           else moveSelection(1);
           break;
-        case "ArrowUp":
-        case "k":
+        case "previous":
           if (fullOpen) break;
           // Up from the first row goes back into the open search box, as Down leaves it.
           if (searchOpen && selectedItem && navigable[0]?.key === selectedItem.key) {
@@ -2085,46 +2312,44 @@ export function MailApp() {
             setSenderPanelFocus(true);
           }
           break;
-        case "Enter":
-        case "o":
+        case "open":
           if (fullOpen) return;
           if (selectedItem?.type === "group") showGroup(selectedItem.kind);
           else if (selectedThread) openFromList(selectedThread);
           break;
-        case "a":
-          // In Archive, A is the way back to the inbox and needs no confirmation.
-          if (targetFolder === "archive") act_("unarchive");
-          else confirmThenAct("archive");
+        case "archive":
+          // In Archive, the same key is the way back to the inbox and needs no confirmation. A draft is not filed.
+          if (targetFolder === "archive") {
+            if (!event.repeat) act_("unarchive");
+          } else if (targetFolder !== "drafts") moveByKey("archive", "archive");
           break;
-        case "i":
-          // Back to the Inbox from wherever it is (Archive also has A for this). A selection can mix
+        case "moveToInbox":
+          // Back to the Inbox from wherever it is (Archive also has its own key for this). A selection can mix
           // folders (the Inbox list shows them all), so with one the key always acts, like the bar's
           // "Move to Inbox" button; moving mail already in the Inbox does nothing.
           if (bulk || targetFolder === "archive" || targetFolder === "trash" || targetFolder === "spam") {
             act_("unarchive");
           }
           break;
-        case "d":
-        case "Backspace":
-        case "Delete":
+        case "trash":
           // Deleting forever has no shortcut (use the button or the menu); in Trash these keys do nothing.
           if (targetFolder !== "trash") {
-            confirmThenAct("trash");
+            moveByKey("trash", "trash");
           }
           break;
-        case "s":
+        case "spam":
           if (targetFolder !== "spam" && targetFolder !== "sent" && targetFolder !== "drafts") {
-            confirmThenAct("spam");
+            moveByKey("spam", "spam");
           }
           break;
-        case "p":
+        case "pin":
           if (bulk) {
             // Same toggle as the bar's button: unpin only when everything selected is already pinned.
             const allPinned = threads.filter((thread) => checked.has(thread.id)).every((thread) => thread.pinned);
             act_(allPinned ? "unpin" : "pin");
           } else if (target) act_(target.pinned ? "unpin" : "pin");
           break;
-        case "u":
+        case "toggleRead":
           if (bulk) {
             const anyUnread = threads.some((thread) => checked.has(thread.id) && thread.unread);
             act_(anyUnread ? "markRead" : "markUnread");
@@ -2134,10 +2359,10 @@ export function MailApp() {
             toggleGroupRead(selectedItem.kind, selectedItem.hasUnread);
           }
           break;
-        case "c":
+        case "compose":
           startCompose();
           break;
-        case "/":
+        case "menu":
           openMenuForSelection();
           break;
         default:
@@ -2195,6 +2420,8 @@ export function MailApp() {
     threadFolder,
     toggleGroupRead,
     undo,
+    isMac,
+    shortcuts,
   ]);
 
   /**
@@ -2321,6 +2548,44 @@ export function MailApp() {
             <TooltipContent side="top">{bulkUnsubscribeTip}</TooltipContent>
           </Tooltip>
         )}
+        {listFolder !== "sent" && listFolder !== "drafts" && canMerge(selectedThreads) && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label={mergeLabel(selectedThreads.length)}
+                className="size-8"
+                onClick={() => {
+                  void mergeThreads(selectedThreads);
+                  setChecked(new Set());
+                }}
+              >
+                <Merge />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top">{mergeLabel(selectedThreads.length)}</TooltipContent>
+          </Tooltip>
+        )}
+        {listFolder !== "sent" && listFolder !== "drafts" && selectedThreads.some(isMerged) && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label={SPLIT_LABEL}
+                className="size-8"
+                onClick={() => {
+                  void splitThreads(selectedThreads);
+                  setChecked(new Set());
+                }}
+              >
+                <Split />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top">{SPLIT_LABEL}</TooltipContent>
+          </Tooltip>
+        )}
         {bulkMoves.length > 0 && <span className="mx-1 groove-v h-5" />}
         {bulkMoves.map(bulkButton)}
       </div>
@@ -2330,8 +2595,8 @@ export function MailApp() {
   const hiddenMatches = useHiddenFolderMatches({
     enabled: !inDrill && folder === "inbox",
     query,
+    rows: foundRows,
     shown: shownFolders,
-    accountIds: useMemo(() => (scope === "all" ? [] : [scope]), [scope]),
     lookups: useMemo(() => searchLookupsFor(accounts, searchLookups), [accounts, searchLookups]),
     unreadOnly,
   });
@@ -2467,7 +2732,9 @@ export function MailApp() {
           onBlock={(kind, values) => blockThreads(kind, [paneThread], values)}
           onMute={(kind, values) => muteThreads(kind, [paneThread], values)}
           onUnsubscribe={() => void unsubscribeThreads([paneThread])}
+          onSplit={(which) => void splitThreads([viewedThread ?? paneThread], which)}
           onSearch={searchFrom}
+          onGone={(ids) => forgetGone(viewedThread ?? paneThread, ids)}
           shortcutsDisabled={activeComposer || dialogOpen}
         />
       ) : (
@@ -2506,6 +2773,8 @@ export function MailApp() {
         onOpenSettings={() => setSettingsDialog({ open: true, tab: "appearance", adding: false })}
         aiOff={ai !== null && !ai.configured}
         sorting={ai?.pending ?? 0}
+        storedSort={ai?.job && ai.sorting && !ai.sorting.finished && !ai.sorting.error && ai.sorting.total > 0 ? ai.sorting : undefined}
+        history={history.accounts}
         syncing={
           syncing || dashboardMail.syncing ? (allThreads.length === 0 && !onDashboard ? "downloading" : "checking") : undefined
         }
@@ -2530,6 +2799,7 @@ export function MailApp() {
             accounts={accounts}
             categories={categories}
             loading={dashboardMail.loading}
+            waiting={dashboardMail.waiting}
             errors={dashboardMail.errors}
             scope={scope}
             onScopeChange={setScope}
@@ -2562,7 +2832,9 @@ export function MailApp() {
             onBlock={(kind, values) => blockThreads(kind, [openThread], values)}
             onMute={(kind, values) => muteThreads(kind, [openThread], values)}
             onUnsubscribe={() => void unsubscribeThreads([openThread])}
+            onSplit={(which) => void splitThreads([viewedThread ?? openThread], which)}
             onSearch={searchFrom}
+            onGone={(ids) => forgetGone(viewedThread ?? openThread, ids)}
             shortcutsDisabled={activeComposer || dialogOpen}
           />
         ) : drill ? (
@@ -2605,11 +2877,13 @@ export function MailApp() {
                     <FocusedList
                       items={items}
                       folder="inbox"
+                      onPartialRows={dashboardMail.fillPreviews}
                       accounts={accounts}
                       selectedKey={senderPanelFocused ? null : selectedKey}
                       checked={checked}
                       onSelect={selectRow}
                       onDragSelect={dragSelect}
+                      filing={filing}
                       onOpenThread={openFromList}
                       onOpenGroup={showGroup}
                       onOpenThreadById={setOpenThreadId}
@@ -2677,7 +2951,7 @@ export function MailApp() {
             ) : loading && allThreads.length === 0 ? (
               <ListSkeleton />
             ) : listThreads.length === 0 && !(folder === "sent" && scheduledCount) ? (
-              <EmptyList folder={folder} query={query} unreadOnly={unreadOnly} />
+              <EmptyList folder={folder} query={query} unreadOnly={unreadOnly} older={olderList} />
             ) : (
               <>
                 {activeDomain ? (
@@ -2688,11 +2962,14 @@ export function MailApp() {
                 <FocusedList
                   items={items}
                   folder={folder}
+                  older={olderList}
+                  onPartialRows={fillPreviews}
                   accounts={accounts}
                   selectedKey={senderPanelFocused ? null : selectedKey}
                   checked={checked}
                   onSelect={selectRow}
                   onDragSelect={dragSelect}
+                  filing={filing}
                   onOpenThread={openFromList}
                   onOpenGroup={showGroup}
                   onOpenThreadById={setOpenThreadId}
@@ -2776,7 +3053,7 @@ export function MailApp() {
           accounts={accounts}
           minimized={item.minimized}
           tray={composerTray}
-          trayBusy={composes.some((other) => other.minimized && other.id !== item.id)}
+          trayBusy={cliRequestsAside || composes.some((other) => other.minimized && other.id !== item.id)}
           onMinimizedChange={(minimized) => setComposeMinimized(item.id, minimized)}
           onClose={() => closeCompose(item.id)}
         />
@@ -2806,6 +3083,7 @@ export function MailApp() {
 
       {/* Asks before the CLI does something that cannot be taken back. */}
       <CliConfirmDialog
+        tray={composerTray}
         onOpenDraft={(draftId) => {
           const draft = listDrafts().find((item) => item.id === draftId);
           if (draft) startCompose(seedFromDraft(draft));

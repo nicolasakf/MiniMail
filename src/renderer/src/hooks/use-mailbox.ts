@@ -10,19 +10,23 @@ import { groupThreads, type Thread } from "@shared/threads";
 import type {
   Account,
   AccountError,
+  HistoryState,
   ListChange,
   MailAction,
   MailFolder,
   MessageSummary,
+  SearchResponse,
   ShownFolder,
 } from "@shared/types";
 
 import { api } from "@/lib/api";
 import { recordInfo } from "@/lib/events";
-import { groupByAccount, mergeAccountRows, mergeErrors } from "@/lib/merge";
+import { groupByAccount, keepUnchanged, mergeAccountRows, mergeErrors } from "@/lib/merge";
+import { mapRows } from "@/lib/stored-rows";
 import { applyCategory } from "@/lib/optimistic";
 import { ACTION_LABEL, MailActions, undoRef } from "@/lib/mail-actions";
 import { newUndoRef, undoStack } from "@/lib/undo-stack";
+import { useOlderMail, usePreviewFill } from "@/hooks/use-older-mail";
 
 /** Every folder whose mail the Inbox list can show, in display order. */
 export const SHOWN_FOLDERS: readonly ShownFolder[] = ["inbox", "archive", "trash", "spam"];
@@ -44,6 +48,19 @@ const UNDOABLE: Partial<Record<MailAction, string>> = {
 };
 
 const TAKEOVER_AFTER_MS = 15_000;
+/** How long the search box rests before the stored mail is searched; the rows on screen filter at once. */
+const SEARCH_PAUSE_MS = 120;
+/** While older mail downloads, a search on screen is run again at most this often. */
+const HISTORY_SEARCH_MS = 3_000;
+
+/** What the last search of the stored mail found, and for which text and view. */
+interface Found extends SearchResponse {
+  key: string;
+  where: string;
+}
+
+const NOTHING_FOUND: Found = { key: "", where: "", messages: [], related: [] };
+const NO_ROWS: MessageSummary[] = [];
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -87,12 +104,37 @@ export function useMailbox(
   const [actionVersion, redrawActions] = useState(0);
   const actionChanged = useRef<() => void>(() => undefined);
   const refreshAfterAction = useRef<() => void>(() => undefined);
+  const [found, setFound] = useState<Found>(NOTHING_FOUND);
+  /** Bumped when the stored mail changed, so a search on screen is run again. */
+  const [searchTick, setSearchTick] = useState(0);
+  /** Applies a change to every row the last search found. */
+  const reviseFound = useCallback((change: (rows: MessageSummary[]) => MessageSummary[]) => {
+    setFound((previous) => ({ ...previous, messages: change(previous.messages), related: change(previous.related) }));
+  }, []);
+  /** The older mail read as the list is scrolled (set once that is made, below). */
+  const olderMail = useRef<ReturnType<typeof useOlderMail> | null>(null);
+  /** The Dashboard's own copy of old mail takes the same changes (it sets these). */
+  const reviseElsewhere = useRef<(change: (rows: MessageSummary[]) => MessageSummary[]) => void>(() => undefined);
+  const applyElsewhere = useRef<(before: MessageSummary, after: MessageSummary | null) => void>(() => undefined);
+  /** Applies a change to every row held that no folder list will bring again. */
+  const reviseUnlisted = useCallback((change: (rows: MessageSummary[]) => MessageSummary[]) => {
+    reviseFound(change);
+    olderMail.current?.revise(change);
+    reviseElsewhere.current(change);
+  }, [reviseFound]);
   const [actions] = useState(() => new MailActions(
     api.mail.act,
     () => redrawActions((version) => version + 1),
     () => {
       refreshAfterAction.current();
       actionChanged.current();
+      setSearchTick((tick) => tick + 1);
+    },
+    // Old mail is changed here at once: no list holds it to bring the change.
+    (before, after) => {
+      reviseFound((rows) => rows.flatMap((row) => (row.id !== before.id ? [row] : after ? [{ ...after, unlisted: true }] : [])));
+      olderMail.current?.apply(before, after);
+      applyElsewhere.current(before, after);
     },
   ));
   const ticket = useRef(0);
@@ -165,6 +207,8 @@ export function useMailbox(
         return;
       }
       runningSince.current = performance.now();
+      // The refresh button reads the old mail held again too.
+      if (reload) olderMail.current?.reread();
       if (reload || (!silent && messagesRef.current.length === 0)) setLoading(true);
 
       const targets = scope === "all" ? [...accountIds.current] : [scope];
@@ -184,6 +228,9 @@ export function useMailbox(
       const failed: AccountError[] = [];
       const stale = () => current !== ticket.current;
       const folders = foldersOf(folder);
+      /** Puts what has arrived on screen; the same rows again redraw nothing. */
+      const show = () =>
+        setMessages((onScreen) => keepUnchanged(mergeAccountRows(targets, [live, fromDisk], onScreen), onScreen));
       const perf = (what: string) => {
         if (import.meta.env.DEV) {
           console.log(`[perf] list ${folder} ${what} (${Math.round(performance.now() - started)}ms)`);
@@ -208,7 +255,7 @@ export function useMailbox(
               for (const [id, accountRows] of groupByAccount(rows)) {
                 if (!live.has(id)) fromDisk.set(id, accountRows);
               }
-              setMessages((onScreen) => mergeAccountRows(targets, [live, fromDisk], onScreen));
+              show();
               setLoading(false);
               perf(`painted ${rows.length} rows from disk copy`);
               return withCopy;
@@ -229,7 +276,7 @@ export function useMailbox(
               if (stale()) return;
               if (first && first.messages.length > 0) {
                 live.set(accountId, first.messages);
-                setMessages((onScreen) => mergeAccountRows(targets, [live, fromDisk], onScreen));
+                show();
                 setLoading(false);
                 perf(`account first page of ${first.messages.length}`);
               }
@@ -250,7 +297,7 @@ export function useMailbox(
             }
             const successful = new Set(names.filter((_, index) => results[index].errors.length === 0));
             const previous = live.get(accountId) ?? fromDisk.get(accountId) ??
-              rawMessages.current.filter((row) => row.accountId === accountId);
+              rawMessages.current.filter((row) => row.accountId === accountId && !row.unlisted);
             const accountRows = results.flatMap((result, index) => {
               const name = names[index];
               if (!folders.includes(name)) return [];
@@ -267,7 +314,7 @@ export function useMailbox(
             if (stale()) return;
             answered.set(accountId, [{ accountId, message: errorText(error) }]);
           }
-          setMessages((onScreen) => mergeAccountRows(targets, [live, fromDisk], onScreen));
+          show();
           // Failed lists were recorded by the main process; the banner below is for the person looking.
           setErrors((previous) => mergeErrors(previous, answered));
           setPendingAccounts((pending) => {
@@ -321,17 +368,121 @@ export function useMailbox(
     void refresh();
   }, [extraKey, refresh]);
 
-  useEffect(() => api.mail.onChanged(() => void refresh(true)), [refresh]);
+  useEffect(
+    () =>
+      api.mail.onChanged(() => {
+        void refresh(true);
+        setSearchTick((tick) => tick + 1);
+      }),
+    [refresh],
+  );
+
+  // --- Search over everything stored on this computer --------------------------------------------
+  const searchFolders: readonly MailFolder[] =
+    folder === "inbox" ? SHOWN_FOLDERS : folder === "pinned" || folder === "drafts" ? [] : [folder];
+  const searching = searchFolders.length > 0 && !isEmptySearch(parseSearch(query));
+  const where = `${folder}|${scope}`;
+  const searchKey = searching ? `${where}|${query}` : "";
+  useEffect(() => {
+    if (searchKey === "") {
+      setFound(NOTHING_FOUND);
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api.mail
+        .search({ query, folders: [...searchFolders], accountIds: scope === "all" ? [] : [scope] })
+        .then((response) => {
+          if (!cancelled) setFound({ ...response, key: searchKey, where });
+        })
+        // expected: recorded by the main process; the rows on screen are still filtered.
+        .catch(() => undefined);
+    }, SEARCH_PAUSE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // searchKey stands for the text, the folder and the account scope.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchKey, searchTick, accountCount]);
+
+  const [history, setHistory] = useState<HistoryState>({ accounts: [] });
+  useEffect(() => {
+    let last = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // expected: recorded by the main process; the indicator just stays off.
+    api.mail.history().then(setHistory).catch(() => undefined);
+    const stop = api.mail.onHistory((state) => {
+      setHistory(state);
+      timer ??= setTimeout(
+        () => {
+          timer = undefined;
+          last = Date.now();
+          setSearchTick((tick) => tick + 1);
+          olderMail.current?.look();
+        },
+        Math.max(0, last + HISTORY_SEARCH_MS - Date.now()),
+      );
+    });
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
+  }, []);
+
+  const older = useOlderMail(foldersOf(folder), scope, accountCount);
+  olderMail.current = older;
+  const { follow } = older;
+  useEffect(() => follow(messages), [follow, messages, older.rows]);
+
+  const foundHere = searching && found.where === where ? found : NOTHING_FOUND;
+  /** The rows listed plus the older mail read and what the search found; a listed row wins over both. */
+  const pool = useMemo(() => {
+    if (foundHere.messages.length === 0 && older.rows.length === 0) return messages;
+    const held = new Set(messages.map((message) => message.id));
+    const folders = new Set(foldersOf(folder));
+    const extra: MessageSummary[] = [];
+    // An older row moved out of the view's folders is left out, as a refresh would leave it out.
+    for (const row of [...older.rows.filter((row) => folders.has(row.folder)), ...foundHere.messages]) {
+      if (held.has(row.id)) continue;
+      held.add(row.id);
+      extra.push(row);
+    }
+    return [...messages, ...extra];
+  }, [messages, older.rows, foundHere.messages, folder, extraKey]);
+
+  const fillPreviews = usePreviewFill((rows) => {
+    const filled = new Map(rows.map((row) => [row.id, row]));
+    const patch = (held: MessageSummary[]) =>
+      mapRows(held, (row) => {
+        const found = filled.get(row.id);
+        // Only the preview: the flags on screen may be newer than the stored row's.
+        return found && row.partial && !found.partial ? { ...row, snippet: found.snippet, partial: false } : row;
+      });
+    setMessages(patch);
+    reviseUnlisted(patch);
+  });
+
+  /** Forgets messages the server no longer has (opening one found that out). */
+  const forget = useCallback(
+    (ids: readonly string[]) => {
+      const gone = new Set(ids);
+      const keep = (rows: MessageSummary[]) => rows.filter((row) => !gone.has(row.id));
+      setMessages(keep);
+      reviseUnlisted(keep);
+    },
+    [reviseUnlisted],
+  );
 
   const projected = useMemo(
     () => actions.project(
-      messages, new Set(foldersOf(folder)), new Set(scope === "all" ? accountIds.current : [scope]),
+      pool, new Set(foldersOf(folder)), new Set(scope === "all" ? accountIds.current : [scope]),
       (accountId) => snapshots.current.get(accountId) ?? 0,
     ),
-    [actions, actionVersion, messages, folder, scope, extraKey],
+    [actions, actionVersion, pool, folder, scope, extraKey],
   );
-  const rawMessages = useRef(messages);
-  rawMessages.current = messages;
+  const rawMessages = useRef(pool);
+  rawMessages.current = pool;
   const messagesRef = useRef(projected);
   messagesRef.current = projected;
 
@@ -390,6 +541,7 @@ export function useMailbox(
   const changeCategory = useCallback(
     async (threadIds: string[], categoryId: string | null, ref?: string, via?: "cli"): Promise<boolean> => {
       setMessages((previous) => applyCategory(previous, new Set(threadIds), categoryId));
+      reviseUnlisted((rows) => applyCategory(rows, new Set(threadIds), categoryId));
       try {
         await api.categories.assign(threadIds, categoryId, ref, via);
         return true;
@@ -399,27 +551,30 @@ export function useMailbox(
         return false;
       }
     },
-    [refresh],
+    [refresh, reviseUnlisted],
   );
 
   /**
    * Files conversations (ids as in `Thread.id`) under a category by hand, or under none (null).
    * Each conversation's category before is kept, so ⌘Z or the Log row's Undo can put it back.
    * `known` gives the category before for conversations that are not loaded here (the CLI knows them from
-   * the server); `via` says who asked. Resolves with the `ref` of the Undo, when there is one.
+   * the server) and `elsewhere` the messages of another list on screen; `via` says who asked. Resolves with the `ref` of the Undo, when there is one.
    */
   const assignCategory = useCallback(
     async (
       threadIds: string[],
       categoryId: string | null,
-      options: { known?: ReadonlyMap<string, string | null>; via?: "cli" } = {},
+      options: { known?: ReadonlyMap<string, string | null>; elsewhere?: readonly MessageSummary[]; via?: "cli" } = {},
     ): Promise<string | undefined> => {
       if (threadIds.length === 0) return undefined;
       const wanted = new Set(threadIds);
       const before = new Map<string, string | null>(options.known ?? []);
-      for (const message of rawMessages.current) {
-        const key = `${message.accountId}:${message.threadId}`;
-        if (wanted.has(key) && !before.has(key)) before.set(key, message.categoryId ?? null);
+      // The mail held here first: a Dashboard list (`elsewhere`) also shows mail that is not.
+      for (const messages of [rawMessages.current, options.elsewhere ?? []]) {
+        for (const message of messages) {
+          const key = `${message.accountId}:${message.threadId}`;
+          if (wanted.has(key) && !before.has(key)) before.set(key, message.categoryId ?? null);
+        }
       }
       const changed = [...before].filter(([, previous]) => previous !== categoryId);
       const ref = changed.length > 0 ? newUndoRef("category") : undefined;
@@ -452,8 +607,14 @@ export function useMailbox(
               !m.sorting && (!SHOWN_FOLDERS.includes(m.folder as ShownFolder) || shownKey.split(",").includes(m.folder)),
           )
         : projected;
-    return isEmptySearch(search) ? inFolders : inFolders.filter((m) => matchesSearch(m, search, lookups));
-  }, [projected, query, folder, shownKey, lookups]);
+    if (isEmptySearch(search)) return inFolders;
+    // The stored mail's search also reads saved text, which the page does not have: its word is taken
+    // for the words (the filters are checked again, since a row may have changed since).
+    const vouched = new Set(foundHere.key === searchKey ? foundHere.messages.map((m) => m.id) : []);
+    const words = search.words.join(" ");
+    const withText: SearchLookups = { ...lookups, textOf: (m) => (vouched.has(m.id) ? words : "") };
+    return inFolders.filter((m) => matchesSearch(m, search, withText));
+  }, [projected, query, folder, shownKey, lookups, foundHere, searchKey]);
 
   const threads: Thread[] = useMemo(() => groupThreads(visibleMessages), [visibleMessages]);
 
@@ -481,6 +642,23 @@ export function useMailbox(
     actions,
     actionVersion,
     actionChanged,
+    /** What the search found, in every folder it covered (for the counts of the folders not shown). */
+    foundRows: foundHere.messages.length > 0 ? foundHere.messages : NO_ROWS,
+    /** The other messages of the conversations found, so an old one opens complete. */
+    related: foundHere.related.length > 0 ? foundHere.related : NO_ROWS,
+    /** Mail older than the lists' window; a search shows all it finds, so it is not paged. */
+    older: {
+      since: searching ? undefined : older.since,
+      loading: older.loading,
+      loadMore: older.loadMore,
+      rows: older.rows,
+      reread: older.reread,
+    },
+    reviseElsewhere,
+    applyElsewhere,
+    fillPreviews,
+    forget,
+    history,
   };
 }
 

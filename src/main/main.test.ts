@@ -238,6 +238,7 @@ describe("GraphProvider", () => {
       "PATCH /me/messages/id%2F1",
       "POST /me/messages/id%2F1/move",
       "POST /me/messages/id%2F1/move",
+      "POST /me/messages/id%2F1/reportMessage",
       "POST /me/messages/id%2F1/move",
       "DELETE /me/messages/id%2F1",
     ]);
@@ -245,7 +246,8 @@ describe("GraphProvider", () => {
     expect(JSON.parse(calls[1].body ?? "")).toEqual({ flag: { flagStatus: "flagged" } });
     expect(JSON.parse(calls[2].body ?? "")).toEqual({ destinationId: "archive" });
     expect(JSON.parse(calls[3].body ?? "")).toEqual({ destinationId: "deleteditems" });
-    expect(JSON.parse(calls[4].body ?? "")).toEqual({ destinationId: "junkemail" });
+    expect(JSON.parse(calls[4].body ?? "")).toEqual({ ReportAction: "junk", IsMessageMoveRequested: false });
+    expect(JSON.parse(calls[5].body ?? "")).toEqual({ destinationId: "junkemail" });
   });
 
   it("fetches full messages with html bodies and skips inline attachments", async () => {
@@ -325,6 +327,7 @@ describe("GraphProvider", () => {
         response: "tentative",
         url: null,
         notes: null,
+        timeZone: null,
       });
     });
 

@@ -82,6 +82,8 @@ export interface FocusedListOptions {
   pinnedCollapsed?: boolean;
   /** Keys of the date headings (`section:today`, ...) whose conversations are hidden. */
   collapsedSections?: ReadonlySet<string>;
+  /** Older mail is still to be read: conversations before this date wait for it (see `older-mail.ts`). */
+  since?: number;
 }
 
 interface Section {
@@ -153,6 +155,10 @@ function pushDateSections(
   }
 }
 
+function isBefore(thread: Thread, since: number | undefined): boolean {
+  return since !== undefined && Date.parse(thread.latest.date) < since;
+}
+
 /** One chip per distinct sender, most recent sender first. */
 function buildChips(threads: readonly Thread[]): SenderChip[] {
   const chips = new Map<string, SenderChip>();
@@ -189,12 +195,13 @@ export function buildFlatList(
   threads: readonly Thread[],
   now: Date,
   /** Set to put pinned conversations under a collapsible "Pinned" heading before the date sections. */
-  options: { pinnedSection?: { collapsed: boolean }; collapsedSections?: ReadonlySet<string> } = {},
+  options: { pinnedSection?: { collapsed: boolean }; collapsedSections?: ReadonlySet<string>; since?: number } = {},
 ): ListItem[] {
-  const { pinnedSection, collapsedSections } = options;
+  const { pinnedSection, collapsedSections, since } = options;
   const pinned = pinnedSection ? threads.filter((thread) => thread.pinned) : [];
   const sections = new Map<string, { section: Section; items: ListItem[] }>();
   for (const thread of pinnedSection ? threads.filter((thread) => !thread.pinned) : threads) {
+    if (isBefore(thread, since)) continue;
     const section = sectionFor(thread.latest.date, now);
     let bucket = sections.get(section.key);
     if (!bucket) {
@@ -235,7 +242,7 @@ export function buildFocusedList(
   threads: readonly Thread[],
   options: FocusedListOptions,
 ): ListItem[] {
-  const { now, categories, pinnedCollapsed = false, collapsedSections } = options;
+  const { now, categories, pinnedCollapsed = false, collapsedSections, since } = options;
   const known = new Set(categories.map((category) => category.id));
 
   const groups = new Map<GroupKind, Thread[]>();
@@ -247,7 +254,10 @@ export function buildFocusedList(
     } else if (thread.categoryId === null || !known.has(thread.categoryId)) {
       people.push(thread);
     } else {
-      groups.set(thread.categoryId, [...(groups.get(thread.categoryId) ?? []), thread]);
+      // Pushed, not copied: a category can hold tens of thousands of conversations.
+      const members = groups.get(thread.categoryId);
+      if (members) members.push(thread);
+      else groups.set(thread.categoryId, [thread]);
     }
   }
 
@@ -294,6 +304,7 @@ export function buildFocusedList(
   }
 
   for (const thread of people) {
+    if (isBefore(thread, since)) continue;
     bucketFor(thread.latest.date).items.push({ type: "thread", key: thread.id, thread });
   }
 

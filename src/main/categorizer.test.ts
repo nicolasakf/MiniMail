@@ -8,11 +8,17 @@ import { LEGACY_DEFAULT_IDS, defaultCategories } from "@shared/categories";
 import type { AiProvider } from "@shared/ai-providers";
 import type { MessageSummary } from "@shared/types";
 
-import { Categorizer } from "./categorizer";
+import { rangeStart, type SortJob } from "@shared/sort-range";
+
+import { Categorizer, type StoredMail } from "./categorizer";
 import type { EventJournal } from "./event-journal";
 import { installJournal } from "./events";
 import type { EventReport } from "@shared/events";
+import { reclassifySchema } from "@shared/schemas";
+import { BodyStore } from "./body-store";
 import { AiKeyStore, CategoryStore, type Cipher } from "./category-store";
+import { ClassificationTable } from "./classification-table";
+import { makeSnippet } from "./providers/types";
 import { TrustedSenders } from "./trusted-senders";
 import {
   buildClassificationRequest,
@@ -109,6 +115,38 @@ describe("Jev request", () => {
   });
 });
 
+describe("a text cut through an emoji", () => {
+  const halves = /\p{Surrogate}/u;
+
+  it("keeps no half of it in a list preview", () => {
+    expect(makeSnippet("abc \u{1F642} more", 6)).toBe("abc …");
+    expect(makeSnippet("abc \u{1F642}", 500)).toBe("abc \u{1F642}");
+  });
+
+  it("sends none to the sorting model, also from a preview saved with one", () => {
+    const { state } = buildClassificationRequest(
+      {
+        from: { name: "PyData \ud83d", email: "info@meetup.com" },
+        subject: "Join us \ude42",
+        preview: "Love for you to join us! \ud83d…",
+        signal: "newsletter",
+      },
+      defaultCategories(),
+    );
+    expect(state.email).toEqual({
+      from: { name: "PyData ", address: "info@meetup.com" },
+      subject: "Join us ",
+      preview: "Love for you to join us! …",
+    });
+
+    const cut = buildClassificationRequest(
+      { from: { name: "Sam", email: "sam@example.com" }, subject: "Hello", preview: `${"a".repeat(999)}\u{1F642}`, signal: "person" },
+      defaultCategories(),
+    );
+    expect(cut.state.email.preview).not.toMatch(halves);
+  });
+});
+
 describe("describeAiError", () => {
   it("explains the failures people can fix", () => {
     expect(describeAiError(Object.assign(new Error("Invalid API key or token."), { statusCode: 401 }))).toMatch(
@@ -144,16 +182,18 @@ describe("stores", () => {
 
   it("starts with the default categories and persists edits and classifications", () => {
     const path = join(dir, "categories.json");
-    const first = new CategoryStore(path);
+    const database = new BodyStore(join(dir, "mail.sqlite"), fakeCipher);
+    const table = () => new ClassificationTable(database.database(), fakeCipher);
+    const first = new CategoryStore(path, table());
     expect(first.categories().map((c) => c.name)).toContain("Verification codes");
 
     first.setCategories([{ id: "x", name: " Receipts ", criteria: " Purchase receipts. ", hue: 40 }]);
     first.setClassification("a1:t1", { categoryId: "x", probability: 0.9, at: 1 });
-    first.flush();
 
-    const second = new CategoryStore(path);
+    const second = new CategoryStore(path, table());
     expect(second.categories()).toEqual([{ id: "x", name: "Receipts", criteria: "Purchase receipts.", hue: 40 }]);
     expect(second.classification("a1:t1")).toEqual({ categoryId: "x", probability: 0.9, at: 1 });
+    database.close();
   });
 
   it("falls back to the defaults when the file is corrupt", () => {
@@ -405,6 +445,26 @@ describe("Categorizer", () => {
     expect(classify).toHaveBeenCalledTimes(2);
   });
 
+  it("sorts nothing while the first sort is held, and sorts once it is started", async () => {
+    let held = true;
+    categorizer = new Categorizer({ store, keys, classify, sortingHeld: () => held, onUpdated: updated });
+    const [waiting] = categorizer.apply([msg({ id: "1", signal: "newsletter" })], "inbox");
+    await settle();
+    expect(waiting.categoryId).toBe("newsletters"); // the header-based guess, as without a key
+    expect(waiting.sorting).toBeUndefined();
+    expect(categorizer.state().ai.held).toBe(true);
+    expect(classify).not.toHaveBeenCalled();
+
+    held = false;
+    updated.mockClear();
+    expect(categorizer.sortingHeldChanged().ai.held).toBe(false);
+    await settle();
+    expect(updated).toHaveBeenCalled(); // the page lists again, which queues the mail
+    categorizer.apply([msg({ id: "1", signal: "newsletter" })], "inbox");
+    await settle();
+    expect(classify).toHaveBeenCalledTimes(1);
+  });
+
   it("makes no model call for new mail when no folder is chosen", async () => {
     categorizer = new Categorizer({ store, keys, classify, sortFolders: () => [], onUpdated: updated });
     categorizer.apply([msg({ id: "1" })], "inbox");
@@ -467,81 +527,49 @@ describe("Categorizer", () => {
     });
   });
 
-  it("reports progress of a sort-again run and finishes when nothing is left waiting", async () => {
-    expect(categorizer.state().ai.sorting).toBeNull();
-    categorizer.reclassify();
-    expect(categorizer.state().ai.sorting).toEqual({ done: 0, total: 0, accounts: [], finished: false, error: null });
+  describe("merging conversations", () => {
+    it("copies a hand-picked category to the main conversation when it has none of its own, and puts back what it replaced", () => {
+      categorizer.assign(["a1:t2"], "notifications");
+      store.setClassification("a1:t1", { categoryId: "ads", probability: 0.8, at: 5 });
 
-    categorizer.apply([msg({ id: "1" }), msg({ id: "2" }), msg({ id: "3" })], "inbox");
-    expect(categorizer.state().ai.sorting).toMatchObject({ total: 3, finished: false });
-    await settle();
-    expect(categorizer.state().ai.sorting).toMatchObject({ done: 3, total: 3, finished: false, error: null });
+      const adopted = categorizer.adoptHandPicked("a1:t1", ["a1:t2"]);
 
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(categorizer.state().ai.sorting).toMatchObject({ done: 3, total: 3, finished: true, error: null });
-  });
+      expect(adopted).toEqual({ key: "a1:t1", categoryId: "notifications", previous: { categoryId: "ads", probability: 0.8, at: 5 } });
+      expect(store.classification("a1:t1")).toMatchObject({ categoryId: "notifications", manual: true });
+      // The conversation that joined keeps its own answer, so splitting gives it back.
+      expect(store.classification("a1:t2")).toMatchObject({ categoryId: "notifications", manual: true });
 
-  it("sorts Archive, Spam and Trash only when a run asks for them, and only while it lasts", async () => {
-    const archived = (id: string) => msg({ id, folder: "archive" });
-    categorizer.apply([archived("1")], "archive");
-    await settle();
-    expect(classify).not.toHaveBeenCalled();
+      categorizer.releaseAdopted(adopted!);
+      expect(store.classification("a1:t1")).toEqual({ categoryId: "ads", probability: 0.8, at: 5 });
+    });
 
-    categorizer.reclassify(null, ["archive"]);
-    categorizer.apply([archived("2")], "archive");
-    categorizer.apply([msg({ id: "3", folder: "spam" })], "spam");
-    await settle();
-    expect(classify).toHaveBeenCalledTimes(1);
+    it("forgets the copied answer again when the main conversation had none", () => {
+      categorizer.assign(["a1:t2"], null);
+      const adopted = categorizer.adoptHandPicked("a1:t1", ["a1:t2"]);
+      expect(store.classification("a1:t1")).toMatchObject({ categoryId: null, manual: true });
 
-    await vi.advanceTimersByTimeAsync(5_000);
-    categorizer.apply([archived("4")], "archive");
-    await settle();
-    expect(classify).toHaveBeenCalledTimes(1);
-  });
+      categorizer.releaseAdopted(adopted!);
+      expect(store.classification("a1:t1")).toBeUndefined();
+    });
 
-  it("leaves the Inbox's answers alone when a run covers only other folders", async () => {
-    categorizer.apply([msg({ id: "1" })], "inbox");
-    await settle();
-    expect(classify).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1_000);
+    it("leaves a main conversation filed by hand alone, and copies nothing the classifier chose", () => {
+      categorizer.assign(["a1:t1"], "ads");
+      categorizer.assign(["a1:t2"], "notifications");
+      expect(categorizer.adoptHandPicked("a1:t1", ["a1:t2"])).toBeNull();
+      expect(store.classification("a1:t1")).toMatchObject({ categoryId: "ads" });
 
-    categorizer.reclassify(null, ["archive"]);
-    expect(store.classification("a1:1")).toBeDefined();
-    categorizer.apply([msg({ id: "1" })], "inbox");
-    categorizer.apply([msg({ id: "9", folder: "archive" })], "archive");
-    await settle();
-    expect(classify).toHaveBeenCalledTimes(2);
-  });
+      store.setClassification("a1:t3", { categoryId: "ads", probability: 0.9, at: 1 });
+      expect(categorizer.adoptHandPicked("a1:t4", ["a1:t3"])).toBeNull();
+      expect(store.classification("a1:t4")).toBeUndefined();
+    });
 
-  it("counts the conversations a sort would send, once per conversation and since a date", () => {
-    const rows = [
-      msg({ id: "1", threadId: "t", date: new Date(2026, 9, 1).toISOString() }),
-      msg({ id: "2", threadId: "t", date: new Date(2026, 10, 9).toISOString() }),
-      msg({ id: "3", date: new Date(2026, 9, 2).toISOString() }),
-    ];
-    expect(categorizer.countToSort(rows, null)).toBe(2);
-    expect(categorizer.countToSort(rows, new Date(2026, 10, 1).getTime())).toBe(1);
-  });
+    it("takes nothing back once the person filed the merged conversation somewhere else", () => {
+      categorizer.assign(["a1:t2"], "notifications");
+      const adopted = categorizer.adoptHandPicked("a1:t1", ["a1:t2"]);
+      categorizer.assign(["a1:t1"], "ads");
 
-  it("keeps a run open while a later account's conversations are still arriving", async () => {
-    categorizer.reclassify();
-    categorizer.apply([msg({ id: "1", accountId: "a1" })], "inbox");
-    await settle();
-    await vi.advanceTimersByTimeAsync(2_000);
-    categorizer.apply([msg({ id: "2", accountId: "a2" })], "inbox");
-    await settle();
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(categorizer.state().ai.sorting?.finished).toBe(false);
-    await vi.advanceTimersByTimeAsync(3_000);
-    expect(categorizer.state().ai.sorting).toEqual({
-      done: 2,
-      total: 2,
-      accounts: [
-        { accountId: "a1", done: 1, total: 1 },
-        { accountId: "a2", done: 1, total: 1 },
-      ],
-      finished: true,
-      error: null,
+      categorizer.releaseAdopted(adopted!);
+      expect(store.classification("a1:t1")).toMatchObject({ categoryId: "ads", manual: true });
     });
   });
 
@@ -584,45 +612,6 @@ describe("Categorizer", () => {
     expect(recorded).toContainEqual(expect.objectContaining({ title: "Sorted into Newsletters", detail: "Jev was 95% sure." }));
   });
 
-  it("ends the run with the error when the gateway fails, and says so when nothing was queued", async () => {
-    classify.mockRejectedValueOnce(Object.assign(new Error("Invalid API key or token."), { statusCode: 401 }));
-    categorizer.reclassify();
-    categorizer.apply([msg({ id: "1" }), msg({ id: "2" })], "inbox");
-    await settle();
-    expect(categorizer.state().ai.sorting).toMatchObject({ finished: true, done: 0, total: 2 });
-    expect(categorizer.state().ai.sorting?.error).toMatch(/rejected the API key/);
-
-    categorizer.reclassify();
-    await vi.advanceTimersByTimeAsync(16_000);
-    expect(categorizer.state().ai.sorting).toEqual({ done: 0, total: 0, accounts: [], finished: true, error: null });
-  });
-
-  it("sorts again only conversations with mail since the given date, keeping old answers meanwhile", async () => {
-    const old = msg({ id: "old", date: new Date(2026, 9, 1).toISOString() });
-    const recent = msg({ id: "recent", accountId: "a2", date: new Date(2026, 10, 9).toISOString() });
-    categorizer.apply([old, recent], "inbox");
-    await settle();
-    expect(classify).toHaveBeenCalledTimes(2);
-
-    await vi.advanceTimersByTimeAsync(1_000);
-    classify.mockResolvedValue({ categoryId: "notifications", probability: 0.9 });
-    categorizer.reclassify(new Date(2026, 10, 1).getTime());
-    const shown = categorizer.apply([old, recent], "inbox");
-    expect(shown.map((message) => message.categoryId)).toEqual(["newsletters", "newsletters"]);
-    await settle();
-
-    expect(classify).toHaveBeenCalledTimes(3);
-    expect(categorizer.state().ai.sorting).toMatchObject({
-      done: 1,
-      total: 1,
-      accounts: [{ accountId: "a2", done: 1, total: 1 }],
-    });
-    const after = categorizer.apply([old, recent], "inbox");
-    expect(after.map((message) => message.categoryId)).toEqual(["newsletters", "notifications"]);
-    await settle();
-    expect(classify).toHaveBeenCalledTimes(3);
-  });
-
   it("rejects invalid category lists before saving anything", () => {
     const before = store.categories();
     expect(() => categorizer.saveCategories([{ id: "x", name: "Receipts", criteria: "", hue: 1 }])).toThrow(
@@ -648,55 +637,7 @@ describe("Categorizer", () => {
     expect(categorizer.state().ai.lastError).toBeNull();
   });
 
-  it("reclassify forgets answers and ignores calls that were already in flight", async () => {
-    let release: (value: { categoryId: string; probability: number }) => void = () => undefined;
-    classify.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
-    categorizer.apply([msg({ id: "1" })], "inbox");
-    categorizer.reclassify();
-    release({ categoryId: "notifications", probability: 1 });
-    await settle();
-    expect(store.classification("a1:1")).toBeUndefined();
-
-    categorizer.apply([msg({ id: "1" })], "inbox");
-    await settle();
-    expect(store.classification("a1:1")?.categoryId).toBe("newsletters");
-  });
-
   describe("manual categories", () => {
-    it("keeps a category or no category the user chose when mail is sorted again", async () => {
-      categorizer.apply([msg({ id: "1" }), msg({ id: "2" }), msg({ id: "3" })], "inbox");
-      await settle();
-      categorizer.assign(["a1:1"], "notifications");
-      categorizer.assign(["a1:2"], null);
-      classify.mockClear();
-
-      categorizer.reclassify();
-      const result = categorizer.apply([msg({ id: "1" }), msg({ id: "2" }), msg({ id: "3" })], "inbox");
-      await settle();
-
-      expect(result.map((m) => m.categoryId)).toEqual(["notifications", null, null]);
-      // Only the conversation nobody filed by hand goes back to the model.
-      expect(classify).toHaveBeenCalledTimes(1);
-      expect(store.classification("a1:1")).toMatchObject({ categoryId: "notifications", manual: true });
-      expect(store.classification("a1:2")).toMatchObject({ categoryId: null, manual: true });
-      expect(store.classification("a1:3")?.categoryId).toBe("newsletters");
-    });
-
-    it("is not redone by a sort since a date either", async () => {
-      categorizer.apply([msg({ id: "1" })], "inbox");
-      await settle();
-      categorizer.assign(["a1:1"], "notifications");
-      classify.mockClear();
-
-      vi.advanceTimersByTime(60_000);
-      categorizer.reclassify(new Date(2026, 10, 1).getTime());
-      categorizer.apply([msg({ id: "1" })], "inbox");
-      await settle();
-
-      expect(classify).not.toHaveBeenCalled();
-      expect(store.classification("a1:1")).toMatchObject({ categoryId: "notifications", manual: true });
-    });
-
     it("beats an answer that was still in flight", async () => {
       let release: (value: { categoryId: string; probability: number }) => void = () => undefined;
       classify.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
@@ -707,9 +648,10 @@ describe("Categorizer", () => {
       expect(store.classification("a1:1")).toMatchObject({ categoryId: null, manual: true });
     });
 
-    it("does not count hand-filed conversations in what a sort would send to the model", () => {
+    it("does not send hand-filed conversations in a sort", () => {
       categorizer.assign(["a1:1"], null);
-      expect(categorizer.countToSort([msg({ id: "1" }), msg({ id: "2" })], null)).toBe(1);
+      expect(categorizer.needsSorting("a1:1", Number.MAX_SAFE_INTEGER)).toBe(false);
+      expect(categorizer.needsSorting("a1:2", Number.MAX_SAFE_INTEGER)).toBe(true);
     });
 
     it("rejects a category that does not exist and returns a deleted one's mail to the classifier", async () => {
@@ -799,5 +741,252 @@ describe("Categorizer", () => {
     expect(routed.setKey("openrouter", "sk-or-key").ai.configured).toBe(true);
     sorting = "vercel";
     expect(routed.sortProviderChanged().ai).toMatchObject({ sortProvider: "vercel", configured: true });
+  });
+});
+
+describe("sorting stored mail", () => {
+  let dir: string;
+  let store: CategoryStore;
+  let classify: ReturnType<typeof vi.fn<Classifier>>;
+  let recorded: EventReport[];
+  let rows: MessageSummary[];
+  let complete: boolean;
+  let online: boolean;
+  let saved: SortJob | null;
+  let refreshed: number;
+
+  const keys = {
+    get: () => "vck_test",
+    set: () => undefined,
+    clear: () => undefined,
+    saved: () => ({ vercel: true, openrouter: false, typesafe: false }),
+  };
+  const mail: StoredMail = {
+    refresh: async () => void (refreshed += 1),
+    rows: async (accountId, folder, range) => {
+      const found = rows
+        .filter((row) => row.accountId === accountId && row.folder === folder)
+        .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+      if (range.kind === "recent") return found.slice(0, range.count);
+      return found.filter((row) => Date.parse(row.date) >= rangeStart(range));
+    },
+    withPreviews: async (ids) => rows.filter((row) => ids.includes(row.id)),
+    complete: () => complete,
+  };
+  const make = (over: Partial<ConstructorParameters<typeof Categorizer>[0]> = {}) =>
+    new Categorizer({
+      store,
+      keys,
+      classify,
+      mail,
+      job: { get: () => saved, set: (job) => void (saved = job) },
+      online: () => online,
+      onUpdated: () => undefined,
+      ...over,
+    });
+  const job = (over: Partial<SortJob> = {}): SortJob => ({
+    range: { kind: "all" },
+    folders: ["inbox"],
+    accounts: ["a1"],
+    redoBefore: null,
+    ...over,
+  });
+  const day = (month: number, date: number) => new Date(2026, month, date, 12).toISOString();
+  const sent = () => classify.mock.calls.map(([input]) => input.subject);
+  const pass = (ms = 1_000) => vi.advanceTimersByTimeAsync(ms);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 10, 9, 15));
+    dir = mkdtempSync(join(tmpdir(), "minimail-"));
+    store = new CategoryStore(join(dir, "categories.json"));
+    classify = vi.fn<Classifier>(async () => ({ categoryId: "newsletters", probability: 0.95 }));
+    rows = [
+      msg({ id: "1", subject: "oldest", date: day(0, 1) }),
+      msg({ id: "2", subject: "middle", date: day(5, 1) }),
+      msg({ id: "3", subject: "newest", date: day(10, 1) }),
+    ];
+    complete = true;
+    online = true;
+    saved = null;
+    refreshed = 0;
+    recorded = [];
+    installJournal({ record: (report: EventReport) => void recorded.push(report) } as unknown as EventJournal);
+  });
+
+  afterEach(() => {
+    installJournal(null);
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("sends every conversation without an answer, newest first, then ends", async () => {
+    store.setClassification("a1:2", { categoryId: null, probability: 1, at: 1 });
+    const categorizer = make();
+    categorizer.startSort(job());
+    expect(categorizer.state().ai.job).toEqual({ kind: "all" });
+    await pass();
+    expect(sent()).toEqual(["newest", "oldest"]);
+    expect(refreshed).toBe(1);
+    expect(saved).toBeNull();
+    expect(categorizer.state().ai.job).toBeNull();
+    expect(categorizer.state().ai.sorting).toMatchObject({ done: 2, total: 2, finished: true, error: null });
+    // One line for the whole sort, not one per conversation.
+    expect(recorded.filter((report) => report.area === "sorting").map((report) => report.title)).toEqual(["Sorted 2 stored conversations"]);
+  });
+
+  it("asks for only unsorted mail by keeping every answer, 'no category' included", async () => {
+    expect(reclassifySchema.parse({ unsortedOnly: true })).toEqual({ unsortedOnly: true });
+    store.setClassification("a1:1", { categoryId: "notifications", probability: 1, at: 1 });
+    store.setClassification("a1:3", { categoryId: null, probability: 1, at: 1 });
+    const categorizer = make();
+    categorizer.startSort(job());
+    await pass();
+    expect(sent()).toEqual(["middle"]);
+    expect(store.classification("a1:1")?.categoryId).toBe("notifications");
+    expect(store.classification("a1:3")?.categoryId).toBeNull();
+  });
+
+  it("takes only the last messages asked for, or those since a date", async () => {
+    const categorizer = make();
+    categorizer.startSort(job({ range: { kind: "recent", count: 2 } }));
+    await pass();
+    expect(sent()).toEqual(["newest", "middle"]);
+    classify.mockClear();
+    categorizer.startSort(job({ range: { kind: "since", since: day(9, 1) }, redoBefore: Date.now() + 1 }));
+    await pass();
+    expect(sent()).toEqual(["newest"]);
+  });
+
+  it("keeps every old answer until a new one replaces it, and never redoes one chosen by hand", async () => {
+    for (const id of ["1", "2", "3"]) store.setClassification(`a1:${id}`, { categoryId: "notifications", probability: 1, at: 1 });
+    store.setClassification("a1:2", { categoryId: null, probability: 1, at: 1, manual: true });
+    const categorizer = make();
+    categorizer.startSort(job({ range: { kind: "recent", count: 1 }, redoBefore: Date.now() }));
+    // Nothing is forgotten when the sort starts, in the range or out of it.
+    expect(store.classification("a1:1")?.categoryId).toBe("notifications");
+    expect(store.classification("a1:3")?.categoryId).toBe("notifications");
+    await pass();
+    expect(sent()).toEqual(["newest"]);
+    expect(store.classification("a1:3")?.categoryId).toBe("newsletters");
+    expect(store.classification("a1:1")?.categoryId).toBe("notifications");
+    expect(store.classification("a1:2")).toMatchObject({ categoryId: null, manual: true });
+  });
+
+  it("waits for older mail still downloading", async () => {
+    complete = false;
+    const categorizer = make();
+    categorizer.startSort(job());
+    await pass();
+    expect(saved).not.toBeNull();
+    rows.push(msg({ id: "0", subject: "ancient", date: day(0, 1) }));
+    complete = true;
+    categorizer.resume(true);
+    await pass();
+    expect(sent()).toEqual(["newest", "middle", "oldest", "ancient"]);
+    expect(saved).toBeNull();
+    expect(categorizer.state().ai.sorting).toMatchObject({ done: 4, total: 4, finished: true });
+  });
+
+  it("carries on after a restart without sending anything twice", async () => {
+    complete = false;
+    const first = make();
+    first.startSort(job({ redoBefore: Date.now() }));
+    await pass();
+    expect(classify).toHaveBeenCalledTimes(3);
+    classify.mockClear();
+    complete = true;
+    make().resume();
+    await pass();
+    expect(classify).not.toHaveBeenCalled();
+    expect(saved).toBeNull();
+  });
+
+  it("sends nothing more once stopped", async () => {
+    let release: () => void = () => undefined;
+    classify.mockImplementation(() => new Promise((resolve) => (release = () => resolve({ categoryId: "ads", probability: 1 }))));
+    rows = Array.from({ length: 12 }, (_, index) => msg({ id: `${index}`, date: day(0, index + 1) }));
+    const categorizer = make();
+    categorizer.startSort(job());
+    await pass();
+    expect(categorizer.stopSort()).toBe(true);
+    release();
+    await pass(120_000);
+    expect(classify).toHaveBeenCalledTimes(4);
+    expect(saved).toBeNull();
+    expect(categorizer.stopSort()).toBe(false);
+  });
+
+  it("waits while there is no network or the computer sleeps", async () => {
+    online = false;
+    const categorizer = make();
+    categorizer.startSort(job());
+    await pass();
+    expect(classify).not.toHaveBeenCalled();
+    online = true;
+    await pass(61_000);
+    expect(classify).toHaveBeenCalledTimes(3);
+  });
+
+  it("never sends mail without its preview, and sorts it once the preview comes", async () => {
+    rows = [msg({ id: "1", subject: "no preview", snippet: "", partial: true, date: day(0, 1) }), msg({ id: "2", subject: "ready", date: day(1, 1) })];
+    const categorizer = make();
+    categorizer.startSort(job());
+    await pass();
+    expect(sent()).toEqual(["ready"]);
+    expect(saved).not.toBeNull();
+
+    rows[0] = msg({ id: "1", subject: "no preview", date: day(0, 1) });
+    categorizer.resume(true);
+    await pass();
+    expect(sent()).toEqual(["ready", "no preview"]);
+    expect(saved).toBeNull();
+  });
+
+  it("ends the sort without a message whose preview was given up on", async () => {
+    rows = [msg({ id: "1", subject: "no preview", snippet: "", partial: true, date: day(0, 1) }), msg({ id: "2", subject: "ready", date: day(1, 1) })];
+    const retryPreviews = vi.fn();
+    const categorizer = make({ mail: { ...mail, givenUp: (id) => id === rows[0]?.id, retryPreviews } });
+    categorizer.startSort(job());
+    await pass();
+    expect(retryPreviews).toHaveBeenCalledTimes(1);
+    expect(sent()).toEqual(["ready"]);
+    expect(saved).toBeNull();
+  });
+
+  it("does not queue newly listed mail that has no preview yet", async () => {
+    make().apply([msg({ id: "1", subject: "no preview", snippet: "", partial: true }), msg({ id: "2", subject: "ready" })], "inbox");
+    await pass();
+    expect(sent()).toEqual(["ready"]);
+  });
+
+  it("does not let one conversation that keeps failing hold up the others", async () => {
+    classify.mockImplementation(async (input) => {
+      if (input.subject === "newest") throw new Error("the model rejects this text");
+      return { categoryId: "ads", probability: 1 };
+    });
+    rows = Array.from({ length: 9 }, (_, index) => msg({ id: `${index}`, subject: index === 8 ? "newest" : `mail ${index}`, date: day(0, index + 1) }));
+    const categorizer = make();
+    categorizer.startSort(job());
+    for (let round = 0; round < 20; round += 1) await pass(11 * 60_000);
+    expect(rows.slice(0, 8).every((row) => store.classification(`a1:${row.id}`)?.categoryId === "ads")).toBe(true);
+    expect(store.classification("a1:8")).toBeUndefined();
+  });
+
+  it("sorts newly listed mail only as far back as the setup guide's choice", async () => {
+    const listed = [
+      msg({ id: "1", subject: "a1 old", date: day(0, 1) }),
+      msg({ id: "2", subject: "a1 new", date: day(10, 1) }),
+      msg({ id: "3", subject: "a2 old", accountId: "a2", date: day(1, 1) }),
+    ];
+    make({ sortBound: () => ({ kind: "recent", count: 1 }) }).apply(listed, "inbox");
+    await pass();
+    // The newest of each account.
+    expect(sent()).toEqual(["a1 new", "a2 old"]);
+    classify.mockClear();
+    store.clearClassifications();
+    make({ sortBound: () => ({ kind: "since", since: day(9, 1) }) }).apply(listed, "inbox");
+    await pass();
+    expect(sent()).toEqual(["a1 new"]);
   });
 });

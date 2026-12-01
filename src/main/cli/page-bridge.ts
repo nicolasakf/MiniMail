@@ -14,10 +14,14 @@ export interface PageBridgeDeps {
 /** The page did not answer in time: what it was asked may still happen. */
 export class PageTimeoutError extends Error {}
 
+/** The page went away or reloaded before it answered: what it was asked is lost with it. */
+export class PageGoneError extends Error {}
+
 interface Pending {
   resolve: (result: PageResult) => void;
   reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  /** Not set for a request that waits as long as it takes. */
+  timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 /**
@@ -46,7 +50,7 @@ export class PageBridge {
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
       this.pending.delete(id);
-      pending.reject(new Error(reason));
+      pending.reject(new PageGoneError(reason));
     }
   }
 
@@ -60,7 +64,7 @@ export class PageBridge {
     else pending.reject(new Error(reply.error));
   }
 
-  /** Asks the page and waits for its answer. Rejects when it cannot be reached or does not answer in time. */
+  /** Asks the page and waits for its answer (`Infinity` for no limit). Rejects when it cannot be reached or does not answer in time. */
   async request(request: PageRequest, answerTimeoutMs = this.deps.answerTimeoutMs ?? 30_000): Promise<PageResult> {
     if (!this.ready) {
       this.deps.ensurePage();
@@ -68,17 +72,34 @@ export class PageBridge {
     }
     const id = ++this.serial;
     return new Promise<PageResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new PageTimeoutError("MiniMail's window did not answer in time. It may still have done it: check the Log."));
-      }, answerTimeoutMs);
+      // A timer cannot be set for ever: Node would fire it at once.
+      const timer = Number.isFinite(answerTimeoutMs)
+        ? setTimeout(() => {
+            this.pending.delete(id);
+            reject(new PageTimeoutError("MiniMail's window did not answer in time. It may still have done it: check the Log."));
+          }, answerTimeoutMs)
+        : undefined;
       this.pending.set(id, { resolve, reject, timer });
       if (!this.deps.send(id, request)) {
         clearTimeout(timer);
         this.pending.delete(id);
         this.ready = false;
-        reject(new Error("MiniMail has no window to do that in."));
+        reject(new PageGoneError("MiniMail has no window to do that in."));
       }
+    });
+  }
+
+  /** Resolves the next time the page says it is listening (or `signal` fires), without opening one. */
+  nextReady(signal?: AbortSignal): Promise<void> {
+    if (this.ready || signal?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const wake = (): void => {
+        this.waiting.delete(wake);
+        signal?.removeEventListener("abort", wake);
+        resolve();
+      };
+      this.waiting.add(wake);
+      signal?.addEventListener("abort", wake, { once: true });
     });
   }
 

@@ -256,7 +256,8 @@ export function AdvancedTab() {
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  When it is full, the mail read longest ago is dropped to make room. A lower number drops mail at once.
+                  Only message text counts, not the mail lists. When it is full, the mail read longest ago is dropped to
+                  make room. A lower number drops mail at once.
                 </p>
               </div>
             )}

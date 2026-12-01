@@ -20,6 +20,7 @@ export function defaultUiPrefs(): UiPrefs {
     pinnedDomains: [],
     minimizedCategories: [],
     recentSearches: [],
+    shortcuts: {},
   };
 }
 

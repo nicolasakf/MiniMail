@@ -12,12 +12,75 @@ import { NewerFileError } from "./migrate";
 import type { BodyView, StoredBody } from "./providers/types";
 
 /**
- * Bump when the table changes, and add the step that upgrades the old version to `STEPS`: saved text is
- * never thrown away for being old. Version 1 is the first.
+ * Bump when a table changes, and add the step that upgrades the old version to `STEPS`: saved mail is
+ * never thrown away for being old. Version 1 had only the text (`bodies`); version 2 adds the list's
+ * rows (`rows`, `folders`; see `row-store.ts`); version 3 adds each conversation's category
+ * (`classifications`; see `classification-table.ts`) and the sender logos (`logos`; see `logos/logo-cache.ts`);
+ * version 4 adds the previews a sort could not download (`preview_failures`; see `row-store.ts`);
+ * version 5 adds the conversations the person merged by hand (`thread_links`; see `thread-link-table.ts`).
  */
-const VERSION = 1;
+const VERSION = 5;
 type Step = (db: DatabaseSync) => void;
-const STEPS: Readonly<Record<number, Step>> = {};
+
+function createRowTables(db: DatabaseSync): void {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS rows (
+       account TEXT NOT NULL, folder TEXT NOT NULL, native TEXT NOT NULL, date INTEGER NOT NULL, data BLOB NOT NULL,
+       PRIMARY KEY (account, folder, native)
+     ) WITHOUT ROWID`,
+  );
+  db.exec("CREATE INDEX IF NOT EXISTS rows_date ON rows (account, folder, date)");
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS folders (
+       account TEXT NOT NULL, folder TEXT NOT NULL, validity TEXT NOT NULL, delta BLOB, complete INTEGER NOT NULL DEFAULT 0, top TEXT NOT NULL DEFAULT '',
+       PRIMARY KEY (account, folder)
+     ) WITHOUT ROWID`,
+  );
+}
+
+export function createClassificationTable(db: DatabaseSync): void {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS classifications (
+       account TEXT NOT NULL, thread TEXT NOT NULL, manual INTEGER NOT NULL, data BLOB NOT NULL,
+       PRIMARY KEY (account, thread)
+     ) WITHOUT ROWID`,
+  );
+}
+
+export function createLogoTable(db: DatabaseSync): void {
+  db.exec("CREATE TABLE IF NOT EXISTS logos (id INTEGER PRIMARY KEY, data BLOB NOT NULL)");
+}
+
+function createKeptTables(db: DatabaseSync): void {
+  createClassificationTable(db);
+  createLogoTable(db);
+}
+
+export function createPreviewFailureTable(db: DatabaseSync): void {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS preview_failures (
+       account TEXT NOT NULL, folder TEXT NOT NULL, native TEXT NOT NULL, attempts INTEGER NOT NULL, failed INTEGER NOT NULL,
+       PRIMARY KEY (account, folder, native)
+     ) WITHOUT ROWID`,
+  );
+}
+
+/** A conversation that joins another: only the hash of its thread id is a column, the ids themselves are encrypted. */
+export function createThreadLinkTable(db: DatabaseSync): void {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS thread_links (
+       account TEXT NOT NULL, thread TEXT NOT NULL, data BLOB NOT NULL,
+       PRIMARY KEY (account, thread)
+     ) WITHOUT ROWID`,
+  );
+}
+
+const STEPS: Readonly<Record<number, Step>> = {
+  1: createRowTables,
+  2: createKeptTables,
+  3: createPreviewFailureTable,
+  4: createThreadLinkTable,
+};
 
 /** The most the file holds unless the person set another limit; the text read longest ago goes first. */
 export const MAX_BODY_STORE_BYTES = 512 * 1024 * 1024;
@@ -46,11 +109,13 @@ const place = (folder: MailFolder): string => (folder === "pinned" ? "inbox" : f
 const kept = (folder: MailFolder): boolean => folder !== "drafts";
 
 /**
- * The text of messages already downloaded, kept between launches so opening one needs no network:
- * one row per message in a SQLite file, its content encrypted with the OS keychain like the rest of the
+ * The mail database (`mail.sqlite`). This class opens and upgrades the file, which other stores share,
+ * and keeps the text of messages already downloaded, so opening one needs no network:
+ * one row per message, its content encrypted with the OS keychain like the rest of the
  * mail on disk (the columns that are not encrypted hold only ids, sizes and times). If encryption is
  * unavailable nothing is saved. Only what the server could give again is ever dropped: a file that
- * cannot be read is set aside and reported, and the text is downloaded again as messages are opened.
+ * cannot be read is set aside (not deleted) and reported, and the text is downloaded again as messages
+ * are opened. The categories chosen by hand are in the file set aside.
  *
  * Reading and writing are synchronous (a row is a few tens of kilobytes), so callers keep to one
  * message or a small batch at a time.
@@ -69,6 +134,50 @@ export class BodyStore {
   ) {
     this.open();
     this.trim();
+  }
+
+  /** The open database, shared with the other stores; null when the file cannot be used. */
+  database(): DatabaseSync | null {
+    return this.db;
+  }
+
+  /** Every saved text's place, without opening any: what the search compares with what it has read. */
+  entries(): { account: string; folder: string; native: string; saved: number }[] {
+    try {
+      return (this.db?.prepare("SELECT account, folder, native, saved FROM bodies").all() ?? []) as {
+        account: string;
+        folder: string;
+        native: string;
+        saved: number;
+      }[];
+    } catch (error) {
+      reportError("storage", "Could not list the saved messages", error);
+      return [];
+    }
+  }
+
+  /** A saved text read for the search: it does not count as the message being read. */
+  peek(accountId: string, folder: string, nativeId: string): StoredBody | undefined {
+    if (!this.db || !this.cipher.isEncryptionAvailable()) return undefined;
+    try {
+      const row = this.db.prepare("SELECT data FROM bodies WHERE account = ? AND folder = ? AND native = ?").get(accountId, folder, nativeId) as
+        | { data: Uint8Array }
+        | undefined;
+      return row ? (storedBodySchema.parse(JSON.parse(this.cipher.decryptString(Buffer.from(row.data)))) as StoredBody) : undefined;
+    } catch {
+      // expected: a text that cannot be read is simply not searched; opening the message reports and replaces it.
+      return undefined;
+    }
+  }
+
+  /** Gives the space of removed rows back to the disk; for after a whole account is deleted. */
+  compact(): void {
+    try {
+      this.db?.exec("VACUUM");
+      this.db?.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } catch (error) {
+      reportError("storage", "Could not shrink the saved mail file", error);
+    }
   }
 
   /** Changes the most the file may hold (null: no limit). A lower limit drops the text read longest ago at once. */
@@ -122,6 +231,9 @@ export class BodyStore {
         db.prepare("DELETE FROM bodies WHERE account = ? AND folder = ? AND native = ? AND scope = ?").run(accountId, folder, nativeId, scope);
         return undefined;
       }
+      // An invitation saved before the calendar's own time zones were read (no `timeZone`) may hold the wrong
+      // time. It is downloaded again when opened; the row stays, for search, until the new one replaces it.
+      if (body.invitation && body.invitation.timeZone === undefined) return undefined;
       db.prepare("UPDATE bodies SET accessed = ? WHERE account = ? AND folder = ? AND native = ? AND scope = ?").run(
         this.stamp(),
         accountId,
@@ -301,6 +413,10 @@ export class BodyStore {
            ) WITHOUT ROWID`,
         );
         db.exec("CREATE INDEX IF NOT EXISTS bodies_accessed ON bodies (accessed)");
+        createRowTables(db);
+        createKeptTables(db);
+        createPreviewFailureTable(db);
+        createThreadLinkTable(db);
         db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('version', ?)").run(String(VERSION));
       } else {
         if (!Number.isInteger(version) || version < 1) throw new Error(`The saved messages file has an invalid version (${found?.value})`);

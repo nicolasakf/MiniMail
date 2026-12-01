@@ -20,7 +20,7 @@ const CONVERSATION_FOLDERS: readonly MailFolder[] = ["sent", "inbox", "archive"]
  * answer, and again whenever the main process reports changed mail. A folder that fails keeps
  * what is already there, since the conversation is readable without it.
  */
-export function useConversationMail(active: boolean): MessageSummary[] {
+export function useConversationMail(active: boolean, version = 0): MessageSummary[] {
   const [messages, setMessages] = useState<MessageSummary[]>([]);
 
   useEffect(() => {
@@ -58,7 +58,34 @@ export function useConversationMail(active: boolean): MessageSummary[] {
       cancelled = true;
       stopListening();
     };
-  }, [active]);
+    // `version` changes when conversations were merged or split: the rows then carry other thread ids.
+  }, [active, version]);
 
   return messages;
 }
+
+/**
+ * The stored messages of the open conversation, however old: the lists above hold only the newest of
+ * each folder, so an old conversation would open without part of itself. `id` is one of its messages.
+ */
+export function useStoredConversation(id: string | undefined, version = 0): MessageSummary[] {
+  const [held, setHeld] = useState<{ id: string; messages: MessageSummary[] }>({ id: "", messages: [] });
+
+  useEffect(() => {
+    if (id === undefined) return undefined;
+    let cancelled = false;
+    api.mail
+      .conversation(id)
+      .then((messages) => !cancelled && setHeld({ id, messages }))
+      // expected: recorded by the main process; the conversation shows what the lists hold.
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // `version` changes when conversations were merged or split: the conversation is then made of other thread ids.
+  }, [id, version]);
+
+  return held.id === id ? held.messages : NO_MESSAGES;
+}
+
+const NO_MESSAGES: MessageSummary[] = [];

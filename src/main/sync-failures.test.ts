@@ -1,9 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import { describeError } from "./providers/types";
-import { isConnectionError, isDroppedConnection, isWrappedConnectionError } from "./sync-failures";
+import { isConnectionError, isDownloadLimit, isDroppedConnection, isWrappedConnectionError } from "./sync-failures";
 
 const dropped = new TypeError("fetch failed", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) });
+
+describe("isDownloadLimit", () => {
+  it("knows a used-up download limit from other failures", () => {
+    expect(isDownloadLimit(Object.assign(new Error("Command failed"), { responseText: "Account exceeded command or bandwidth limits. (Failure)" }))).toBe(true);
+    expect(isDownloadLimit(Object.assign(new Error("Connection not available"), { reason: "[OVERQUOTA] Try again later" }))).toBe(true);
+    expect(isDownloadLimit(new Error("Daily download limit reached"))).toBe(true);
+    expect(isDownloadLimit(Object.assign(new Error("Connection not available"), { reason: "Too many simultaneous connections" }))).toBe(false);
+    expect(isDownloadLimit(new Error("socket timeout"))).toBe(false);
+  });
+});
 
 describe("connection failures", () => {
   it("are the ones where the server could not be reached or was failing", () => {

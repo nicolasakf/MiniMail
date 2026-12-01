@@ -14,7 +14,9 @@ import { DEFAULT_CATEGORIES, LEGACY_DEFAULT_IDS, defaultCategories, iconFor } fr
 import { AI_PROVIDERS, PROVIDER_LABELS, type AiProvider, type ProviderKeys } from "@shared/ai-providers";
 import { categorySchema } from "@shared/schemas";
 import type { Category } from "@shared/types";
+import { ClassificationTable } from "./classification-table";
 import { reportError } from "./events";
+import { NewerFileError } from "./migrate";
 
 /** The part of Electron's `safeStorage` this module needs, so it can be tested without Electron. */
 export interface Cipher {
@@ -37,42 +39,57 @@ export interface StoredClassification {
   /** Null means "none of these". */
   categoryId: string | null;
   probability: number;
-  /** Epoch milliseconds, used to drop the oldest entries first. */
+  /** Epoch milliseconds. */
   at: number;
-  /** Chosen by the user: sorting again never replaces it, and it is the last to be dropped. */
+  /** Chosen by the user: sorting again never replaces it. */
   manual?: boolean;
 }
 
-const MAX_CLASSIFICATIONS = 5000;
-const SAVE_DELAY_MS = 800;
-
-const fileSchema = z.object({
-  version: z.literal(1),
-  categories: z.array(categorySchema),
-  /** Ids of the built-in categories already offered, so one the user deleted is not brought back. */
-  offered: z.array(z.string()).optional(),
-  classifications: z.record(
-    z.string(),
-    z.object({
-      categoryId: z.string().nullable(),
-      probability: z.number(),
-      at: z.number(),
-      manual: z.boolean().optional(),
-    }),
-  ),
+const classificationSchema = z.object({
+  categoryId: z.string().nullable(),
+  probability: z.number(),
+  at: z.number(),
+  manual: z.boolean().optional(),
 });
 
 /**
- * The user's categories and the classifier's answers for each conversation. Answers are keyed by
- * conversation (`accountId:threadId`), which is how a reply inherits the category of the thread
- * it belongs to instead of being classified again.
+ * `categories.json` stays at version 1: its `classifications` is now written empty, since the answers
+ * are in the mail database, so an older MiniMail still reads the categories instead of replacing them
+ * with the defaults. Answers found in it (from before, or written by an older app) are moved.
+ */
+const VERSION = 1;
+const fileSchema = z.object({
+  version: z.literal(VERSION),
+  categories: z.array(categorySchema),
+  /** Ids of the built-in categories already offered, so one the user deleted is not brought back. */
+  offered: z.array(z.string()).optional(),
+  classifications: z.record(z.string(), classificationSchema),
+});
+
+/** Splits a conversation key (`accountId:threadId`); a thread id may hold colons of its own. */
+function placeOf(key: string): [account: string, thread: string] {
+  const at = key.indexOf(":");
+  return at < 0 ? ["", key] : [key.slice(0, at), key.slice(at + 1)];
+}
+
+/**
+ * The user's categories (in `categories.json`) and the classifier's answers for each conversation (in
+ * the mail database, see `classification-table.ts`). Answers are keyed by conversation
+ * (`accountId:threadId`), which is how a reply inherits the category of the thread it belongs to
+ * instead of being classified again.
  */
 export class CategoryStore {
   private list: Category[] = defaultCategories();
-  private readonly results = new Map<string, StoredClassification>();
-  private timer: NodeJS.Timeout | null = null;
+  /** Answers already asked for; `null` is a conversation known to have none. */
+  private readonly held = new Map<string, StoredClassification | null>();
+  /** Answers of the file that could not be moved yet: written back until they are. */
+  private unmoved: Record<string, StoredClassification> | null = null;
+  private newer: NewerFileError | null = null;
 
-  constructor(private readonly filePath: string) {
+  constructor(
+    private readonly filePath: string,
+    private readonly table: ClassificationTable = new ClassificationTable(),
+  ) {
     this.load();
   }
 
@@ -88,52 +105,46 @@ export class CategoryStore {
       hue: category.hue,
       ...(category.icon ? { icon: category.icon } : {}),
     }));
-    this.saveNow();
+    this.save();
   }
 
   classification(key: string): StoredClassification | undefined {
-    return this.results.get(key);
+    let value = this.held.get(key);
+    if (value === undefined) {
+      value = this.table.get(...placeOf(key)) ?? null;
+      this.held.set(key, value);
+    }
+    return value ?? undefined;
   }
 
   setClassification(key: string, value: StoredClassification): void {
-    this.results.set(key, value);
-    if (this.results.size > MAX_CLASSIFICATIONS) {
-      // The user's own choices go last: they cannot be recomputed.
-      const oldest = [...this.results.entries()]
-        .sort((a, b) => Number(a[1].manual === true) - Number(b[1].manual === true) || a[1].at - b[1].at)
-        .slice(0, this.results.size - MAX_CLASSIFICATIONS);
-      for (const [oldKey] of oldest) this.results.delete(oldKey);
-    }
-    this.saveSoon();
+    this.held.set(key, value);
+    this.table.put(...placeOf(key), value);
+  }
+
+  /** Forgets one conversation's answer, whoever gave it. */
+  removeClassification(key: string): void {
+    this.held.set(key, null);
+    this.table.remove(...placeOf(key));
   }
 
   /** Forgets the classifier's answers; what the user chose by hand stays. */
   clearClassifications(): void {
-    for (const [key, value] of [...this.results]) {
-      if (!value.manual) this.results.delete(key);
-    }
-    this.saveNow();
+    this.table.clearAutomatic();
+    this.held.clear();
   }
 
   /** Forgets manual choices of categories that no longer exist, so those conversations are sorted again. */
   dropManualNotIn(categoryIds: ReadonlySet<string>): void {
-    let changed = false;
-    for (const [key, value] of [...this.results]) {
-      if (value.manual && value.categoryId !== null && !categoryIds.has(value.categoryId)) {
-        this.results.delete(key);
-        changed = true;
-      }
-    }
-    if (changed) this.saveNow();
+    const gone = this.table.all().filter(({ value }) => value.manual && value.categoryId !== null && !categoryIds.has(value.categoryId));
+    if (gone.length === 0) return;
+    this.table.change([], gone);
+    this.held.clear();
   }
 
   /** How many conversations are filed under a category that is not in `categoryIds`. */
   countNotIn(categoryIds: ReadonlySet<string>): number {
-    let count = 0;
-    for (const value of this.results.values()) {
-      if (value.categoryId !== null && !categoryIds.has(value.categoryId)) count += 1;
-    }
-    return count;
+    return this.table.all().filter(({ value }) => value.categoryId !== null && !categoryIds.has(value.categoryId)).length;
   }
 
   /**
@@ -141,25 +152,29 @@ export class CategoryStore {
    * Hand-filed ones stay hand-filed. Returns how many moved.
    */
   moveNotInToNone(categoryIds: ReadonlySet<string>, at: number): number {
-    let moved = 0;
-    for (const [key, value] of [...this.results]) {
-      if (value.categoryId === null || categoryIds.has(value.categoryId)) continue;
-      this.results.set(key, { ...value, categoryId: null, at });
-      moved += 1;
-    }
-    if (moved > 0) this.saveNow();
-    return moved;
+    const moved = this.table
+      .all()
+      .filter(({ value }) => value.categoryId !== null && !categoryIds.has(value.categoryId))
+      .map((row) => ({ ...row, value: { ...row.value, categoryId: null, at } }));
+    if (moved.length === 0) return 0;
+    this.table.change(moved);
+    this.held.clear();
+    return moved.length;
   }
 
-  /** Writes pending changes now; called on quit. */
-  flush(): void {
-    if (this.timer) this.saveNow();
+  /** Forgets everything held for a removed account. */
+  dropAccount(accountId: string): void {
+    this.table.dropAccount(accountId);
+    for (const key of this.held.keys()) if (key.startsWith(`${accountId}:`)) this.held.delete(key);
   }
 
   private load(): void {
     if (!existsSync(this.filePath)) return;
     try {
-      const parsed = fileSchema.parse(JSON.parse(readFileSync(this.filePath, "utf8")));
+      const raw: unknown = JSON.parse(readFileSync(this.filePath, "utf8"));
+      const found = z.object({ version: z.number() }).parse(raw).version;
+      if (found > VERSION) throw new NewerFileError(found, VERSION);
+      const parsed = fileSchema.parse(raw);
       this.list = parsed.categories.map((category) => {
         const icon = iconFor(category);
         return icon ? { ...category, icon } : category;
@@ -172,33 +187,42 @@ export class CategoryStore {
           (existing) => existing.id === category.id || existing.name.trim().toLowerCase() === category.name.toLowerCase(),
         );
       const added = DEFAULT_CATEGORIES.filter((category) => !offered.has(category.id) && !taken(category));
-      const migrate = added.length > 0 || parsed.offered === undefined;
+      const upgrade = added.length > 0 || parsed.offered === undefined;
       this.list = [...this.list, ...added.map((category) => ({ ...category }))];
-      for (const [key, value] of Object.entries(parsed.classifications)) {
-        this.results.set(key, value);
-      }
-      if (migrate) this.saveNow();
+      if (Object.keys(parsed.classifications).length > 0) this.moveToTable(parsed.classifications);
+      else if (upgrade) this.save();
     } catch (error) {
+      if (error instanceof NewerFileError) {
+        this.newer = error;
+        reportError("storage", "The categories were saved by a newer version of MiniMail; they are left untouched", error);
+        return;
+      }
       // A corrupt file must not stop the app; the defaults come back and mail is re-sorted.
       reportError("storage", "Could not read the categories; using the defaults and sorting again", error);
     }
   }
 
-  private saveSoon(): void {
-    if (this.timer) return;
-    this.timer = setTimeout(() => this.saveNow(), SAVE_DELAY_MS);
+  /** The file keeps the answers until the database has them on disk. */
+  private moveToTable(classifications: Record<string, StoredClassification>): void {
+    const entries = Object.entries(classifications).map(([key, value]) => {
+      const [account, thread] = placeOf(key);
+      return { account, thread, value };
+    });
+    const moved = this.table.putAll(entries) && this.table.persistent;
+    this.unmoved = moved ? null : classifications;
+    this.save();
   }
 
-  private saveNow(): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
+  private save(): void {
+    if (this.newer) {
+      reportError("storage", "The categories were saved by a newer version of MiniMail, so this change was not saved", this.newer);
+      return;
     }
     const payload = {
-      version: 1 as const,
+      version: VERSION,
       categories: this.list,
       offered: DEFAULT_CATEGORIES.map((category) => category.id),
-      classifications: Object.fromEntries(this.results),
+      classifications: this.unmoved ?? {},
     };
     try {
       writePrivateFile(this.filePath, JSON.stringify(payload));

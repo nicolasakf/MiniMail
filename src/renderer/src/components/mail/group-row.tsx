@@ -106,10 +106,11 @@ export const GroupRow = memo(function GroupRow({
       <div
         role="row"
         data-row-key={group.key}
+        data-drop-category={group.kind}
         aria-selected={selected}
         data-tinted={selected || undefined}
         className={cn(
-          "group corner-squircle relative mx-2 flex h-9 cursor-pointer items-center gap-2.5 rounded-xl px-3 text-[13px] transition-shadow",
+          "group lift-host corner-squircle relative mx-2 flex h-9 select-none cursor-pointer items-center gap-2.5 rounded-xl px-3 text-[13px] transition-shadow",
           selected ? "bg-sidebar-primary/[0.12] dark:bg-sidebar-primary/25" : "hover:plate-1",
           className,
         )}
@@ -149,10 +150,11 @@ export const GroupRow = memo(function GroupRow({
     <div
       role="row"
       data-row-key={group.key}
+      data-drop-category={group.kind}
       aria-selected={selected}
       data-tinted={selected || undefined}
       className={cn(
-        "group corner-squircle relative mx-2 flex h-[52px] cursor-pointer items-center gap-3 rounded-2xl px-3 text-sm transition-[box-shadow,background-color]",
+        "group lift-host corner-squircle relative mx-2 flex h-[52px] select-none cursor-pointer items-center gap-3 rounded-2xl px-3 text-sm transition-[box-shadow,background-color]",
         selected ? "grain bg-sidebar-primary/[0.12] shadow-raise-1 dark:bg-sidebar-primary/25" : "shadow-raise-3 hover:plate-1 hover:bg-[var(--face-hover-soft)] hover:shadow-raise-1",
         className,
       )}
@@ -193,6 +195,8 @@ export const GroupRow = memo(function GroupRow({
           >
             <button
               type="button"
+              data-drag-sender={chip.key}
+              data-drag-kind={group.kind}
               title={chip.count > 1 ? `Open the latest email from ${chip.name}` : `Open email from ${chip.name}`}
               className={cn("inline-flex h-7 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-[10px] px-1.5 outline-none", FLAT_KEY_IN)}
               onClick={(event) => {
@@ -260,10 +264,11 @@ export const GroupCard = memo(function GroupCard({
     <div
       role="row"
       data-row-key={group.key}
+      data-drop-category={group.kind}
       aria-selected={selected}
       data-tinted={selected || undefined}
       className={cn(
-        "group corner-squircle relative flex min-w-0 cursor-pointer flex-col rounded-2xl pb-1.5 text-sm transition-[box-shadow,background-color]",
+        "group lift-host corner-squircle relative flex min-w-0 select-none cursor-pointer flex-col rounded-2xl pb-1.5 text-sm transition-[box-shadow,background-color]",
         selected ? "grain bg-sidebar-primary/[0.12] shadow-raise-1 dark:bg-sidebar-primary/25" : "shadow-raise-3 hover:plate-1 hover:bg-[var(--face-hover-soft)] hover:shadow-raise-1",
       )}
       onContextMenu={(event) => {
@@ -312,6 +317,8 @@ export const GroupCard = memo(function GroupCard({
           <div key={chip.key} className="flex items-center gap-1">
             <button
               type="button"
+              data-drag-sender={chip.key}
+              data-drag-kind={group.kind}
               title={chip.count > 1 ? `Open the latest email from ${chip.name}` : `Open email from ${chip.name}`}
               className={cn("flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[10px] px-1.5 text-left outline-none", FLAT_KEY_IN)}
               onClick={(event) => {

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAIL_WINDOW } from "@shared/mail-window";
 import type { Account, MailFolder } from "@shared/types";
 
+import { RowStore } from "../row-store";
 import { GraphProvider } from "./graph";
 import type { CachedFolder, SummaryStore } from "./summary-cache";
 
@@ -41,6 +42,8 @@ const fullMessage = (mail: Mail) => ({
 class FakeInbox {
   mail: Mail[] = [];
   readonly calls: Kind[] = [];
+  /** The `$filter` and `$orderby` of each list request. */
+  readonly listQueries: Array<[string | null, string | null]> = [];
   /** The `$filter` of each first feed request. */
   readonly feedFilters: Array<string | null> = [];
   private version = 0;
@@ -110,7 +113,9 @@ class FakeInbox {
       const mail = this.mail.find((candidate) => candidate.id === id);
       return mail ? json(fullMessage(mail)) : json({ error: { code: "ErrorItemNotFound" } }, 404);
     }
+    if (params.get("$select") === "totalItemCount") return json({ totalItemCount: this.mail.length });
     this.calls.push("list");
+    this.listQueries.push([params.get("$filter"), params.get("$orderby")]);
     const top = Number(params.get("$top"));
     const skip = Number(params.get("$skip") ?? 0);
     const page = this.mail.slice(skip, skip + top).map(fullMessage);
@@ -475,5 +480,46 @@ describe("Outlook change feed", () => {
     expect(natives(b)[0]).toBe("fresh");
     // The second list waited for the first and found nothing new: two feed reads, one message download.
     expect(inbox.count("detail")).toBe(1);
+  });
+});
+
+describe("Outlook and the stored history", () => {
+  const plain = {
+    isEncryptionAvailable: () => true,
+    encryptString: (text: string) => Buffer.from(text),
+    decryptString: (data: Buffer) => Buffer.from(data).toString(),
+  };
+  const control = { keepGoing: () => true, progress: () => undefined };
+  const setup = (count: number) => {
+    const inbox = new FakeInbox(count);
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => inbox.handle(String(url), init?.method ?? "GET"));
+    const store = new RowStore(null, plain).forAccount("acc");
+    const provider = new GraphProvider(account, async () => "tok", store, async () => undefined);
+    return { inbox, store, provider };
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("downloads every row once, then asks only for what changed since", async () => {
+    const { inbox, store, provider } = setup(MAIL_WINDOW + 300);
+    await provider.list("inbox", MAIL_WINDOW);
+
+    await provider.fillHistory("inbox", control);
+
+    expect(store.index!("inbox")).toHaveLength(MAIL_WINDOW + 300);
+    expect(store.mark!("inbox")?.complete).toBe(true);
+    inbox.listQueries.length = 0;
+    await provider.fillHistory("inbox", control);
+    expect(inbox.listQueries[0][0]).toContain("lastModifiedDateTime ge ");
+  });
+
+  it("forgets a message that is gone when it is opened", async () => {
+    const { inbox, store, provider } = setup(3);
+    await provider.list("inbox", MAIL_WINDOW);
+    inbox.mail = inbox.mail.filter((mail) => mail.id !== "m2");
+
+    expect(await provider.get("inbox", ["m2"])).toEqual([]);
+
+    expect(store.row!("inbox", "m2")).toBeUndefined();
+    expect(store.index!("inbox")).toHaveLength(2);
   });
 });

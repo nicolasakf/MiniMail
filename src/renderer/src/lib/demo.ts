@@ -2,6 +2,7 @@ import { normalizeAlias, providerForEmailDomain } from "@shared/accounts";
 import { zohoSettings } from "@shared/imap-settings";
 import { defaultUiPrefs } from "@shared/prefs";
 import { trustKey } from "@shared/trust";
+import { ThreadLinkMap } from "@shared/thread-link-map";
 import { DEFAULT_NOTIFICATION_SETTINGS, type NotificationSettings } from "@shared/notifications";
 import { DEFAULT_OFFLINE_SETTINGS, type OfflineSettings } from "@shared/offline";
 import { DEFAULT_UPDATE_SETTINGS, type UpdateSettings } from "@shared/updates";
@@ -11,6 +12,8 @@ import type { AccountCapabilities, MiniMailApi } from "@shared/api";
 import type { AppEvent } from "@shared/events";
 import { SORT_MODEL_PATTERN } from "@shared/ai-models";
 import { DEFAULT_COMPLETION, type CompletionSettings } from "@shared/completion";
+import { buildSortEstimate } from "@shared/sort-estimate";
+import { DEFAULT_RANGE, rangeStart, reachesBack, type SortRange } from "@shared/sort-range";
 import {
   DEFAULT_CODE_MODELS,
   DEFAULT_COMPLETION_MODELS,
@@ -26,7 +29,10 @@ import {
   extractVerificationCode,
   htmlToText,
 } from "@shared/verification-code";
+import { MAIL_WINDOW } from "@shared/mail-window";
+import { olderStep } from "@shared/older-mail";
 import { buildContactIndex } from "@shared/contacts";
+import { isEmptySearch, matchesSearch, parseSearch } from "@shared/search-query";
 import { makeMessageId, parseMessageId } from "@shared/ids";
 import type {
   Account,
@@ -52,6 +58,9 @@ import { SORT_FOLDERS } from "@shared/types";
  * In-memory backend with fictional accounts and mail. Used when the renderer runs
  * outside Electron so the UI can be developed and screenshotted without credentials.
  */
+
+/** The seed that is listed but gone when opened. */
+const GONE_KEY = "gone-elsewhere";
 
 const ME_GMAIL: Account = {
   id: "demo-gmail",
@@ -373,6 +382,15 @@ function seedMessages(): MessageDetail[] {
       text: "Good afternoon, thanks for the quick reply. Attached is the revised quote with the island, and we have updated the timeline to start in January.",
     },
     ...refundThread(),
+    // The one message the demo "server" no longer has: opening it shows what happens to mail deleted elsewhere.
+    {
+      key: GONE_KEY,
+      account: ME_GMAIL,
+      from: person("Priya Raman", "priya.raman@gmail.com"),
+      subject: "Open me: deleted on your phone",
+      date: at(0, 8, 30),
+      text: "This message was deleted in another app after the list was loaded.",
+    },
     {
       key: "agenda",
       account: ME_ZOHO,
@@ -1089,15 +1107,59 @@ function demoEvents(): MiniMailApi["events"] {
   };
 }
 
+/**
+ * ?history=6000 adds that many made-up old messages to the demo, most of them past the lists' window,
+ * to try scrolling back. They come without a preview, like mail saved from its headers alone.
+ */
+function oldMail(count: number): MessageDetail[] {
+  const day = 24 * 60 * 60 * 1000;
+  const start = Date.now() - 200 * day;
+  return Array.from({ length: count }, (_, index): MessageDetail => {
+    const account = index % 5 === 0 ? ME_UNIVERSITY : ME_GMAIL;
+    const folder: MailFolder = index % 3 === 0 ? "archive" : "inbox";
+    const sender = index % 700;
+    return {
+      id: makeMessageId({ accountId: account.id, folder, nativeId: `old-${index}` }),
+      accountId: account.id,
+      folder,
+      threadId: `old-${index}`,
+      from: { name: `Old Sender ${sender}`, email: `news@old-${sender}.example` },
+      to: [{ name: account.displayName, email: account.email }],
+      cc: [],
+      replyTo: null,
+      html: null,
+      subject: `Old message ${count - index}`,
+      snippet: "",
+      partial: true,
+      date: new Date(start - index * (day / 4)).toISOString(),
+      unread: false,
+      pinned: false,
+      answered: false,
+      hasAttachments: false,
+      authenticated: true,
+      signal: index % 2 === 0 ? "person" : "newsletter",
+      categoryId: null,
+      messageId: `<old-${index}@demo.example>`,
+      references: [],
+      text: "The text of an old message.",
+      attachments: [],
+    };
+  });
+}
+
 export function createDemoApi(): MiniMailApi {
   // ?onboarding starts like a fresh install (no account, setup guide not seen) to try the first-run guide.
   const fresh = new URLSearchParams(window.location.search).has("onboarding");
   let accounts: Account[] = fresh ? [] : [ME_GMAIL, ME_UNIVERSITY, ME_ZOHO];
   let messages = seedMessages();
+  const history = Number(new URLSearchParams(window.location.search).get("history")) || 0;
+  if (history > 0) messages = [...messages, ...oldMail(history)];
   // ?getfail=N makes the first N message opens fail (the page opens each twice in dev, so use 2).
   let getFailures = Number(new URLSearchParams(window.location.search).get("getfail")) || 0;
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach((listener) => listener());
+  /** Conversations merged by hand; like the real backend, the rows keep the thread id the server gave and are rewritten on the way out. */
+  const demoLinks = new ThreadLinkMap();
 
   const summarize = ({
     cc: _cc,
@@ -1109,7 +1171,7 @@ export function createDemoApi(): MiniMailApi {
     attachments: _attachments,
     invitation: _invitation,
     ...summary
-  }: MessageDetail): MessageSummary => summary;
+  }: MessageDetail): MessageSummary => demoLinks.relink([summary])[0]!;
 
   const capabilities: AccountCapabilities = { googleOAuth: true, microsoftOAuth: true };
 
@@ -1163,6 +1225,16 @@ export function createDemoApi(): MiniMailApi {
   let codeProvider: ChatProvider = "vercel";
   // A pretend "sort again" so the progress toast can be seen without a key.
   let sortStartedAt: number | null = null;
+  let sortJob: SortRange | null = null;
+  /** The demo's stored mail that a sort of `range` would go through, in one folder. */
+  const inSortRange = (folder: SortFolder, range: SortRange): MessageSummary[] =>
+    accounts.flatMap((account) => {
+      const rows = messages
+        .filter((message) => message.folder === folder && message.accountId === account.id)
+        .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+      if (range.kind === "recent") return rows.slice(0, range.count);
+      return rows.filter((message) => Date.parse(message.date) >= rangeStart(range));
+    });
   const sortProgress = (): CategoryState["ai"]["sorting"] => {
     if (sortStartedAt === null) return null;
     // Accounts are sorted side by side at different speeds, so each bar moves on its own.
@@ -1179,6 +1251,7 @@ export function createDemoApi(): MiniMailApi {
   let sortModel: string = DEFAULT_SORT_MODELS.vercel;
   let sortFolders: SortFolder[] = [...SORT_FOLDERS];
   let completion: CompletionSettings = { ...DEFAULT_COMPLETION };
+  let sortingHeld = false;
   const categoryState = (): CategoryState => ({
     categories: categories.map((category) => ({ ...category })),
     ai: {
@@ -1190,10 +1263,12 @@ export function createDemoApi(): MiniMailApi {
       model: sortModel,
       codeModel,
       sortFolders: [...sortFolders],
+      held: sortingHeld,
       completion: { ...completion },
       lastError: null,
       pending: 0,
       sorting: sortProgress(),
+      job: sortProgress()?.finished === false ? sortJob : null,
     },
   });
 
@@ -1273,8 +1348,17 @@ export function createDemoApi(): MiniMailApi {
           if (query.folder === "pinned") return message.folder === "inbox" && message.pinned;
           return message.folder === query.folder;
         });
+        // Like the real backend: each account answers with its own newest, and the lists are merged.
+        const perAccount = new Map<string, number>();
+        const newest = [...rows]
+          .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
+          .filter((message) => {
+            const taken = perAccount.get(message.accountId) ?? 0;
+            perAccount.set(message.accountId, taken + 1);
+            return taken < (query.limit ?? 200);
+          });
         return {
-          messages: rows
+          messages: newest
             .map(summarize)
             .map((message) => {
               const key = `${message.accountId}:${message.threadId}`;
@@ -1283,9 +1367,7 @@ export function createDemoApi(): MiniMailApi {
                 ...message,
                 categoryId: manual !== undefined ? manual : demoCategoryId(message, categories),
               };
-            })
-            .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
-            .slice(0, query.limit ?? 200),
+            }),
           errors: [],
         };
       },
@@ -1298,7 +1380,93 @@ export function createDemoApi(): MiniMailApi {
           getFailures -= 1;
           throw new Error("Simulated server error.");
         }
+        // Like a real server: asking for a message deleted elsewhere returns nothing, and it is not listed again.
+        const gone = new Set(messages.filter((message) => ids.includes(message.id) && message.id.endsWith(GONE_KEY)).map((message) => message.id));
+        if (gone.size > 0) messages = messages.filter((message) => !gone.has(message.id));
         return ids.flatMap((id) => messages.filter((message) => message.id === id));
+      },
+      async search({ query, folders, accountIds = [] }) {
+        await wait(60);
+        const search = parseSearch(query);
+        if (isEmptySearch(search)) return { messages: [], related: [] };
+        // `category:` and `is:priority` are the page's to apply, as with the real search.
+        const filters = search.filters.filter((filter) => filter.field !== "category" && !(filter.field === "is" && filter.values.includes("priority")));
+        const rows = messages
+          .filter((message) => folders.includes(message.folder) && (accountIds.length === 0 || accountIds.includes(message.accountId)))
+          .filter((message) =>
+            matchesSearch(message, { words: search.words, filters }, {
+              accountNames: (id) => accounts.find((account) => account.id === id)?.email ?? "",
+              textOf: () => (message.text ?? htmlToText(message.html ?? "")).toLowerCase(),
+            }),
+          )
+          .map((message) => ({ ...summarize(message), categoryId: demoCategoryId(message, categories) }))
+          .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+        return { messages: rows, related: [] };
+      },
+      async older({ folders, accountIds = [], reached, extend }) {
+        await wait(150);
+        const stored = messages.filter((message) => folders.includes(message.folder) && (accountIds.length === 0 || accountIds.includes(message.accountId)));
+        const sources = new Map<string, MessageDetail[]>();
+        for (const message of stored) {
+          const key = `${message.accountId}|${message.folder}`;
+          sources.set(key, [...(sources.get(key) ?? []), message]);
+        }
+        const newestFirst = [...sources.values()].map((rows) => [...rows].sort((a, b) => Date.parse(b.date) - Date.parse(a.date)));
+        const step = olderStep(
+          newestFirst.map((rows) => ({
+            newest: (before: number, limit: number) => rows.map((row) => Date.parse(row.date)).filter((date) => date < before).slice(0, limit),
+          })),
+          reached,
+          extend,
+        );
+        // The lists hold each folder's newest; the rest is what no list holds.
+        const rows = newestFirst
+          .flatMap((list) => list.slice(MAIL_WINDOW))
+          .filter((message) => Date.parse(message.date) >= step.from && Date.parse(message.date) < step.to)
+          .map((message) => ({ ...summarize(message), categoryId: demoCategoryId(message, categories), unlisted: true }));
+        return { messages: rows, horizon: step.horizon, more: step.more };
+      },
+      async conversation(id) {
+        await wait(60);
+        const asked = messages.find((message) => message.id === id);
+        if (!asked) return [];
+        const folders = new Set<MailFolder>(["inbox", "sent", "archive", asked.folder]);
+        return messages
+          .filter(
+            (message) =>
+              message.accountId === asked.accountId &&
+              demoLinks.resolve(message.accountId, message.threadId) === demoLinks.resolve(asked.accountId, asked.threadId) &&
+              folders.has(message.folder),
+          )
+          .map((message) => ({ ...summarize(message), categoryId: demoCategoryId(message, categories) }));
+      },
+      async stored(ids) {
+        await wait(60);
+        const wanted = new Set(ids);
+        // The lists hold the newest of each account's folder, as in `older`.
+        const places = new Map<string, MessageDetail[]>();
+        for (const message of messages) {
+          const key = `${message.accountId}|${message.folder}`;
+          places.set(key, [...(places.get(key) ?? []), message]);
+        }
+        return [...places.values()]
+          .flatMap((rows) => rows.sort((a, b) => Date.parse(b.date) - Date.parse(a.date)).slice(MAIL_WINDOW))
+          .filter((message) => wanted.has(message.id))
+          .map((message) => ({ ...summarize(message), categoryId: demoCategoryId(message, categories), unlisted: true }));
+      },
+      async previews(ids) {
+        await wait(150);
+        const wanted = new Set(ids);
+        messages = messages.map((message) =>
+          wanted.has(message.id) && message.partial ? { ...message, snippet: message.text ?? "", partial: false } : message,
+        );
+        return messages.filter((message) => wanted.has(message.id)).map(summarize);
+      },
+      async history() {
+        return { accounts: [] };
+      },
+      onHistory() {
+        return () => {};
       },
       async openAttachment(messageId, attachmentId) {
         const file = demoFile(messages, messageId, attachmentId);
@@ -1576,6 +1744,38 @@ export function createDemoApi(): MiniMailApi {
         sortFolders = [...folders];
         return categoryState();
       },
+      async setSortingHeld(held, range) {
+        await wait(40);
+        sortingHeld = held;
+        if (!held && range && reachesBack(range)) {
+          sortJob = range;
+          sortStartedAt = Date.now();
+        }
+        return categoryState();
+      },
+      async sortEstimate(request) {
+        await wait(120);
+        const range = request?.range ?? DEFAULT_RANGE;
+        const folders = request?.folders ?? sortFolders;
+        const byFolder: Partial<Record<SortFolder, number>> = {};
+        // An account added in the demo has no made-up mail: count it as the app does a folder not downloaded yet.
+        const empty = accounts.filter((account) => !messages.some((message) => message.accountId === account.id)).length;
+        const unread = empty * (range.kind === "recent" ? Math.min(range.count, 2_400) : 2_400);
+        for (const folder of folders) {
+          byFolder[folder] = unread + new Set(inSortRange(folder, range).map((message) => `${message.accountId}:${message.threadId}`)).size;
+        }
+        // A fixed price and a rough request size: the demo reaches no price list.
+        return buildSortEstimate({
+          count: { accounts: accounts.length, byFolder },
+          range,
+          folders,
+          categories: categories.length,
+          requestChars: 1250 + categories.reduce((sum, category) => sum + 2 * category.name.length + category.criteria.length, 0),
+          provider: sortProvider,
+          model: sortModel,
+          pricePerMillion: 0.042,
+        });
+      },
       async setCompletion(settings) {
         await wait(40);
         completion = { ...settings, model: settings.model.trim() };
@@ -1587,26 +1787,49 @@ export function createDemoApi(): MiniMailApi {
         if (!aiKeys[provider]) throw new Error(`No ${PROVIDER_LABELS[provider]} key is set.`);
         if (purpose === "features" && !model.trim()) throw new Error("No model is set: AI-enabled features are off.");
       },
-      async reclassify(_options) {
+      async reclassify(options) {
         await wait(40);
+        sortJob = options?.range ?? DEFAULT_RANGE;
         sortStartedAt = Date.now();
         notify();
+      },
+      async stopSorting() {
+        await wait(40);
+        sortJob = null;
+        sortStartedAt = null;
+        notify();
+        return categoryState();
       },
       async assign(threads, categoryId) {
         await wait(40);
         for (const key of threads) manualCategories.set(key, categoryId);
         notify();
       },
-      async sortCounts(options) {
+    },
+    threads: {
+      async merge({ accountId, main, joining }) {
         await wait(40);
-        const since = options?.since ? Date.parse(options.since) : null;
-        const count = (folder: MailFolder) =>
-          new Set(
-            messages
-              .filter((message) => message.folder === folder && (since === null || Date.parse(message.date) >= since))
-              .map((message) => `${message.accountId}:${message.threadId}`),
-          ).size;
-        return { inbox: count("inbox"), archive: count("archive"), spam: count("spam"), trash: count("trash") };
+        const change = demoLinks.merge(accountId, main, joining);
+        if (!change) return null;
+        // Like the real backend: a category chosen by hand for a joined conversation goes to the main one when it has none.
+        const target = `${accountId}:${demoLinks.resolve(accountId, main)}`;
+        if (!manualCategories.has(target)) {
+          const picked = change.after.map((entry) => `${accountId}:${entry.thread}`).find((key) => manualCategories.has(key));
+          if (picked) {
+            manualCategories.set(target, manualCategories.get(picked) ?? null);
+            return { ...change, adopted: { key: target, categoryId: manualCategories.get(target) ?? null } };
+          }
+        }
+        return change;
+      },
+      async split({ accountId, main, which }) {
+        await wait(40);
+        return demoLinks.split(accountId, main, which);
+      },
+      async revert(change) {
+        await wait(40);
+        demoLinks.revert(change);
+        if (change.adopted && manualCategories.get(change.adopted.key) === change.adopted.categoryId) manualCategories.delete(change.adopted.key);
       },
     },
     cli: {

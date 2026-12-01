@@ -3,6 +3,7 @@ import { z } from "zod";
 import { CALENDAR_ACCESS_REQUIRED } from "@shared/accounts";
 import { classifyMessage } from "@shared/classify";
 import { makeMessageId, parseMessageId } from "@shared/ids";
+import { MOVE_DESTINATION } from "@shared/threads";
 import { MAX_NOTES_CHARS } from "@shared/ics";
 import { meetingLinkIn, normalizeLink, notesFromHtml } from "@shared/links";
 import { isAuthenticated } from "@shared/logos";
@@ -30,9 +31,11 @@ import { nativeIdOf, patchSummaries, type DeltaState, type SummaryStore } from "
 import {
   describeError,
   detailFrom,
+  junkVerdict,
   makeSnippet,
   type AttachmentFile,
   type BodyView,
+  type HistoryControl,
   type InlineRef,
   type MailProvider,
   type StoredBody,
@@ -154,6 +157,8 @@ const changesSchema = z.object({
 });
 
 type Change = z.infer<typeof changeSchema>;
+
+const folderCountSchema = z.object({ totalItemCount: z.number() });
 
 /** Graph's largest page of messages. */
 const PAGE_MAX = 100;
@@ -432,6 +437,7 @@ export class GraphProvider implements MailProvider {
   /** Downloads the folder in full and starts its change feed from there. */
   private async begin(folder: FeedFolder, limit: number): Promise<MessageSummary[]> {
     const rows = await this.fetchRows(folder, TRACKED_MAX);
+    this.forgetOutside(folder, rows, TRACKED_MAX);
     const state: Tracked = {
       link: "",
       // A full window means older mail may exist beyond it; fewer rows mean the folder is all here.
@@ -506,9 +512,13 @@ export class GraphProvider implements MailProvider {
 
     let dirty = first;
     for (const id of gone) if (state.rows.delete(id)) dirty = true;
+    this.persist?.remove?.(folder, [...gone]);
     // The first round lists everything the feed covers, so a row missing from it has left the folder.
     if (first) {
-      for (const id of [...state.rows.keys()]) if (!changes.has(id)) state.rows.delete(id);
+      const left = [...state.rows.keys()].filter((id) => !changes.has(id));
+      for (const id of left) state.rows.delete(id);
+      // Only what the feed covers can be said to have left: rows older than it are history.
+      this.persist?.remove?.(folder, state.since === null ? left : []);
     }
     const unknown: string[] = [];
     for (const [id, change] of changes) {
@@ -610,6 +620,7 @@ export class GraphProvider implements MailProvider {
 
   private async downloadFull(folder: MailFolder, limit: number): Promise<MessageSummary[]> {
     const rows = await this.fetchRows(folder, limit);
+    this.forgetOutside(folder, rows, limit);
     this.remember(folder, rows);
     return rows;
   }
@@ -654,10 +665,99 @@ export class GraphProvider implements MailProvider {
     return (this.cache.get(folder) ?? this.persist?.load(folder)?.messages ?? []).slice(0, MAIL_WINDOW);
   }
 
-  /** The list's row for a message: this session's, else the copy from a previous launch. */
+  /** The list's row for a message: this session's, else the stored one, however old. */
   private rowOf(folder: MailFolder, nativeId: string): MessageSummary | undefined {
-    const rows = this.cache.get(folder) ?? this.persist?.load(folder)?.messages ?? [];
-    return rows.find((row) => nativeIdOf(row) === nativeId);
+    const remembered = this.cache.get(folder)?.find((row) => nativeIdOf(row) === nativeId);
+    if (remembered) return remembered;
+    return this.persist?.row
+      ? this.persist.row(folder, nativeId)
+      : this.persist?.load(folder)?.messages.find((row) => nativeIdOf(row) === nativeId);
+  }
+
+  /**
+   * Forgets stored rows that a list of the newest `limit` messages should hold and does not: they were
+   * moved or deleted. Rows older than the list are history and stay.
+   */
+  private forgetOutside(folder: MailFolder, rows: readonly MessageSummary[], limit: number): void {
+    const stored = this.persist?.index?.(folder);
+    if (!stored?.length) return;
+    // Fewer rows than asked for: this is everything the folder holds. Pinned is a filter, never history.
+    const whole = rows.length < limit || folder === "pinned";
+    const oldest = rows.reduce((earliest, row) => Math.min(earliest, Date.parse(row.date)), Number.POSITIVE_INFINITY);
+    const present = new Set(rows.map(nativeOf));
+    this.persist?.remove?.(
+      folder,
+      stored.filter((entry) => !present.has(entry.nativeId) && (whole || entry.date > oldest)).map((entry) => entry.nativeId),
+    );
+  }
+
+  /** Forgets messages Graph no longer has under these ids (moved or deleted elsewhere). */
+  private forgetGone(folder: MailFolder, nativeIds: readonly string[]): void {
+    if (nativeIds.length === 0) return;
+    const gone = new Set(nativeIds);
+    const twins: MailFolder[] = folder === "inbox" || folder === "pinned" ? ["inbox", "pinned"] : [folder];
+    for (const name of twins) {
+      const state = this.tracked.get(name);
+      for (const id of gone) state?.rows.delete(id);
+      const cached = this.cache.get(name);
+      if (cached) this.cache.set(name, cached.filter((row) => !gone.has(nativeOf(row))));
+      this.persist?.remove?.(name, nativeIds);
+    }
+    this.bodies?.remove(folder, nativeIds);
+  }
+
+  /**
+   * Downloads the rows of every message of a folder that is not stored. The first time it pages back
+   * through the whole folder (the mark keeps where it got to, so a stop resumes there); afterwards it
+   * asks only for what changed since the last run, which includes old mail moved into the folder.
+   */
+  async fillHistory(folder: MailFolder, control: HistoryControl): Promise<void> {
+    const persist = this.persist;
+    if (!persist?.mark || !persist.setMark || !persist.put || folder === "pinned" || folder === "drafts") return;
+    if (persist.load(folder) === undefined) return;
+    const mark = persist.mark(folder);
+    const [savedStart, cursor] = (mark?.complete ? "" : (mark?.top ?? "")).split("|");
+    // A little before now, so nothing that changes while the pages are read is missed next time.
+    const started = savedStart || new Date(Date.now() - 60_000).toISOString().replace(/\.\d+Z$/, "Z");
+    const wellKnown = WELL_KNOWN[folder];
+    const filtered = mark?.complete ? { field: "lastModifiedDateTime", op: "ge", value: mark.top } : cursor ? { field: "receivedDateTime", op: "le", value: cursor } : null;
+    const order = filtered?.field ?? "receivedDateTime";
+    const filter = filtered ? `&$filter=${encodeURIComponent(`${filtered.field} ${filtered.op} ${filtered.value}`)}` : "";
+    let next: string | null =
+      `/me/mailFolders/${wellKnown}/messages?$top=${PAGE_MAX}&$orderby=${encodeURIComponent(`${order} desc`)}${filter}&$select=${LIST_FIELDS}&$expand=${EXPAND_LAST_VERB}`;
+
+    let total = 0;
+    if (!mark?.complete) {
+      const counted = folderCountSchema.safeParse(
+        await this.request("GET", `/me/mailFolders/${wellKnown}?$select=totalItemCount`, undefined, {}, "background"),
+      );
+      total = Math.max(0, (counted.success ? counted.data.totalItemCount : 0) - (persist.index?.(folder).length ?? 0));
+    }
+    let done = 0;
+    while (next !== null) {
+      if (!control.keepGoing()) return;
+      const page: z.infer<typeof listSchema> = listSchema.parse(await this.request("GET", next, undefined, {}, "background"));
+      const rows = page.value.map((message) => this.summarize(message, folder));
+      persist.put(folder, rows);
+      done += rows.length;
+      next = this.relativeLink(page["@odata.nextLink"]);
+      if (total > 0) control.progress(Math.min(done, total), total);
+      const oldest = rows.at(-1)?.date;
+      if (!mark?.complete && next !== null && oldest) persist.setMark(folder, { complete: false, top: `${started}|${feedTime(oldest)}` });
+    }
+    if (total > 0) control.progress(total, total);
+    persist.setMark(folder, { complete: true, top: started });
+  }
+
+  async count(folder: MailFolder, since?: Date): Promise<number> {
+    if (folder === "pinned") return 0;
+    const base = `/me/mailFolders/${WELL_KNOWN[folder]}`;
+    if (!since) {
+      return folderCountSchema.parse(await this.request("GET", `${base}?$select=totalItemCount`)).totalItemCount;
+    }
+    const filter = encodeURIComponent(`receivedDateTime ge ${feedTime(since.toISOString())}`);
+    const found = await this.request("GET", `${base}/messages?$filter=${filter}&$count=true&$top=1&$select=id`);
+    return z.object({ "@odata.count": z.number() }).parse(found)["@odata.count"];
   }
 
   /** Runs `task` for each id, a few at a time and in the order asked for: a long conversation must not trip Graph's throttling. */
@@ -680,7 +780,8 @@ export class GraphProvider implements MailProvider {
       if (row && saved && saved.invitation === null) opened.set(nativeId, { summary: row, body: saved });
       else toDownload.push(nativeId);
     }
-    for (const [nativeId, found] of await this.downloaded(folder, toDownload)) opened.set(nativeId, found);
+    const downloaded = await this.downloaded(folder, toDownload);
+    for (const [nativeId, found] of downloaded) opened.set(nativeId, found);
 
     // Images the text embeds are the only attachments ever downloaded for the page, and only when it is opened.
     return this.inBatches(
@@ -712,13 +813,21 @@ export class GraphProvider implements MailProvider {
     const select =
       `${LIST_FIELDS},body,ccRecipients,replyTo&$expand=attachments($select=id,name,contentType,size,isInline),${EXPAND_LAST_VERB}`;
     await this.inBatches(nativeIds, async (nativeId) => {
-      const raw = await this.request(
-        "GET",
-        `/me/messages/${encodeURIComponent(nativeId)}?$select=${select}`,
-        undefined,
-        { Prefer: 'outlook.body-content-type="html"' },
-        lane,
-      );
+      let raw: unknown;
+      try {
+        raw = await this.request(
+          "GET",
+          `/me/messages/${encodeURIComponent(nativeId)}?$select=${select}`,
+          undefined,
+          { Prefer: 'outlook.body-content-type="html"' },
+          lane,
+        );
+      } catch (error) {
+        if (!(error instanceof GraphError && error.status === 404)) throw error;
+        // expected: moved or deleted elsewhere. The request was recorded; its row and text are forgotten.
+        this.forgetGone(folder, [nativeId]);
+        return;
+      }
       const message = messageSchema.parse(raw);
       const summary = this.summarize(message, folder);
       const references = (message.internetMessageHeaders ?? [])
@@ -802,7 +911,7 @@ export class GraphProvider implements MailProvider {
       // Reading the event needs the calendar permission, which accounts added before it was asked for lack.
       // The message is still an invitation then, so the card shows it; answering explains what is missing.
       if (error instanceof GraphError && (error.status === 401 || error.status === 403)) {
-        return { uid: nativeId, method: "REQUEST", title: subject, start: null, end: null, allDay: false, location: null, organizer: null, response: null, url: null, notes: null };
+        return { uid: nativeId, method: "REQUEST", title: subject, start: null, end: null, allDay: false, location: null, organizer: null, response: null, url: null, notes: null, timeZone: null };
       }
       reportError("sync", "Could not read the calendar event of an invitation", error);
       return null;
@@ -841,6 +950,8 @@ export class GraphProvider implements MailProvider {
       response: response ?? null,
       url: method === "CANCEL" ? null : (normalizeLink(event?.onlineMeeting?.joinUrl ?? event?.onlineMeetingUrl ?? "") ?? meetingLinkIn(place) ?? meetingLinkIn(notes)),
       notes: notes || null,
+      // Graph is asked for UTC.
+      timeZone: null,
     };
   }
 
@@ -880,9 +991,26 @@ export class GraphProvider implements MailProvider {
     return result;
   }
 
+  /**
+   * Tells Microsoft a message is junk or not, which a move alone does not say. The move is left to
+   * the caller, and goes ahead when the report fails.
+   */
+  private async reportJunk(base: string, verdict: "junk" | "notJunk"): Promise<void> {
+    try {
+      await this.request("POST", `${base}/reportMessage`, { ReportAction: verdict, IsMessageMoveRequested: false });
+    } catch (error) {
+      // expected: a refusal from Graph is already recorded by the request; anything else is recorded here.
+      if (error instanceof GraphError) return;
+      reportWarning("sync", `Could not report mail as ${verdict === "junk" ? "spam" : "not spam"}`, describeError(error));
+    }
+  }
+
   async act(action: MailAction, folder: MailFolder, nativeIds: string[]): Promise<MailActionResult[]> {
-    const run = (nativeId: string): Promise<unknown> => {
+    const verdict = junkVerdict(action, folder);
+    const run = async (nativeId: string): Promise<unknown> => {
       const base = `/me/messages/${encodeURIComponent(nativeId)}`;
+      // Before the move, since the message has another id after it.
+      if (verdict) await this.reportJunk(base, verdict);
       switch (action) {
         case "markRead":
           return this.request("PATCH", base, { isRead: true });
@@ -920,6 +1048,7 @@ export class GraphProvider implements MailProvider {
           } catch (error) {
             // expected: returned as a per-message result, which the page records with the subject.
             const rejected = error instanceof GraphError && error.status < 500 && error.status !== 408;
+            if (error instanceof GraphError && error.status === 404) this.forgetGone(folder, [id]);
             results[index] = { id, status: rejected ? "failed" : "unknown", error: describeError(error) };
           }
         }
@@ -929,6 +1058,7 @@ export class GraphProvider implements MailProvider {
       if (applied.size) {
         // A moved message has another id where it went, and a deleted one has none: what was saved under it is of no use.
         if (action !== "markRead" && action !== "markUnread" && action !== "pin" && action !== "unpin") this.bodies?.remove(folder, [...applied]);
+        this.moveRows(action, folder, results);
         this.patchCache(action, folder, applied);
         if (folder === "inbox") this.patchCache(action, "pinned", applied);
         if (folder === "pinned") this.patchCache(action, "inbox", applied);
@@ -1088,8 +1218,29 @@ export class GraphProvider implements MailProvider {
     if (rows) this.remember(folder, change(rows));
   }
 
+  /**
+   * Keeps the row of a moved message under the folder and id it has now: an old message would not be
+   * in the newest of its new folder, so no list would ever bring it back.
+   */
+  private moveRows(action: MailAction, folder: MailFolder, results: readonly MailActionResult[]): void {
+    const destination = MOVE_DESTINATION[action];
+    if (!destination) return;
+    const moved = results.flatMap((result): MessageSummary[] => {
+      if (result.status !== "applied" || !result.nextId) return [];
+      const row = this.rowOf(folder, result.id);
+      return row ? [{ ...row, id: makeMessageId({ accountId: this.account.id, folder: destination, nativeId: result.nextId }), folder: destination }] : [];
+    });
+    this.persist?.put?.(destination, moved);
+  }
+
   /** Applies a finished action to the saved lists, so a moved message cannot reappear on launch. */
   private patchCache(action: MailAction, folder: MailFolder, nativeIds: ReadonlySet<string>): void {
+    // Stored rows older than the list are changed (or forgotten) one by one, the list's copy below.
+    const targeted = [...nativeIds].flatMap((nativeId) => this.persist?.row?.(folder, nativeId) ?? []);
+    const after = patchSummaries(targeted, action, folder, nativeIds);
+    this.persist?.put?.(folder, after);
+    const kept = new Set(after.map(nativeOf));
+    this.persist?.remove?.(folder, targeted.map(nativeOf).filter((nativeId) => !kept.has(nativeId)));
     this.revise(folder, (rows) => patchSummaries(rows, action, folder, nativeIds));
   }
 

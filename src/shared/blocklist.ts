@@ -72,6 +72,8 @@ export function mailToTrash(
   const mine = new Set(own.map(blockKey));
   return messages.filter(
     (message) =>
+      // Old mail that a search or a scroll brought in is only shown: looking at it must not move it.
+      !message.unlisted &&
       (message.folder === "inbox" || message.folder === "archive" || message.folder === "pinned") &&
       !mine.has(blockKey(message.from.email)) &&
       isBlockedMessage(list, message),

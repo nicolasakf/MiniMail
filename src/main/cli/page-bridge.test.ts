@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { PageRequest } from "@shared/cli-page";
 
-import { PageBridge, PageTimeoutError } from "./page-bridge";
+import { PageBridge, PageGoneError, PageTimeoutError } from "./page-bridge";
 
 const REQUEST: PageRequest = { kind: "undo", ref: "undo-x-1" };
 
@@ -125,5 +125,34 @@ describe("PageBridge", () => {
     const { bridge } = setup({ sends: false });
     bridge.pageReady();
     await expect(bridge.request(REQUEST)).rejects.toThrow("no window");
+  });
+
+  it("waits for ever when asked to, and says so when the page goes away", async () => {
+    const { bridge, sent } = setup();
+    bridge.pageReady();
+    const result = bridge.request(REQUEST, Infinity);
+    let settled = false;
+    result.then(() => (settled = true), () => (settled = true));
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000);
+    expect(settled).toBe(false);
+    expect(sent).toHaveLength(1);
+    const caught = expect(result).rejects.toBeInstanceOf(PageGoneError);
+    bridge.pageGone("closed");
+    await caught;
+  });
+
+  it("tells when the page listens again without opening one, or stops waiting when told to", async () => {
+    const { bridge, ensurePage } = setup();
+    let woke = 0;
+    void bridge.nextReady().then(() => woke++);
+    const stop = new AbortController();
+    void bridge.nextReady(stop.signal).then(() => woke++);
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(woke).toBe(1);
+    bridge.pageReady();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(woke).toBe(2);
+    expect(ensurePage).not.toHaveBeenCalled();
   });
 });

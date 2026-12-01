@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Check, CircleAlert, TriangleAlert } from "lucide-react";
 
@@ -11,14 +11,18 @@ import { SystemNotificationsNote } from "@/components/settings/system-notificati
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useCli } from "@/hooks/use-cli";
 import { useNotificationSettings } from "@/hooks/use-notification-settings";
+import { useSortEstimate } from "@/hooks/use-sort-estimate";
 import { api } from "@/lib/api";
 import { canContinue, firstOpenStep, ONBOARDING_STEPS, type OnboardingStepId } from "@/lib/onboarding";
 import { requestTestNotification, testFailureText } from "@/lib/test-notification";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
 import { AccountsPanel } from "./accounts-panel";
 import { CategoriesPanel } from "./categories-panel";
+import { SortRangeField, useSortRangeChoice } from "./sort-range-field";
 import { AiKeysList } from "./ai-keys-list";
+import { SortEstimateCard } from "./sort-estimate-card";
 
 interface OnboardingDialogProps {
   open: boolean;
@@ -147,6 +151,9 @@ function AgentStep() {
  * AI provider and its key, and (optionally) look over the categories mail is sorted into and connect an AI agent. Each step uses
  * the same parts as Settings, so nothing here works differently from there. It cannot be closed by
  * accident (no Escape, no click outside): "Skip setup" is the way out, and finishing it is remembered.
+ *
+ * On a fresh install nothing is sorted yet (`ai.held`): the categories step says what the first sort
+ * costs and starts it with "Start sorting".
  */
 export function OnboardingDialog({
   open,
@@ -169,6 +176,27 @@ export function OnboardingDialog({
   const last = position === ONBOARDING_STEPS.length - 1;
   const previous = ONBOARDING_STEPS[position - 1];
   const next = ONBOARDING_STEPS[position + 1];
+  /** Mail is waiting for the person to start the first sort. */
+  const holding = step === "categories" && keySaved && (ai?.held ?? false) && accounts.length > 0;
+  const choice = useSortRangeChoice();
+  // The page reloads the categories now and then: only a change of what they say asks again.
+  const { estimate, failed } = useSortEstimate(
+    holding && choice.range ? { range: choice.range } : null,
+    JSON.stringify([categories.map(({ name, criteria }) => [name, criteria]), accounts.length, ai?.sortProvider, ai?.model, ai?.sortFolders]),
+  );
+  const [starting, setStarting] = useState(false);
+
+  const startSorting = async () => {
+    setStarting(true);
+    try {
+      onCategoryState(await api.categories.setSortingHeld(false, choice.range ?? undefined));
+      if (next) setStep(next.id);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setStarting(false);
+    }
+  };
 
   return (
     <Dialog open={open}>
@@ -248,6 +276,13 @@ export function OnboardingDialog({
           {step === "agent" && <AgentStep />}
         </div>
 
+        {holding && (
+          <div className="space-y-2 px-6 py-2">
+            <SortRangeField id="onboarding-sort-range" choice={choice} inline />
+            <SortEstimateCard estimate={estimate} failed={failed} />
+          </div>
+        )}
+
         <div className="flex items-center gap-2 px-6 pb-4 pt-2">
           <Button type="button" variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={() => onFinish()}>
             Skip setup
@@ -261,6 +296,11 @@ export function OnboardingDialog({
             {last ? (
               <Button type="button" size="sm" disabled={unsavedCategories} onClick={() => onFinish()}>
                 Start using MiniMail
+              </Button>
+            ) : holding ? (
+              // Leaving this step is what starts the sort, so there is no "Skip step" beside it.
+              <Button type="button" size="sm" disabled={unsavedCategories || starting || !choice.range} onClick={() => void startSorting()}>
+                Start sorting
               </Button>
             ) : (
               <>

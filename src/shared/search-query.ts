@@ -193,6 +193,8 @@ export interface SearchLookups {
   categoryName?: (categoryId: string) => string;
   /** Whether the message counts as priority, for `is:priority`. */
   isPriority?: (message: MessageSummary) => boolean;
+  /** More text of a message that plain words may match, lower case: its saved text. */
+  textOf?: (message: MessageSummary) => string;
   /** The clock, for `after:today` and the like. */
   now?: Date;
 }
@@ -294,6 +296,7 @@ export function matchesSearch(message: MessageSummary, query: SearchQuery, looku
       message.from.email,
       message.snippet,
       ...message.to.map((contact) => `${contact.name} ${contact.email}`),
+      lookups.textOf?.(message) ?? "",
     ]
       .join(" ")
       .toLowerCase();

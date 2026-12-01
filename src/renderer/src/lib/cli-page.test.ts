@@ -5,9 +5,13 @@ import type { Account, MailAction, MessageDetail, MessageSummary, SavedDraft } f
 
 // The lists are saved through the main process; this stands in for it and keeps what was saved.
 const saved = new Map<string, unknown>();
+const threadsApi = vi.hoisted(() => ({ merge: vi.fn(), split: vi.fn(), revert: vi.fn() }));
 vi.stubGlobal("window", {
   addEventListener: () => undefined,
-  minimail: { prefs: { set: async (patch: Record<string, unknown>) => void Object.entries(patch).forEach(([key, value]) => saved.set(key, value)) } },
+  minimail: {
+    prefs: { set: async (patch: Record<string, unknown>) => void Object.entries(patch).forEach(([key, value]) => saved.set(key, value)) },
+    threads: threadsApi,
+  },
 });
 
 function mail(id: string, email = "anna@example.com"): MessageSummary {
@@ -64,6 +68,7 @@ let decision: "reject" | "once" | "always" = "once";
 let unsubscribed: (count: number) => import("@shared/cli-page").UnsubscribeOutcome = (count) => ({ done: count, manual: [], failed: [], skipped: 0, alreadyDone: 0 });
 const performed: { action: MailAction; ids: string[] }[] = [];
 let batchSerial = 0;
+const linksChanged = vi.fn();
 let count = 1;
 let settle: "applied" | "failed" | "undone" | "timeout" = "applied";
 
@@ -82,7 +87,15 @@ function deps(): import("./cli-page").PageDeps {
     updateNotify: async (change) => {
       notify = change(notify!);
     },
+    links: {
+      notifySettings: () => notify,
+      updateNotify: async (change) => {
+        notify = change(notify!);
+      },
+      changed: () => void linksChanged(),
+    },
     ask: async () => decision,
+    withdraw: vi.fn(),
     unsubscribe: async (rows) => unsubscribed(rows.length),
     accounts: () => [{ id: "a", provider: "imap", email: "me@example.com", displayName: "Me" } as unknown as Account],
     attachmentContent: async (_messageId, id) => ({ filename: "a.pdf", contentType: "application/pdf", contentBase64: btoa(id) }),
@@ -110,6 +123,10 @@ beforeEach(() => {
   decision = "once";
   unsubscribed = (count) => ({ done: count, manual: [], failed: [], skipped: 0, alreadyDone: 0 });
   saved.clear();
+  threadsApi.merge.mockReset();
+  threadsApi.split.mockReset();
+  threadsApi.revert.mockReset();
+  linksChanged.mockReset();
   recorded?.mockRestore();
   recorded = vi.spyOn(events, "recordAction").mockImplementation(() => undefined);
   blocklist.setBlocked("senders", ["anna@example.com", "bob@example.com"], false);
@@ -227,6 +244,85 @@ describe("mute", () => {
     expect(await page.handlePageRequest(request(), deps())).toEqual({ outcome: "nothing", count: 0 });
     notify = null;
     await expect(page.handlePageRequest(request(), deps())).rejects.toThrow("have not loaded");
+  });
+});
+
+describe("merge and split", () => {
+  /** A message of conversation `thread`, as the page lists it. */
+  const inThread = (id: string, thread: string, date: string, extra: Partial<MessageSummary> = {}): MessageSummary => ({
+    ...mail(id),
+    threadId: thread,
+    date,
+    ...extra,
+  });
+  const change = { before: [], after: [{ accountId: "a", thread: "t2", main: "t1" }] };
+
+  it("merges the conversations into the one that started first, as the CLI, and can be undone", async () => {
+    threadsApi.merge.mockResolvedValue(change);
+    const rows = [inThread("2", "t2", "2026-11-05T10:00:00.000Z"), inThread("1", "t1", "2026-11-01T10:00:00.000Z")];
+
+    const result = await page.handlePageRequest({ kind: "merge", rows }, deps());
+
+    expect(threadsApi.merge).toHaveBeenCalledWith({ accountId: "a", main: "t1", joining: ["t2"] });
+    expect(result).toMatchObject({ outcome: "applied", count: 2, ref: expect.stringContaining("undo-merge") });
+    expect(recorded).toHaveBeenCalledWith("mail", "Merged 2 conversations via CLI", "", expect.objectContaining({ ref: result.ref }));
+    expect(linksChanged).toHaveBeenCalledTimes(1);
+
+    undo.undoStack.undo(result.ref!);
+    await vi.waitFor(() => expect(threadsApi.revert).toHaveBeenCalledWith(change));
+    await vi.waitFor(() => expect(linksChanged).toHaveBeenCalledTimes(2));
+  });
+
+  it("takes a priority and a mute mark of a joined conversation to the merged one, and back with the merge", async () => {
+    threadsApi.merge.mockResolvedValue(change);
+    notify!.mutedThreads = ["a:t2"];
+    priority.setPriority("threads", ["a:t2"], true);
+    const rows = [inThread("1", "t1", "2026-11-01T10:00:00.000Z"), inThread("2", "t2", "2026-11-05T10:00:00.000Z")];
+
+    const result = await page.handlePageRequest({ kind: "merge", rows }, deps());
+
+    expect(priority.hasPriorityMark("threads", "a:t1")).toBe(true);
+    expect(notify!.mutedThreads).toContain("a:t1");
+    undo.undoStack.undo(result.ref!);
+    expect(priority.hasPriorityMark("threads", "a:t1")).toBe(false);
+    expect(notify!.mutedThreads).not.toContain("a:t1");
+    expect(notify!.mutedThreads).toContain("a:t2");
+  });
+
+  it("says nothing changed when the conversations were one already", async () => {
+    threadsApi.merge.mockResolvedValue(null);
+    const rows = [inThread("1", "t1", "2026-11-01T10:00:00.000Z"), inThread("2", "t2", "2026-11-05T10:00:00.000Z")];
+    expect(await page.handlePageRequest({ kind: "merge", rows }, deps())).toEqual({ outcome: "nothing", count: 0 });
+    expect(linksChanged).not.toHaveBeenCalled();
+  });
+
+  it("passes on a merge the main process refused", async () => {
+    threadsApi.merge.mockRejectedValue(new Error("The merged conversations could not be saved."));
+    const rows = [inThread("1", "t1", "2026-11-01T10:00:00.000Z"), inThread("2", "t2", "2026-11-05T10:00:00.000Z")];
+    await expect(page.handlePageRequest({ kind: "merge", rows }, deps())).rejects.toThrow("could not be saved");
+  });
+
+  it("splits the conversations named out of a merged one, or all of them, and can be undone", async () => {
+    const taken = { before: [{ accountId: "a", thread: "t2", main: "t1" }], after: [] };
+    threadsApi.split.mockResolvedValue(taken);
+    const rows = [inThread("1", "t1", "2026-11-01T10:00:00.000Z"), inThread("2", "t1", "2026-11-05T10:00:00.000Z", { linkedFrom: "t2" })];
+
+    const some = await page.handlePageRequest({ kind: "split", rows, which: ["t2"] }, deps());
+    expect(threadsApi.split).toHaveBeenCalledWith({ accountId: "a", main: "t1", which: ["t2"] });
+    expect(some).toMatchObject({ outcome: "applied", count: 1, ref: expect.stringContaining("undo-split") });
+    expect(recorded).toHaveBeenCalledWith("mail", "Split a merged conversation via CLI", "", expect.objectContaining({ ref: some.ref }));
+
+    await page.handlePageRequest({ kind: "split", rows, which: null }, deps());
+    expect(threadsApi.split).toHaveBeenLastCalledWith({ accountId: "a", main: "t1" });
+
+    undo.undoStack.undo(some.ref!);
+    await vi.waitFor(() => expect(threadsApi.revert).toHaveBeenCalledWith(taken));
+  });
+
+  it("leaves a conversation that was never merged alone", async () => {
+    const rows = [inThread("1", "t1", "2026-11-01T10:00:00.000Z")];
+    expect(await page.handlePageRequest({ kind: "split", rows, which: null }, deps())).toEqual({ outcome: "nothing", count: 0 });
+    expect(threadsApi.split).not.toHaveBeenCalled();
   });
 });
 
@@ -379,7 +475,7 @@ describe("cards", () => {
 
   it.each(["reject", "once", "always"] as const)("passes on what the person answered: %s", async (answer) => {
     decision = answer;
-    expect(await page.handlePageRequest({ kind: "confirm", card }, deps())).toEqual({ outcome: "applied", count: 0, decision: answer });
+    expect(await page.handlePageRequest({ kind: "confirm", card, askId: 1 }, deps())).toEqual({ outcome: "applied", count: 0, decision: answer });
   });
 });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildReplyIcs, invitationFromIcs, parseIcs, replyRecipient, replyWording } from "./ics";
+import { buildReplyIcs, invitationFromIcs, parseIcs, replyAddresses, replyRecipient, replyWording } from "./ics";
 
 const REQUEST = [
   "BEGIN:VCALENDAR",
@@ -57,6 +57,7 @@ describe("invitationFromIcs", () => {
       response: null,
       url: null,
       notes: null,
+      timeZone: null,
     });
   });
 
@@ -83,6 +84,38 @@ describe("invitationFromIcs", () => {
     expect(invitationFromIcs(parseIcs(text)!)?.start).toBe("2026-11-12T18:00:00.000Z");
     const winter = REQUEST.replace("DTSTART:20261112T150000Z", "DTSTART;TZID=America/New_York:20261112T150000");
     expect(invitationFromIcs(parseIcs(winter)!)?.start).toBe("2026-11-12T20:00:00.000Z");
+  });
+
+  it("reads a Windows zone name from the calendar's own definition", () => {
+    const zone = (name: string, standard: string[], daylight: string[]) =>
+      ["BEGIN:VTIMEZONE", `TZID:${name}`, "BEGIN:STANDARD", ...standard, "END:STANDARD", "BEGIN:DAYLIGHT", ...daylight, "END:DAYLIGHT", "END:VTIMEZONE"].join("\r\n");
+    const flat = ["DTSTART:16010101T000000", "TZOFFSETFROM:-0300", "TZOFFSETTO:-0300"];
+    const brazil = zone("E. South America Standard Time", flat, flat);
+    const eastern = zone(
+      "Eastern Standard Time",
+      ["DTSTART:16010101T020000", "TZOFFSETFROM:-0400", "TZOFFSETTO:-0500", "RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=1SU;BYMONTH=11"],
+      ["DTSTART:16010101T020000", "TZOFFSETFROM:-0500", "TZOFFSETTO:-0400", "RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=2SU;BYMONTH=3"],
+    );
+    const startAt = (definition: string, name: string, local: string) => {
+      const text = REQUEST.replace("BEGIN:VEVENT", `${definition}\r\nBEGIN:VEVENT`).replace("DTSTART:20261112T150000Z", `DTSTART;TZID=${name}:${local}`);
+      return invitationFromIcs(parseIcs(text)!)!;
+    };
+
+    expect(startAt(brazil, "E. South America Standard Time", "20261204T140000")).toMatchObject({
+      start: "2026-12-04T17:00:00.000Z",
+      timeZone: "E. South America Standard Time",
+    });
+    // Either side of both changes of the clocks (8 March and 1 November 2026).
+    const at = (local: string) => startAt(eastern, "Eastern Standard Time", local).start;
+    expect(at("20260307T120000")).toBe("2026-03-07T17:00:00.000Z");
+    expect(at("20260309T120000")).toBe("2026-03-09T16:00:00.000Z");
+    expect(at("20261031T120000")).toBe("2026-10-31T16:00:00.000Z");
+    expect(at("20261102T120000")).toBe("2026-11-02T17:00:00.000Z");
+  });
+
+  it("gives no time rather than a wrong one for a zone nothing defines", () => {
+    const text = REQUEST.replace("DTSTART:20261112T150000Z", "DTSTART;TZID=Customized Time Zone:20261112T150000");
+    expect(invitationFromIcs(parseIcs(text)!)?.start).toBeNull();
   });
 
   it("reads an all-day event", () => {
@@ -116,6 +149,20 @@ describe("buildReplyIcs", () => {
   it("maps the other answers", () => {
     expect(buildReplyIcs(event, "tentative", ["me@example.com"], "Me", now)).toContain("PARTSTAT=TENTATIVE");
     expect(buildReplyIcs(event, "declined", ["me@example.com"], "Me", now)).toContain("PARTSTAT=DECLINED");
+  });
+
+  it("answers as the account even when another guest comes first", () => {
+    // The account is Ada's here; Me is also a recipient and comes first among the guests.
+    const reply = buildReplyIcs(event, "accepted", replyAddresses("ada@example.com", ["me@example.com", "ada@example.com"]), "Ada", now);
+    expect(reply).toContain("mailto:ada@example.com\r\nEND:VEVENT");
+    expect(reply).not.toContain("mailto:me@example.com");
+  });
+
+  it("takes another address for the account's only when it was the one recipient", () => {
+    expect(replyAddresses("me@example.com", ["alias@example.com"])).toEqual(["me@example.com", "alias@example.com"]);
+    expect(replyAddresses("me@example.com", ["ME@example.com"])).toEqual(["me@example.com"]);
+    expect(replyAddresses("me@example.com", ["ada@example.com", "alias@example.com"])).toEqual(["me@example.com"]);
+    expect(replyAddresses("me@example.com", [])).toEqual(["me@example.com"]);
   });
 
   it("falls back to the account address when no attendee matches", () => {

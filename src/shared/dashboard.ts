@@ -8,12 +8,13 @@ import type { MessageSummary } from "./types";
  */
 
 /** The period the Dashboard looks at. Days count back from today's midnight, today included. */
-export type DashboardRange = "today" | "7d" | "30d" | "all";
+export type DashboardRange = "today" | "7d" | "30d" | "12m" | "all";
 
 export const DASHBOARD_RANGES: readonly { range: DashboardRange; label: string }[] = [
   { range: "today", label: "Today" },
   { range: "7d", label: "7 days" },
   { range: "30d", label: "30 days" },
+  { range: "12m", label: "12 months" },
   { range: "all", label: "All" },
 ];
 
@@ -130,8 +131,8 @@ export interface DashboardStats {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** How far back "All" charts its timeline. */
-const MAX_MONTHS = 24;
+/** The months of the "12 months" range, the current one included. */
+const LONG_RANGE_MONTHS = 12;
 
 /** Local midnight of the given time. */
 export function startOfDay(time: number): number {
@@ -160,6 +161,10 @@ export function rangeStart(range: DashboardRange, now: number): number {
       return addDays(now, -6);
     case "30d":
       return addDays(now, -29);
+    case "12m": {
+      const date = new Date(now);
+      return new Date(date.getFullYear(), date.getMonth() - (LONG_RANGE_MONTHS - 1), 1).getTime();
+    }
     case "all":
       return Number.NEGATIVE_INFINITY;
   }
@@ -287,12 +292,12 @@ export function timelineBuckets(
     }
     return { unit: "day", buckets };
   }
-  // All: one bucket per month, from the earliest message's month (at most MAX_MONTHS back).
+  // 12 months and All: one bucket per month; All starts at the earliest message's month (six at least).
   const current = new Date(now);
   const first = earliest === null ? current : new Date(earliest);
   let months =
     current.getFullYear() * 12 + current.getMonth() - (first.getFullYear() * 12 + first.getMonth()) + 1;
-  months = Math.min(MAX_MONTHS, Math.max(6, months));
+  months = range === "12m" ? LONG_RANGE_MONTHS : Math.max(6, months);
   const buckets: TimeBucket[] = [];
   for (let back = months - 1; back >= 0; back -= 1) {
     const start = new Date(current.getFullYear(), current.getMonth() - back, 1).getTime();
@@ -304,6 +309,19 @@ export function timelineBuckets(
 
 function sortByCount<T extends { count: number }>(entries: Iterable<T>, tieBreak: (a: T, b: T) => number): T[] {
   return [...entries].sort((a, b) => b.count - a.count || tieBreak(a, b));
+}
+
+/** The bucket holding `time`, or -1. Halved rather than walked: All can mean hundreds of months. */
+function bucketIndex(buckets: readonly TimeBucket[], time: number): number {
+  let low = 0;
+  let high = buckets.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if (time < buckets[middle]!.start) high = middle - 1;
+    else if (time >= buckets[middle]!.end) low = middle + 1;
+    else return middle;
+  }
+  return -1;
 }
 
 /**
@@ -371,7 +389,7 @@ export function buildDashboardStats(
     if (message.answered) answered += 1;
     if (isPerson(message)) people += 1;
 
-    const bucket = buckets.find((candidate) => time >= candidate.start && time < candidate.end);
+    const bucket = buckets[bucketIndex(buckets, time)];
     if (bucket) {
       bucket.count += 1;
       if (message.unread) bucket.unread += 1;

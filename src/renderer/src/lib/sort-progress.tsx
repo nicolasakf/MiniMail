@@ -1,7 +1,8 @@
 import { toast } from "@/lib/toast";
 
 import { accountLabel } from "@shared/accounts";
-import { SORT_FOLDERS, type Account, type SortFolder, type SortOptions, type SortProgress } from "@shared/types";
+import { DEFAULT_RANGE, type SortRange } from "@shared/sort-range";
+import { SORT_FOLDERS, type Account, type SortFolder, type SortProgress } from "@shared/types";
 
 import { api } from "./api";
 
@@ -11,6 +12,10 @@ const POLL_MS = 600;
 const WATCH_LIMIT_MS = 10 * 60_000;
 
 let watching = false;
+/** What the toast says while it follows the sort asked for last. */
+let title = "";
+/** The person pressed Stop: the toast then says so and is left to say it. */
+let stopped = false;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const plural = (count: number) => `${count} conversation${count === 1 ? "" : "s"}`;
@@ -62,29 +67,45 @@ function Bars({ progress, accounts }: { progress: SortProgress; accounts: Accoun
   );
 }
 
+/** Gives up the unfinished sort. */
+export async function stopSorting(): Promise<void> {
+  try {
+    stopped = true;
+    await api.categories.stopSorting();
+    toast.info("Sorting stopped", { id: TOAST_ID, description: undefined, action: undefined, duration: 4000 });
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : String(error));
+  }
+}
+
 /**
  * Starts "sort mail again" and keeps one toast up to date with how far it has got, then
- * replaces it with the outcome. Each account gets its own bar. A total is what has been queued
- * so far: an account's inbox adds its conversations as it loads, so it can grow while this runs.
- * With `since`, only conversations with mail from that moment on are sorted again; `folders`
- * picks which folders (Inbox, Archive, Spam, Trash) are sorted.
+ * replaces it with the outcome. Each account gets its own bar. A total is what has been found
+ * to sort so far: it can grow while older mail is still downloading. The sort goes on in the
+ * background when the toast is closed or gives up watching; `folders` picks which folders
+ * (Inbox, Archive, Spam, Trash) are sorted, and `unsortedOnly` leaves sorted mail alone.
  */
-export async function sortMailAgain(since?: Date, folders: SortFolder[] = [...SORT_FOLDERS]): Promise<void> {
+export async function sortMailAgain(
+  range: SortRange = DEFAULT_RANGE,
+  folders: SortFolder[] = [...SORT_FOLDERS],
+  unsortedOnly = false,
+): Promise<void> {
+  stopped = false;
   try {
-    const options: SortOptions = {};
-    if (since) options.since = since.toISOString();
-    options.folders = folders;
-    await api.categories.reclassify(options);
+    await api.categories.reclassify({ range, folders, unsortedOnly });
   } catch (error) {
     toast.error(error instanceof Error ? error.message : String(error));
     return;
   }
+  title = unsortedOnly ? "Sorting your unsorted mail…" : "Sorting your mail again…";
   // A second click restarts the run in the main process; the loop below already follows it.
   if (watching) return;
   watching = true;
 
-  toast.loading("Sorting your mail again…", { id: TOAST_ID, duration: Infinity });
+  const stop = { label: "Stop", onClick: () => void stopSorting() };
+  toast.loading(title, { id: TOAST_ID, duration: Infinity, action: stop });
   const startedAt = Date.now();
+  const done = { id: TOAST_ID, description: undefined, action: undefined };
   try {
     const accounts = await api.accounts.list().catch((): Account[] => []); // expected: recorded by the main process
     while (Date.now() - startedAt < WATCH_LIMIT_MS) {
@@ -92,46 +113,39 @@ export async function sortMailAgain(since?: Date, folders: SortFolder[] = [...SO
       const { ai } = await api.categories.get();
 
       if (!ai.configured) {
-        toast.info("Add an AI key in Categories to sort mail.", { id: TOAST_ID, description: undefined, duration: 5000 });
+        toast.info("Add an AI key in Categories to sort mail.", { ...done, duration: 5000 });
         return;
       }
       const progress = ai.sorting;
-      if (!progress) {
-        // A run always exists after `reclassify`. None means the main process is older than this
-        // page (the page hot-reloads in development, the main process does not).
-        toast.info("Sorting started, but progress is unavailable.", {
-          id: TOAST_ID,
-          description: "Restart MiniMail to see it.",
-          duration: 6000,
+      // Nothing left to follow: stopped, or the main process was restarted.
+      if (!progress && !ai.job) {
+        if (!stopped) toast.dismiss(TOAST_ID);
+        return;
+      }
+      if (!progress) continue;
+      if (progress.finished) {
+        if (progress.total === 0) toast.info("Nothing to sort.", { ...done, duration: 4000 });
+        else toast.success(`Sorted ${plural(progress.done)}`, { ...done, duration: 4000 });
+        return;
+      }
+      if (progress.error) {
+        toast.error(`Sorting paused after ${progress.done} of ${progress.total}`, {
+          ...done,
+          description: `${progress.error} It tries again later.`,
+          duration: 8000,
         });
         return;
       }
-      if (progress.finished) {
-        if (progress.error) {
-          toast.error(`Sorting stopped after ${progress.done} of ${progress.total}`, {
-            id: TOAST_ID,
-            description: progress.error,
-            duration: 8000,
-          });
-        } else if (progress.total === 0) {
-          toast.info("Nothing to sort.", { id: TOAST_ID, description: undefined, duration: 4000 });
-        } else {
-          toast.success(`Sorted ${plural(progress.done)}`, { id: TOAST_ID, description: undefined, duration: 4000 });
-        }
-        return;
-      }
-      toast.loading(
-        progress.total > 0 ? "Sorting your mail again…" : "Sorting your mail again… waiting for your inbox",
-        {
-          id: TOAST_ID,
-          duration: Infinity,
-          description: progress.total > 0 ? <Bars progress={progress} accounts={accounts} /> : undefined,
-        },
-      );
+      toast.loading(progress.total > 0 ? title : `${title} waiting for your mail`, {
+        id: TOAST_ID,
+        duration: Infinity,
+        action: stop,
+        description: progress.total > 0 ? <Bars progress={progress} accounts={accounts} /> : undefined,
+      });
     }
     toast.dismiss(TOAST_ID);
   } catch (error) {
-    toast.error(error instanceof Error ? error.message : String(error), { id: TOAST_ID, description: undefined });
+    toast.error(error instanceof Error ? error.message : String(error), done);
   } finally {
     watching = false;
   }

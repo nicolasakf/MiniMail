@@ -31,6 +31,24 @@ export function mergeErrors(
   ];
 }
 
+const sameValue = (a: unknown, b: unknown): boolean =>
+  a === b || (typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b));
+
+/** Whether two copies of a row say the same. */
+export function sameRow(a: MessageSummary, b: MessageSummary): boolean {
+  if (a === b) return true;
+  const keys = Object.keys(a) as (keyof MessageSummary)[];
+  return keys.length === Object.keys(b).length && keys.every((key) => sameValue(a[key], b[key]));
+}
+
+/**
+ * `current` when `next` says the same, so a refresh that brought nothing new redraws nothing: with the
+ * stored mail beside a list, working through it all again takes a visible moment.
+ */
+export function keepUnchanged(next: MessageSummary[], current: MessageSummary[]): MessageSummary[] {
+  return next.length === current.length && next.every((row, index) => sameRow(row, current[index]!)) ? current : next;
+}
+
 /** Groups rows by account, for seeding a source map from a list that mixes accounts. */
 export function groupByAccount(rows: readonly MessageSummary[]): Map<string, MessageSummary[]> {
   const groups = new Map<string, MessageSummary[]>();

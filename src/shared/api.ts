@@ -3,6 +3,9 @@ import type { CliSettings, CliState } from "./cli";
 import type { PageReply, PageRequest } from "./cli-page";
 import type { AiProvider, ChatProvider } from "./ai-providers";
 import type { ComposeLibrary } from "./compose-library";
+import type { SortEstimate } from "./sort-estimate";
+import type { MergeThreadsRequest, SplitThreadsRequest, ThreadLinkChange } from "./thread-links";
+import type { SortRange } from "./sort-range";
 import type { CompletionRequest, CompletionSettings } from "./completion";
 import type { ImapSettings } from "./imap-settings";
 import type {
@@ -12,6 +15,7 @@ import type {
   CategoryState,
   Draft,
   DraftAttachment,
+  HistoryState,
   InvitationResponse,
   ListQuery,
   ListResult,
@@ -21,11 +25,16 @@ import type {
   SavedDraft,
   ScheduledMessage,
   UiPrefs,
-  SortCounts,
+  SearchRequest,
+  SearchResponse,
   SortFolder,
   SaveCategoriesOptions,
-  SortOptions,
+  SortEstimateRequest,
+  SortAgainOptions,
   UnsubscribeResult,
+  MessageSummary,
+  OlderRequest,
+  OlderResponse,
 } from "./types";
 import type { ContactEntry } from "./contacts";
 import type { AppEvent, EventReport } from "./events";
@@ -64,6 +73,20 @@ export interface MiniMailApi {
     list(query: ListQuery): Promise<ListResult>;
     get(ids: string[]): Promise<MessageDetail[]>;
     act(action: MailAction, ids: string[]): Promise<MailActionResult[]>;
+    /** Searches every message stored on this computer, however old. No network. */
+    search(request: SearchRequest): Promise<SearchResponse>;
+    /** Stored mail older than the lists' window, a page at a time. No network. */
+    older(request: OlderRequest): Promise<OlderResponse>;
+    /** Which of these messages are still stored and no folder list holds. No network. */
+    stored(ids: string[]): Promise<MessageSummary[]>;
+    /** The rest of the conversation a message belongs to, from what is stored, however old. */
+    conversation(id: string): Promise<MessageSummary[]>;
+    /** Downloads the preview of rows saved from headers alone, and answers with the rows. */
+    previews(ids: string[]): Promise<MessageSummary[]>;
+    /** The download of older mail now under way (no accounts when there is none). */
+    history(): Promise<HistoryState>;
+    /** Fires as that download moves, and when search results may have changed (previews arrived). */
+    onHistory(listener: (state: HistoryState) => void): () => void;
     /**
      * Unsubscribes from the list behind each message (one per sender): a one-click sender is told
      * right away; one that only has a web page comes back as `manual` with the page to open.
@@ -108,6 +131,13 @@ export interface MiniMailApi {
     setSortModel(model: string): Promise<CategoryState>;
     /** Chooses which folders' newly arrived mail is sorted automatically (none turns automatic sorting off). */
     setSortFolders(folders: SortFolder[]): Promise<CategoryState>;
+    /**
+     * Holds back the first sort (the setup guide, on a fresh install), or starts it. `range` is how far
+     * back the person chose to go.
+     */
+    setSortingHeld(held: boolean, range?: SortRange): Promise<CategoryState>;
+    /** What a sort with these choices costs at most, with the current categories and model. */
+    sortEstimate(request?: SortEstimateRequest): Promise<SortEstimate>;
     /** Turns the composer's text completion on or off and sets how much it may write at once. */
     setCompletion(settings: CompletionSettings): Promise<CategoryState>;
     /**
@@ -115,16 +145,31 @@ export interface MiniMailApi {
      * or a network problem shows up now. Rejects with what went wrong.
      */
     testModel(purpose: ModelPurpose, model: string): Promise<void>;
-    /** Forgets every classification so the next refresh sorts all mail again with current criteria. */
-    reclassify(options?: SortOptions): Promise<void>;
-    /** How many conversations a sort with these options would send to Jev, per folder. */
-    sortCounts(options?: Pick<SortOptions, "since">): Promise<SortCounts>;
+    /**
+     * "Sort mail again": the stored mail in this range and these folders is sorted once more with the
+     * current criteria. An old answer stays until the new one replaces it; hand-chosen ones stay.
+     * With `unsortedOnly`, only conversations with no answer are sent.
+     */
+    reclassify(options?: SortAgainOptions): Promise<void>;
+    /** Gives up a sort that has not finished; what it answered stays. */
+    stopSorting(): Promise<CategoryState>;
     /**
      * Files conversations (`accountId:threadId`) under a category by hand, or under none (null).
      * Sorting again leaves such conversations where the user put them.
      */
     /** `ref` goes on the Log event, so the page can offer an Undo on it. */
     assign(threads: string[], categoryId: string | null, ref?: string, via?: "cli"): Promise<void>;
+  };
+  threads: {
+    /**
+     * Shows conversations as one: the messages of `joining` appear under the thread id `main`. The mail itself
+     * is not touched. Answers what changed (to take it back), or null when they were one already.
+     */
+    merge(request: MergeThreadsRequest): Promise<ThreadLinkChange | null>;
+    /** Takes conversations out of a merged one. Answers what changed, or null when none of them was in it. */
+    split(request: SplitThreadsRequest): Promise<ThreadLinkChange | null>;
+    /** Puts the links as they were before `change` (the Undo of a merge or a split). */
+    revert(change: ThreadLinkChange): Promise<void>;
   };
   completion: {
     /**

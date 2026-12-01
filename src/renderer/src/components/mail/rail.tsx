@@ -2,7 +2,8 @@ import { Check, ChartColumn, CircleAlert, Download, LoaderCircle, Mail, Notebook
 
 import { accountLabel } from "@shared/accounts";
 import type { AppEvent } from "@shared/events";
-import type { Account, MailFolder } from "@shared/types";
+import { hintText, shortcutHint, type ShortcutId } from "@shared/shortcuts";
+import type { Account, MailFolder, HistoryState } from "@shared/types";
 import { updateButton } from "@shared/updates";
 
 import { LogPopover } from "@/components/mail/log-popover";
@@ -11,6 +12,7 @@ import { ShortcutHint } from "@/components/ui/keyboard-shortcut-badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsMac } from "@/hooks/use-platform";
 import { useShortcutHints } from "@/hooks/use-shortcut-hints";
+import { useShortcuts } from "@/hooks/use-shortcuts";
 import { useUpdateState } from "@/hooks/use-update-state";
 import { FOLDER_TITLES } from "@/lib/format";
 import { runUpdateStep } from "@/lib/updates";
@@ -54,7 +56,7 @@ interface RailButtonProps {
   label: string;
   active?: boolean;
   onClick?: () => void;
-  /** The shortcut (⌘1…⌘4): named in the tooltip, and over the icon while the command key is held. */
+  /** Its shortcut (⌘1…⌘4 by default): named in the tooltip, and over the icon while the command key is held. */
   shortcut?: string;
   showHint?: boolean;
 }
@@ -112,6 +114,8 @@ interface RailProps {
   aiOff: boolean;
   /** Conversations the AI is still sorting; a spinner above Settings shows while this is above 0. */
   sorting?: number;
+  /** How far a sort of stored mail is, while one runs. It takes the place of the count above. */
+  storedSort?: { done: number; total: number };
   /**
    * The servers are still answering a list. `downloading`: nothing is on screen yet, the mail is
    * being downloaded; `checking`: the copy saved on this computer is shown meanwhile. The same
@@ -120,6 +124,8 @@ interface RailProps {
   syncing?: "downloading" | "checking";
   /** While `syncing`: the accounts whose server has not answered yet. The others have. */
   pendingAccounts?: ReadonlySet<string>;
+  /** The accounts whose older mail is downloading, with how far each is. The same spinner, with a count. */
+  history?: HistoryState["accounts"];
   /** The accounts whose last list failed; the spinner's card says they could not be reached. */
   failedAccounts?: ReadonlySet<string>;
   /** The Retry that belongs to an event raised by this page, if one is still available. */
@@ -166,10 +172,35 @@ function AccountSyncList({
   );
 }
 
-function activityLabel(sorting: number, syncing: "downloading" | "checking" | undefined): string {
+/** "Downloading older mail: 1,200 of 8,000", over every account that is; previews are counted apart. */
+function historyLabel(history: HistoryState["accounts"]): string {
+  const count = (what: string, accounts: HistoryState["accounts"]) => {
+    if (accounts.length === 0) return [];
+    const done = accounts.reduce((sum, account) => sum + account.done, 0);
+    const total = accounts.reduce((sum, account) => sum + account.total, 0);
+    return [`${what}: ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`];
+  };
+  return [
+    ...count("Downloading older mail", history.filter((account) => !account.previews)),
+    ...count("Downloading previews of older mail", history.filter((account) => account.previews)),
+  ].join(". ");
+}
+
+function storedSortLabel({ done, total }: { done: number; total: number }): string {
+  return `Sorting your mail: ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`;
+}
+
+function activityLabel(
+  sorting: number,
+  syncing: "downloading" | "checking" | undefined,
+  history: HistoryState["accounts"],
+  storedSort?: { done: number; total: number },
+): string {
   const parts: string[] = [];
+  if (history.length > 0) parts.push(historyLabel(history));
   if (syncing) parts.push(syncing === "downloading" ? "Downloading your mail" : "Checking for new mail");
-  if (sorting > 0) parts.push(`Sorting ${sorting} new ${sorting === 1 ? "email" : "emails"}`);
+  if (storedSort) parts.push(storedSortLabel(storedSort));
+  else if (sorting > 0) parts.push(`Sorting ${sorting} new ${sorting === 1 ? "email" : "emails"}`);
   return parts.join(". ");
 }
 
@@ -182,15 +213,24 @@ export function Rail({
   onOpenSettings,
   aiOff,
   sorting = 0,
+  storedSort,
   syncing,
   pendingAccounts,
   failedAccounts,
   accounts,
   retryFor,
+  history = [],
 }: RailProps) {
   const isMac = useIsMac();
   const hints = useShortcutHints(isMac);
-  const shortcut = (digit: string) => `${isMac ? "⌘" : "Ctrl+"}${digit}`;
+  const shortcuts = useShortcuts();
+  const settingsHint = shortcutHint(shortcuts.settings);
+  /** The folder's shortcut as text, and whether it uses ⌘ / Ctrl: only those show while that key is held. */
+  const shortcut = (id: ShortcutId) => {
+    const chosen = shortcuts[id];
+    const hint = shortcutHint(chosen);
+    return { shortcut: hint === undefined ? undefined : hintText(hint, isMac), showHint: hints && Boolean(chosen?.mod) };
+  };
 
   return (
     // The outer wrapper insets the rail from the window edges (top clears the macOS traffic lights).
@@ -202,8 +242,7 @@ export function Rail({
             label="Dashboard"
             active={dashboard}
             onClick={onOpenDashboard}
-            shortcut={shortcut("1")}
-            showHint={hints}
+            {...shortcut("dashboard")}
           />
           <span aria-hidden className="groove-h my-1.5 w-6" />
           <RailButton
@@ -211,33 +250,31 @@ export function Rail({
             label={FOLDER_TITLES.inbox}
             active={!dashboard && folder === "inbox"}
             onClick={() => onNavigate("inbox")}
-            shortcut={shortcut("2")}
-            showHint={hints}
+            {...shortcut("inboxFolder")}
           />
-          {FOLDER_BUTTONS.map(({ folder: target, icon }, index) => (
+          {FOLDER_BUTTONS.map(({ folder: target, icon }) => (
             <RailButton
               key={target}
               icon={icon}
               label={FOLDER_TITLES[target]}
               active={!dashboard && folder === target}
               onClick={() => onNavigate(target)}
-              shortcut={shortcut(String(index + 3))}
-              showHint={hints}
+              {...shortcut(target === "drafts" ? "draftsFolder" : "sentFolder")}
             />
           ))}
         </div>
 
         <div className="mt-auto flex flex-col items-center gap-3">
-          {(sorting > 0 || syncing) && (
+          {(sorting > 0 || storedSort || syncing || history.length > 0) && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <div
                   role="status"
-                  aria-label={activityLabel(sorting, syncing)}
+                  aria-label={activityLabel(sorting, syncing, history, storedSort)}
                   className="electron-no-drag relative flex size-9 items-center justify-center rounded-full text-sidebar-primary"
                 >
                   <LoaderCircle className="size-5 animate-spin" />
-                  {sorting > 0 && (
+                  {sorting > 0 && !storedSort && (
                     <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-sidebar-primary px-1 text-center text-[10px] font-semibold leading-4 text-sidebar-primary-foreground shadow-raise-3">
                       {sorting > 99 ? "99+" : sorting}
                     </span>
@@ -253,7 +290,9 @@ export function Rail({
                     failed={failedAccounts ?? new Set()}
                   />
                 )}
-                {sorting > 0 && (
+                {history.length > 0 && <p>{historyLabel(history)}</p>}
+                {storedSort && <p>{storedSortLabel(storedSort)}. Stop it under Settings, Categories, Sort mail again.</p>}
+                {sorting > 0 && !storedSort && (
                   <p>
                     Sorting {sorting} new {sorting === 1 ? "email" : "emails"} into your categories. They will appear
                     there when done.
@@ -283,7 +322,7 @@ export function Rail({
             </TooltipTrigger>
             <TooltipContent side="right">
               Settings
-              <ShortcutHint hint="⌘," />
+              {settingsHint && <ShortcutHint hint={settingsHint} />}
             </TooltipContent>
           </Tooltip>
         </div>

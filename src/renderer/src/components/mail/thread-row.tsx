@@ -7,6 +7,7 @@ import { isBlockedThread } from "@shared/blocklist";
 import { isMutedThread } from "@shared/notifications";
 import { unsubscribeCommand } from "@shared/unsubscribe";
 import { logoRequestFor } from "@shared/logos";
+import { shortcutHint } from "@shared/shortcuts";
 import { conversationFolder, MOVE_FOLDERS, type MoveFolder, type Thread } from "@shared/threads";
 import type { Account, MailAction, MailFolder } from "@shared/types";
 
@@ -24,6 +25,7 @@ import { useUnsubscribed } from "@/lib/unsubscribed";
 import { FLAT_KEY } from "@/components/ui/keys";
 import { MUTED_ICON } from "@/lib/highlight";
 import { useNotificationSettings } from "@/hooks/use-notification-settings";
+import { useShortcuts } from "@/hooks/use-shortcuts";
 import { cn } from "@/lib/utils";
 
 import { AccountMark } from "./account-mark";
@@ -138,7 +140,8 @@ export const ThreadRow = memo(function ThreadRow({
   const rowFolder = folder === "inbox" || folder === "pinned" ? conversationFolder(thread) : folder;
   const rowStyle = folder === "inbox" && !showFolder ? folderStyle(rowFolder) : undefined;
   const account = accountFor(accounts, thread.accountId);
-  const actions = hovered ? rowHoverActions(rowFolder, thread) : [];
+  const shortcuts = useShortcuts();
+  const actions = hovered ? rowHoverActions(rowFolder, thread, shortcuts) : [];
   // Unsubscribe comes first, before Pin, and only for mail that offers a way to.
   const unsubscribedLists = useUnsubscribed();
   const unsubscribeCmd = hovered && onUnsubscribe !== undefined ? unsubscribeCommand([thread], unsubscribedLists) : null;
@@ -236,7 +239,7 @@ export const ThreadRow = memo(function ThreadRow({
       aria-selected={selected}
       data-tinted={selected || checked || undefined}
       className={cn(
-        "group corner-squircle relative mx-2 flex select-none cursor-default gap-2.5 rounded-xl px-3 text-[13px] transition-shadow",
+        "group lift-host corner-squircle relative mx-2 flex select-none cursor-default gap-2.5 rounded-xl px-3 text-[13px] transition-shadow",
         compact ? "items-center py-2" : "h-10 items-center",
         // A row rises when pointed at; a checked or selected one is shaded in the highlight color, and the cursor row (where the arrows are) has an outline.
         selected || checked
@@ -281,7 +284,7 @@ export const ThreadRow = memo(function ThreadRow({
           <ReadToggle
             unread={thread.unread}
             noun="conversation"
-            hint="U"
+            hint={shortcutHint(shortcuts.toggleRead)}
             onToggle={() => onAction(thread.unread ? "markRead" : "markUnread", thread)}
           />
         )}

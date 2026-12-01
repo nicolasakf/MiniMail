@@ -12,7 +12,8 @@ import {
   type AiProvider,
   type ChatProvider,
 } from "@shared/ai-providers";
-import { sortFoldersSchema } from "@shared/schemas";
+import { sortFoldersSchema, sortJobSchema, sortRangeSchema } from "@shared/schemas";
+import type { SortJob, SortRange } from "@shared/sort-range";
 import { SORT_FOLDERS, type SortFolder } from "@shared/types";
 
 import { reportError } from "./events";
@@ -32,9 +33,12 @@ const LEGACY_SORT_FOLDERS: SortFolder[] = ["inbox"];
  * Versions 1 to 3 had no text completion: it stays off, as it is for anyone who has not chosen it.
  * Version 4 files written before completion had a model of its own have no `completionModel`: it
  * becomes the default completion model (a small one that answers at once), as for a fresh install.
+ * Versions 1 to 4 had no hold on sorting: nothing is held, as these installs were already sorting.
+ * They had no choice of how far back to sort either: nothing bounds new sorting and no sort of stored
+ * mail is waiting. (Version 5 is not released yet, so a version 5 file without those two reads the same.)
  */
 const fileSchema = z.object({
-  version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
   sortProvider: z.enum(AI_PROVIDERS).catch(DEFAULT_PROVIDER),
   codeProvider: z.enum(CHAT_PROVIDERS).catch("vercel"),
   codeModel: z.string().catch(DEFAULT_CODE_MODELS.vercel),
@@ -47,6 +51,10 @@ const fileSchema = z.object({
   completionEnabled: z.boolean().catch(DEFAULT_COMPLETION.enabled),
   completionLength: z.enum(COMPLETION_LENGTHS).catch(DEFAULT_COMPLETION.length),
   completionModel: z.string().catch(DEFAULT_COMPLETION.model),
+  /** Added in version 5. */
+  sortingHeld: z.boolean().catch(false),
+  sortBound: sortRangeSchema.nullable().catch(null),
+  sortJob: sortJobSchema.nullable().catch(null),
 });
 
 /**
@@ -62,6 +70,11 @@ const fileSchema = z.object({
  * `completion` is the composer's text completion: off by default, with how much it may write at once.
  * It has its own model, on the provider of `codeProvider`: choosing another provider puts that
  * provider's default completion model in its place, unless the model was emptied on purpose.
+ * `sortingHeld` is true on a fresh install while the setup guide has not started the first sort yet:
+ * nothing is classified until then, so the person sees what it will cost first.
+ * `sortBound` is how far back the person chose in the setup guide, when that is less than the lists load:
+ * mail beyond it is not sorted on its own.
+ * `sortJob` is a sort of stored mail that was asked for and has not finished.
  */
 export class AiSettingsStore {
   private sortHost: AiProvider = DEFAULT_PROVIDER;
@@ -70,6 +83,9 @@ export class AiSettingsStore {
   private sorter = DEFAULT_SORT_MODELS.vercel;
   private folders: SortFolder[] = [...DEFAULT_SORT_FOLDERS];
   private completionChoice: CompletionSettings = { ...DEFAULT_COMPLETION };
+  private held = false;
+  private bound: SortRange | null = null;
+  private job: SortJob | null = null;
 
   /**
    * `keyAlreadySet` is whether any key was saved when this runs: with a key but no saved AI settings,
@@ -95,6 +111,9 @@ export class AiSettingsStore {
       this.model = saved.codeModel;
       this.sorter = saved.sortModel;
       this.folders = saved.sortFolders;
+      this.held = saved.sortingHeld;
+      this.bound = saved.sortBound;
+      this.job = saved.sortJob;
       this.completionChoice = {
         enabled: saved.completionEnabled,
         length: saved.completionLength,
@@ -127,6 +146,36 @@ export class AiSettingsStore {
 
   completion(): CompletionSettings {
     return { ...this.completionChoice };
+  }
+
+  sortingHeld(): boolean {
+    return this.held;
+  }
+
+  setSortingHeld(held: boolean): void {
+    if (held === this.held) return;
+    this.held = held;
+    this.write();
+  }
+
+  sortBound(): SortRange | null {
+    return this.bound;
+  }
+
+  setSortBound(bound: SortRange | null): void {
+    if (JSON.stringify(bound) === JSON.stringify(this.bound)) return;
+    this.bound = bound;
+    this.write();
+  }
+
+  sortJob(): SortJob | null {
+    return this.job;
+  }
+
+  setSortJob(job: SortJob | null): void {
+    if (job === null && this.job === null) return;
+    this.job = job;
+    this.write();
   }
 
   /** Sorts mail through `provider`; the sorting model becomes that provider's default unless it stays the same. */
@@ -177,7 +226,7 @@ export class AiSettingsStore {
 
   private write(): void {
     this.section.write({
-      version: 4,
+      version: 5,
       sortProvider: this.sortHost,
       codeProvider: this.codeHost,
       codeModel: this.model,
@@ -186,6 +235,9 @@ export class AiSettingsStore {
       completionEnabled: this.completionChoice.enabled,
       completionLength: this.completionChoice.length,
       completionModel: this.completionChoice.model,
+      sortingHeld: this.held,
+      sortBound: this.bound,
+      sortJob: this.job,
     });
   }
 }

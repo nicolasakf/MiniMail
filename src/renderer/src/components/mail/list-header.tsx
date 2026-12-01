@@ -15,6 +15,7 @@ import {
 
 import { accountLabel } from "@shared/accounts";
 import type { GroupDef } from "@shared/focus-list";
+import { shortcutHint } from "@shared/shortcuts";
 import type { Account, Category, MailView, ShownFolder } from "@shared/types";
 
 import { Input } from "@/components/ui/input";
@@ -34,6 +35,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { SHOWN_FOLDERS, type AccountScope } from "@/hooks/use-mailbox";
+import { useShortcuts } from "@/hooks/use-shortcuts";
 import type { HiddenFolderMatches } from "@/lib/hidden-folder-matches";
 import { FOLDER_STYLE } from "@/lib/folder-style";
 import { cn } from "@/lib/utils";
@@ -215,6 +217,7 @@ export function RefreshButton({
  * focus. Round on purpose, so it stays out of the squircle family of the other header buttons.
  */
 function ComposeButton({ onClick }: { onClick: () => void }) {
+  const hint = shortcutHint(useShortcuts().compose);
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -229,7 +232,7 @@ function ComposeButton({ onClick }: { onClick: () => void }) {
       </TooltipTrigger>
       <TooltipContent side="bottom">
         Compose
-        <ShortcutHint hint="C" />
+        {hint && <ShortcutHint hint={hint} />}
       </TooltipContent>
     </Tooltip>
   );
@@ -280,6 +283,7 @@ export function AccountSwitcher({
   onManageAccounts,
   detail,
   menuAlign = "start",
+  marksOnly = false,
 }: {
   accounts: readonly Account[];
   scope: AccountScope;
@@ -289,6 +293,8 @@ export function AccountSwitcher({
   detail?: (account: Account) => string | undefined;
   /** Which edge of the button the menu lines up with; "end" for a button at the right of a page. */
   menuAlign?: "start" | "end";
+  /** In a narrow window the button shows the account marks without the name, for a crowded header. */
+  marksOnly?: boolean;
 }) {
   const selected =
     scope === "all"
@@ -306,7 +312,7 @@ export function AccountSwitcher({
           className={`electron-no-drag flex h-9 min-w-0 items-center gap-2 rounded-xl px-3 text-sm outline-none ${FLAT_KEY}`}
         >
           <AccountMarks accounts={selected ? [selected] : accounts} />
-          <span className="max-w-[280px] truncate font-medium">
+          <span className={cn("max-w-[280px] truncate font-medium", marksOnly && "hidden lg:inline")}>
             {scopeLabel}
           </span>
           <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
@@ -440,11 +446,12 @@ function FilterGroup({
   HeaderActionsProps,
   "unreadOnly" | "onUnreadOnlyChange" | "onMarkAllRead" | "shownFolders" | "onToggleFolder" | "hiddenMatches"
 >) {
+  const shortcuts = useShortcuts();
   return (
     <>
       <HeaderIconButton
         label="Mark all as read"
-        hint="⌘⇧U"
+        hint={shortcutHint(shortcuts.markAllRead)}
         disabled={!onMarkAllRead}
         onClick={() => onMarkAllRead?.()}
       >
@@ -453,7 +460,7 @@ function FilterGroup({
       <HeaderIconButton
         label="Show unread only"
         tooltip={unreadOnly ? "Showing unread only" : "Show unread only"}
-        hint="⌘U"
+        hint={shortcutHint(shortcuts.unreadOnly)}
         pressed={unreadOnly}
         onClick={() => onUnreadOnlyChange(!unreadOnly)}
       >
@@ -496,12 +503,13 @@ function HeaderActions({
   onCompose,
 }: HeaderActionsProps) {
   const searchRef = useRef<HTMLInputElement>(null);
+  const searchHint = shortcutHint(useShortcuts().search);
 
   useEffect(() => {
     if (searchOpen) searchRef.current?.focus();
   }, [searchOpen]);
 
-  // Back into the open box: ⌘K selects what it holds, Up from the first row leaves the cursor where it was.
+  // Back into the open box: the search shortcut selects what it holds, Up from the first row leaves the cursor where it was.
   useEffect(() => {
     const refocus = (event: Event) => {
       const input = searchRef.current;
@@ -545,7 +553,7 @@ function HeaderActions({
         <>
           <HeaderIconButton
             label="Search"
-            hint="⌘K"
+            hint={searchHint}
             onClick={() => onSearchOpenChange(true)}
           >
             <Search className="size-[18px]" />

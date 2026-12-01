@@ -172,6 +172,11 @@ export class MailActions {
     private send: (action: MailAction, ids: string[]) => Promise<MailActionResult[]>,
     private notify: () => void,
     private refresh: () => void,
+    /**
+     * A command on a message no folder list holds (an old search result) was carried out: `after` is
+     * the row as it is now, or null when it cannot be told. No list will ever confirm it, so none is waited for.
+     */
+    private applied?: (before: MessageSummary, after: MessageSummary | null) => void,
   ) {}
 
   private update = (): void => {
@@ -459,11 +464,15 @@ export class MailActions {
             const result = byId.get(entry.row.id);
             const before = entry.row;
             if (result?.status === "applied") {
-              entry.confirmed.set(intent.field, { intent, at, from: before.folder });
+              if (!before.unlisted) entry.confirmed.set(intent.field, { intent, at, from: before.folder });
               entry.row = changed(before, intent);
               if (intent.field === "folder") {
                 if (result.nextId) entry.row = { ...entry.row, id: result.nextId };
-                else entry.needsLocation = true;
+                else if (!before.unlisted) entry.needsLocation = true;
+              }
+              if (before.unlisted) {
+                const lost = intent.field === "delete" || (intent.field === "folder" && !result.nextId);
+                this.applied?.(before, lost ? null : entry.row);
               }
               if (this.history.has(intent.batch)) {
                 const landed = this.landed.get(intent.batch) ?? new Map<string, MessageSummary>();
@@ -473,7 +482,7 @@ export class MailActions {
             } else {
               this.failedBatches.add(intent.batch);
               const unknown = result?.status !== "failed";
-              if (unknown) {
+              if (unknown && !before.unlisted) {
                 if (intent.field === "folder") entry.needsLocation = true;
                 entry.confirmed.set(intent.field, { intent, at, from: before.folder, unknown: true });
               }

@@ -18,11 +18,14 @@ import type { ConfirmCard, ConfirmDecision, DraftInfo, PageRequest, PageResult }
 import { parseMessageId } from "@shared/ids";
 import { isValidAddress, parseRecipients } from "@shared/recipients";
 import type { OpenConversationRequest } from "@shared/notifications";
+import { MAX_MERGE_AT_ONCE } from "@shared/thread-links";
 import { isEmptySearch, matchesSearch, parseSearch, type SearchLookups } from "@shared/search-query";
 import { listKey, messageUnsubscribe, unsubscribeAllowedIn } from "@shared/unsubscribe";
 import type { AttachmentInfo, Account, Category, Contact, DraftAttachment, InvitationResponse, ListQuery, ListResult, MailAction, MailFolder, MessageDetail, MessageSummary, SavedDraft } from "@shared/types";
 
+import { reportError, wasReported } from "../events";
 import { readAttachments } from "./draft-files";
+import { isPending, type CliOutbox } from "./outbox";
 import { draftDigest, parseWhen } from "./send";
 import { detailCarriesCode, headersForCli, messageForCli, rowForCli, searchable, UNTRUSTED_NOTE, withheld, type Shaping } from "./redact";
 
@@ -64,6 +67,8 @@ export interface CliBackend {
   openConversation(request: OpenConversationRequest): void;
   /** The list rows for these message ids (from this computer's copy, else from the server). Ids that are gone are left out. */
   rows(ids: string[]): Promise<MessageSummary[]>;
+  /** Every stored message of the conversation a message belongs to, merged ones included, however old. */
+  conversation(id: string): Promise<MessageSummary[]>;
   /** Asks the page to do something the way a click would, so it gets an Undo and a Log row. */
   page(request: PageRequest): Promise<PageResult>;
   /** The draft saved on this computer with this id, as it is now. */
@@ -71,7 +76,8 @@ export interface CliBackend {
   /** Sends the draft, or schedules it for `at`, and takes it out of Drafts. Rejects when the server refuses. */
   send(draft: SavedDraft, at: number | null): Promise<void>;
   /** Asks the person with a card in the app. "no-answer" when nobody answered in time. */
-  confirm(card: ConfirmCard): Promise<ConfirmDecision | "no-answer">;
+  /** Asks the person. A message to send waits as long as it takes; `signal` takes the question back. */
+  confirm(card: ConfirmCard, signal?: AbortSignal): Promise<ConfirmDecision | "no-answer">;
   /** Changes the CLI's own settings (what the person answered "always allow" to). */
   changeSettings(change: (settings: CliSettings) => CliSettings): Promise<void>;
   /** Answers a calendar invitation; the organizer is told. */
@@ -162,6 +168,8 @@ export interface CliContext {
   undos: UndoRefs;
   /** The drafts the CLI wrote. */
   drafts: CliDrafts;
+  /** What became of each `send`, which returns before the person answers. */
+  outbox: CliOutbox;
   /** One quiet row in the Log for what was read: `context` is private (subjects, the search). */
   record: (title: string, detail: string, context?: string) => void;
   now: () => number;
@@ -704,6 +712,52 @@ async function lists(ctx: CliContext, command: "block" | "priority" | "mute", ar
   return { done: command, changes, ...(missing.length > 0 ? { missing } : {}) };
 }
 
+/**
+ * Every stored message of the conversations these rows belong to, so the page can tell which one started first
+ * and which messages came from a merged conversation. The rows named stand in for a conversation that is not stored.
+ */
+async function conversationRows(ctx: CliContext, rows: readonly MessageSummary[]): Promise<MessageSummary[]> {
+  const found = new Map<string, MessageSummary>(rows.map((row) => [row.id, row]));
+  const asked = new Set<string>();
+  for (const row of rows) {
+    const key = `${row.accountId}:${row.threadId}`;
+    if (asked.has(key)) continue;
+    asked.add(key);
+    for (const stored of await ctx.backend.conversation(row.id)) found.set(stored.id, stored);
+  }
+  return [...found.values()];
+}
+
+async function merge(ctx: CliContext, args: Args) {
+  const { rows, missing } = await rowsOf(ctx, messageIdsOf(args.positional, "merge"));
+  if (rows.some((row) => row.folder === "drafts")) usage("Drafts cannot be merged.");
+  const conversations = new Set(rows.map((row) => `${row.accountId}:${row.threadId}`));
+  if (conversations.size < 2) usage("Name messages from at least two different conversations: minimail merge <message-id> <message-id>...");
+  if (new Set(rows.map((row) => row.accountId)).size > 1) usage("Conversations of different accounts cannot be merged.");
+  if (conversations.size > MAX_MERGE_AT_ONCE) usage(`merge takes up to ${MAX_MERGE_AT_ONCE} conversations at a time`);
+  const result = await ctx.backend.page({ kind: "merge", rows: await conversationRows(ctx, rows) });
+  return changed(ctx, "merge", result, { conversations: conversations.size, ...(missing.length > 0 ? { missing } : {}) });
+}
+
+async function split(ctx: CliContext, args: Args) {
+  const { rows, missing } = await rowsOf(ctx, messageIdsOf(args.positional, "split"));
+  if (rows.some((row) => row.folder === "drafts")) usage("Drafts cannot be split.");
+  let which: string[] | null = null;
+  if (args.flags["all"] !== true) {
+    const main = rows.find((row) => row.linkedFrom === undefined);
+    if (main) {
+      usage(
+        rows.some((row) => row.linkedFrom !== undefined)
+          ? `${main.id} is in the main conversation of a merge, which stays. Name only messages of the conversations to take out, or use --all.`
+          : "That conversation was not merged into another. To split a merged conversation apart, use --all.",
+      );
+    }
+    which = [...new Set(rows.map((row) => row.linkedFrom!))];
+  }
+  const result = await ctx.backend.page({ kind: "split", rows: await conversationRows(ctx, rows), which });
+  return changed(ctx, "split", result, missing.length > 0 ? { missing } : {});
+}
+
 async function undo(ctx: CliContext, args: Args) {
   const ref = args.positional[0] ?? ctx.undos.last();
   if (!ref) throw new CliError("not-found", "Nothing to undo: the CLI has not changed anything yet.");
@@ -814,6 +868,7 @@ async function draftEdit(ctx: CliContext, args: Args) {
   if (!to && !cc && !bcc && subject === undefined && body === undefined && attachments.length === 0) {
     usage("Say what to change: --to, --cc, --bcc, --subject, --body or --attach");
   }
+  const takenBack = takeBackRequest(ctx, id);
   const result = await ctx.backend.page({
     kind: "draft",
     op: "edit",
@@ -828,14 +883,15 @@ async function draftEdit(ctx: CliContext, args: Args) {
     },
   });
   if (result.draft) ctx.drafts.record(result.draft, attachments);
-  return draftAnswer(ctx, "draft edit", result);
+  return draftAnswer(ctx, "draft edit", result, takenBack ? { requestWithdrawn: true, note: "Its send request was taken back, since the draft changed. Nothing has been sent: `send` it again if it should still go." } : {});
 }
 
 async function draftDelete(ctx: CliContext, args: Args) {
   const id = ownDraft(ctx, args.positional[0]);
+  const takenBack = takeBackRequest(ctx, id);
   const result = await ctx.backend.page({ kind: "draft", op: "delete", id });
   ctx.drafts.markDeleted(id);
-  return changed(ctx, "draft delete", result, result.draft ? { draft: result.draft } : {});
+  return changed(ctx, "draft delete", result, { ...(result.draft ? { draft: result.draft } : {}), ...(takenBack ? { requestWithdrawn: true } : {}) });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -847,9 +903,7 @@ async function askFirst(ctx: CliContext, card: ConfirmCard, what: string): Promi
   const decision = await ctx.backend.confirm(card);
   if (decision === "no-answer") throw new CliError("failed", `Nobody answered the question in MiniMail in time, so ${what} was not done.`);
   if (decision === "reject") throw new CliError("rejected", `The person said no in MiniMail, so ${what} was not done. Do not try again unless they ask you to.`);
-  // "Open in the composer": the person takes the draft over, so it is not sent from here.
-  if (decision === "review") throw new CliError("rejected", `The person opened the draft in MiniMail's composer to look it over, so ${what} was not done. They will send it themselves if they want to. Do not try again unless they ask you to.`);
-  return decision;
+  return decision === "always" ? "always" : "once";
 }
 
 /** "Always allow" on a card for a command that is not send: from now on it goes ahead without asking. */
@@ -859,6 +913,12 @@ async function allowAlways(ctx: CliContext, command: AskCommand): Promise<void> 
 
 function names(contacts: readonly Contact[]): string[] {
   return contacts.map((contact) => contact.email);
+}
+
+/** A message that waits for the person is taken back before its draft changes, so a card never shows what would not be sent. */
+function takeBackRequest(ctx: CliContext, id: string): boolean {
+  if (ctx.outbox.statusOf(id) === "sending") throw new CliError("failed", "This draft is being sent. It can no longer be changed.");
+  return ctx.outbox.withdraw(id);
 }
 
 async function send(ctx: CliContext, args: Args) {
@@ -888,55 +948,136 @@ async function send(ctx: CliContext, args: Args) {
   const unknown = everyone.filter((email) => !recipientAllowed(settings.allowedRecipients, email));
   // Files the agent added always ask, whatever is allowed: what leaves with them is not what the person sees in the list.
   const mustAsk = filesFromCli || (settings.ask.send === "ask" && unknown.length > 0);
-  let approved = saved;
-  if (mustAsk) {
-    const digest = draftDigest(saved);
-    const canAlways = !filesFromCli && settings.ask.send === "ask";
-    const decision = await askFirst(
-      ctx,
-      {
-        action: "send",
-        draftId: id,
-        from: ctx.backend.accounts().find((account) => account.id === saved.accountId)?.email ?? saved.accountId,
-        to,
-        cc: names(saved.cc),
-        bcc: names(saved.bcc),
-        subject: saved.subject.trim() || "(no subject)",
-        preview: [saved.body, saved.quoted ?? "", saved.forwarded ? `${saved.forwarded.header}\n\n${saved.forwarded.text}` : ""].filter((part) => part.trim()).join("\n\n").slice(0, 600),
-        files: (saved.attachments ?? []).map((file) => ({ filename: file.filename, size: Buffer.byteLength(file.contentBase64, "base64") })),
-        filesFromCli,
-        sendAt: at,
-        newRecipients: canAlways ? unknown : [],
-        canAlways,
-      },
-      "sending",
-    );
-    // What was approved is this draft. If anything changed while the question was open, it is not sent.
-    const now = ctx.backend.draft(id);
-    if (!now || draftDigest(now) !== digest) throw new CliError("failed", "The draft changed while MiniMail was asking, so it was not sent. Ask again.");
-    approved = now;
-    if (decision === "always" && canAlways) {
-      await ctx.backend.changeSettings((current) => ({
-        ...current,
-        allowedRecipients: [...new Set([...current.allowedRecipients, ...everyone])].slice(0, MAX_ALLOWED_RECIPIENTS),
-      }));
+  const subject = saved.subject.trim() || "(no subject)";
+  const scheduled = at !== null ? { scheduledFor: new Date(at).toISOString() } : {};
+  const signal = ctx.outbox.start({ draftId: id, subject, to: everyone, ...scheduled }, mustAsk ? "waiting" : "sending");
+  if (!signal) throw new CliError("failed", "This draft is already waiting for the person's answer in MiniMail, or is being sent. Do not send it again.");
+  const answer = { done: "send", ...scheduled, to: everyone, subject, asked: mustAsk };
+
+  if (!mustAsk) {
+    try {
+      await deliver(ctx, saved, at, everyone);
+    } catch (error) {
+      ctx.outbox.set(id, "failed", error instanceof Error ? error.message : String(error));
+      throw error;
     }
+    // Sent without being asked: the person is told, so a send they did not approve never goes unseen.
+    ctx.backend.notify(at === null ? "Sent via CLI" : "Scheduled via CLI", `To ${to.join(", ")}: ${subject}`);
+    return {
+      ...answer,
+      sent: at === null,
+      waiting: false,
+      note: at === null ? "The message was sent. It cannot be taken back." : "The message is scheduled. The person can cancel it in MiniMail's Scheduled list.",
+    };
   }
 
-  await ctx.backend.send(approved, at);
-  ctx.drafts.markDeleted(id);
-  const subject = approved.subject.trim() || "(no subject)";
-  ctx.record(at === null ? "Sent a message via CLI" : "Scheduled a message via CLI", "send", `${subject}\nTo: ${everyone.join(", ")}`);
-  // Sent without being asked: the person is told, so a send they did not approve never goes unseen.
-  if (!mustAsk) ctx.backend.notify(at === null ? "Sent via CLI" : "Scheduled via CLI", `To ${to.join(", ")}: ${subject}`);
-  return {
-    done: "send",
-    sent: at === null,
-    ...(at !== null ? { scheduledFor: new Date(at).toISOString() } : {}),
-    to: everyone,
+  const canAlways = !filesFromCli && settings.ask.send === "ask";
+  const card: ConfirmCard = {
+    action: "send",
+    draftId: id,
+    from: ctx.backend.accounts().find((account) => account.id === saved.accountId)?.email ?? saved.accountId,
+    to,
+    cc: names(saved.cc),
+    bcc: names(saved.bcc),
     subject,
-    asked: mustAsk,
-    note: at === null ? "The message was sent. It cannot be taken back." : "The message is scheduled. The person can cancel it in MiniMail's Scheduled list.",
+    preview: [saved.body, saved.quoted ?? "", saved.forwarded ? `${saved.forwarded.header}\n\n${saved.forwarded.text}` : ""].filter((part) => part.trim()).join("\n\n").slice(0, 600),
+    files: (saved.attachments ?? []).map((file) => ({ filename: file.filename, size: Buffer.byteLength(file.contentBase64, "base64") })),
+    filesFromCli,
+    sendAt: at,
+    newRecipients: canAlways ? unknown : [],
+    canAlways,
+  };
+  // Not awaited: `send` returns at once, so that several of them pile up in MiniMail for the person to answer.
+  void askThenSend(ctx, { saved, at, everyone, card, signal });
+  return {
+    ...answer,
+    sent: false,
+    waiting: true,
+    note: "NOT sent: it is waiting for the person in MiniMail. Send any others now, then run `minimail outbox --wait` to learn what became of them.",
+  };
+}
+
+async function deliver(ctx: CliContext, saved: SavedDraft, at: number | null, everyone: string[]): Promise<void> {
+  await ctx.backend.send(saved, at);
+  ctx.drafts.markDeleted(saved.id);
+  ctx.outbox.set(saved.id, at === null ? "sent" : "scheduled");
+  const subject = saved.subject.trim() || "(no subject)";
+  ctx.record(at === null ? "Sent a message via CLI" : "Scheduled a message via CLI", "send", `${subject}\nTo: ${everyone.join(", ")}`);
+}
+
+/** What happens after `send` has returned: waits for the person, then does what they said. Never rejects. */
+async function askThenSend(
+  ctx: CliContext,
+  request: { saved: SavedDraft; at: number | null; everyone: string[]; card: Extract<ConfirmCard, { action: "send" }>; signal: AbortSignal },
+): Promise<void> {
+  const { saved, at, everyone, card, signal } = request;
+  const { id } = saved;
+  const digest = draftDigest(saved);
+  let allowed = false;
+  // Nobody is waiting on the command any more, so a failure is told to the person here and kept for `outbox`.
+  const failed = (reason: string): void => {
+    ctx.outbox.set(id, "failed", reason);
+    if (allowed) ctx.backend.notify("Not sent", card.subject);
+  };
+  const refuse = (reason: string): void => {
+    failed(reason);
+    reportError("cli", "A message you allowed was not sent", reason, { context: card.subject });
+  };
+  try {
+    const decision = await ctx.backend.confirm(card, signal);
+    // Taken back (the draft changed, or the CLI was turned off): the outbox says so already.
+    if (signal.aborted) return;
+    if (decision === "review") return ctx.outbox.set(id, "opened");
+    if (decision === "reject" || decision === "no-answer") return ctx.outbox.set(id, "rejected");
+    allowed = true;
+    ctx.outbox.set(id, "sending");
+    await ctx.outbox.inTurn(async () => {
+      // What was approved is this draft. If anything changed while it waited, it is not sent.
+      const now = ctx.backend.draft(id);
+      if (!now || draftDigest(now) !== digest) return refuse("The draft changed while it waited.");
+      if (!cliCommandAllowed(ctx.settings(), "send")) return refuse("Sending through the CLI was turned off meanwhile.");
+      // Only what the card offered can be added, whatever came back.
+      const forGood = typeof decision === "object" && card.canAlways ? card.newRecipients.filter((email) => decision.allow.includes(email)) : [];
+      if (forGood.length > 0) {
+        await ctx.backend.changeSettings((current) => ({
+          ...current,
+          allowedRecipients: [...new Set([...current.allowedRecipients, ...forGood])].slice(0, MAX_ALLOWED_RECIPIENTS),
+        }));
+      }
+      await deliver(ctx, now, at, everyone);
+    });
+  } catch (error) {
+    failed(error instanceof Error ? error.message : String(error));
+    // A send that failed has recorded itself already.
+    if (!wasReported(error)) reportError("cli", allowed ? "A message you allowed was not sent" : "Could not ask about a message to send", error, { context: card.subject });
+  }
+}
+
+const OUTBOX_POLL_MS = 500;
+
+async function outbox(ctx: CliContext, args: Args, signal: AbortSignal) {
+  const ids = args.positional.length > 0 ? args.positional : undefined;
+  const unknown = ids?.find((id) => ctx.outbox.statusOf(id) === undefined);
+  if (unknown) throw new CliError("not-found", `No send was asked for ${unknown} since MiniMail started.`);
+  const hold = args.flags["wait"] === true;
+  if (!hold && args.flags["timeout"] !== undefined) usage("--timeout goes with --wait");
+  const timeout = Math.min(Math.max(parseDuration(flagText(args, "timeout") ?? "5m"), 1000), WAIT_MAX_MS);
+  const started = ctx.now();
+  let timedOut = false;
+  while (hold && ctx.outbox.list(ids).some((item) => isPending(item.status))) {
+    const left = timeout - (ctx.now() - started);
+    if (left <= 0) {
+      timedOut = true;
+      break;
+    }
+    await ctx.sleep(Math.min(OUTBOX_POLL_MS, left), signal);
+  }
+  const requests = ctx.outbox.list(ids);
+  return {
+    waiting: requests.filter((item) => item.status === "waiting").length,
+    ...(hold ? { timedOut } : {}),
+    requests,
+    note: "A `rejected` or `opened` one is the person's decision: do not send it again unless they ask you to.",
   };
 }
 
@@ -1080,6 +1221,8 @@ export async function handleCliRequest(raw: unknown, ctx: CliContext, signal: Ab
         return { ok: true, data: { drafts: ctx.drafts.list() } };
       case "send":
         return { ok: true, data: await send(ctx, args) };
+      case "outbox":
+        return { ok: true, data: await outbox(ctx, args, signal) };
       case "unsubscribe":
         return { ok: true, data: await unsubscribe(ctx, args) };
       case "invitation":
@@ -1090,6 +1233,10 @@ export async function handleCliRequest(raw: unknown, ctx: CliContext, signal: Ab
       case "priority":
       case "mute":
         return { ok: true, data: await lists(ctx, command.id, args) };
+      case "merge":
+        return { ok: true, data: await merge(ctx, args) };
+      case "split":
+        return { ok: true, data: await split(ctx, args) };
       case "pin":
       case "unpin":
       case "mark-read":

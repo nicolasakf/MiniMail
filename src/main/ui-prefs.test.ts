@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { defaultUiPrefs } from "@shared/prefs";
+import { uiPrefsPatchSchema } from "@shared/schemas";
 
 import { savedSection, sectionAt, seedSection } from "./test-settings";
 import { UiPrefsStore } from "./ui-prefs";
@@ -41,6 +42,22 @@ describe("UiPrefsStore, the choices that used to be in the page's storage", () =
   it("opens a version 3 file saved before recent searches existed, with none", () => {
     seedSection(path(), "ui", { version: 3, view: "list", pinnedDomains: ["acme.com"] });
     expect(open().get()).toMatchObject({ view: "list", pinnedDomains: ["acme.com"], recentSearches: [] });
+  });
+
+  it("opens a version 3 file saved before the shortcuts could be changed, with the defaults", () => {
+    seedSection(path(), "ui", { version: 3, view: "list", recentSearches: ["invoice"] });
+    expect(open().get()).toMatchObject({ view: "list", recentSearches: ["invoice"], shortcuts: {} });
+  });
+
+  it("accepts changed shortcuts from the page", () => {
+    expect(uiPrefsPatchSchema.parse({ shortcuts: { archive: { key: "y" }, spam: null } })).toEqual({ shortcuts: { archive: { key: "y" }, spam: null } });
+  });
+
+  it("keeps the changed shortcuts across launches, dropping a damaged one", () => {
+    open().set({ shortcuts: { archive: { key: "y" }, spam: null } });
+    expect(open().get().shortcuts).toEqual({ archive: { key: "y" }, spam: null });
+    seedSection(path(), "ui", { version: 3, shortcuts: { archive: { key: "y" }, trash: { key: "Escape" } } });
+    expect(open().get().shortcuts).toEqual({ archive: { key: "y" } });
   });
 
   it("remembers each of the choices across launches", () => {

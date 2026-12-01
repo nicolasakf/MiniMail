@@ -38,11 +38,19 @@ const server = vi.hoisted(() => ({
   events: [] as string[],
   /** Called as a preview download starts; lets a test act "while it runs". */
   onPreviewFetch: undefined as (() => void) | undefined,
-  /** The mailbox lock: one holder at a time, first come first served. */
-  lockTail: Promise.resolve(),
   connects: 0,
+  logouts: 0,
+  /** Any connection opened from now on is refused. */
+  refuseConnections: false,
+  /** Downloads of older mail (history, and previews when set) answer only once this resolves. */
+  holdHistory: undefined as Promise<void> | undefined,
+  holdPreviews: undefined as Promise<void> | undefined,
   /** The next this many mailbox locks fail as if the connection had just been lost. */
   dropLocks: 0,
+  /** The flags the mailbox says it keeps (PERMANENTFLAGS); unset means any. */
+  permanentFlags: undefined as Set<string> | undefined,
+  /** The server refuses every change of flags. */
+  refuseFlags: false,
   /** Connections closed by the app after they failed. */
   closed: 0,
 }));
@@ -51,14 +59,20 @@ vi.mock("imapflow", () => {
   class FakeImapFlow {
     usable = true;
     mailbox: unknown = false;
+    /** The mailbox lock of this connection: one holder at a time, first come first served. */
+    lockTail = Promise.resolve();
     constructor() {
       server.connects += 1;
     }
     on() {
       return this;
     }
-    async connect() {}
-    async logout() {}
+    async connect() {
+      if (server.refuseConnections) throw new Error("Too many simultaneous connections");
+    }
+    async logout() {
+      server.logouts += 1;
+    }
     close() {
       this.usable = false;
       server.closed += 1;
@@ -66,7 +80,7 @@ vi.mock("imapflow", () => {
     async list() {
       return server.gmailFolders
         ? [{ path: "INBOX" }, { path: "[Gmail]/All Mail", specialUse: "\\All" }]
-        : [{ path: "INBOX" }, { path: "Archive", specialUse: "\\Archive" }];
+        : [{ path: "INBOX" }, { path: "Archive", specialUse: "\\Archive" }, { path: "Junk", specialUse: "\\Junk" }];
     }
     async getMailboxLock() {
       if (server.dropLocks > 0) {
@@ -74,14 +88,17 @@ vi.mock("imapflow", () => {
         this.usable = false;
         throw Object.assign(new Error("Connection not available"), { code: "NoConnection", reason: "Server closed connection" });
       }
-      const previous = server.lockTail;
+      const previous = this.lockTail;
       let release!: () => void;
-      server.lockTail = new Promise<void>((resolve) => (release = resolve));
+      this.lockTail = new Promise<void>((resolve) => (release = resolve));
       await previous;
-      this.mailbox = { exists: server.messages.length, uidValidity: server.uidValidity };
+      this.mailbox = { exists: server.messages.length, uidValidity: server.uidValidity, permanentFlags: server.permanentFlags };
       return { release };
     }
-    async search(query?: { flagged?: boolean }) {
+    async search(query?: { flagged?: boolean; all?: boolean; uid?: string }) {
+      const uids = server.messages.map((message) => message.uid);
+      if (query?.all) return uids;
+      if (query?.uid) return uids.filter((uid) => uid >= Number(query.uid!.split(":")[0]));
       return query?.flagged ? server.messages.filter((message) => message.flags.has("\\Flagged")).map((message) => message.uid) : [];
     }
     async fetchOne(uid: string, query: { bodyParts?: (string | { key: string })[]; source?: unknown }) {
@@ -105,13 +122,29 @@ vi.mock("imapflow", () => {
       const { Readable } = await import("node:stream");
       return { meta: { filename: "report.pdf", contentType: "application/pdf" }, content: Readable.from([Buffer.from(content)]) };
     }
-    async *fetch(range: string | number[], query: { source?: unknown; headers?: unknown; labels?: boolean }) {
+    async *fetch(range: string | number[], query: { source?: unknown; headers?: unknown; labels?: boolean; envelope?: boolean }) {
       // A number array is uids; "n:*" and "n:m" are sequence ranges (1-based, inclusive).
       const [from, to] = Array.isArray(range) ? [0, 0] : range.split(":");
       const rows = Array.isArray(range)
         ? server.messages.filter((message) => range.includes(message.uid))
         : server.messages.slice(Math.max(0, Number(from) - 1), to === "*" ? undefined : Number(to));
       const asked = Array.isArray(range) ? [...range] : [];
+      // The history download: envelope and headers, no message text at all.
+      if (query.envelope && !query.source) {
+        server.events.push(`history:${asked.join(",")}`);
+        await server.holdHistory;
+        for (const message of rows) {
+          yield {
+            uid: message.uid,
+            flags: message.flags,
+            envelope: { from: [{ name: "Ann", address: "ann@example.com" }], to: [], subject: message.subject, messageId: `<${message.uid}@example.com>` },
+            internalDate: message.date,
+            bodyStructure: { type: "text/plain" },
+            headers: Buffer.from("List-Id: <news.example.com>\r\n\r\n"),
+          };
+        }
+        return;
+      }
       const opening = Array.isArray(query.headers) && query.headers.includes("references");
       if (query.source === true) {
         server.wholeMessages.push(asked);
@@ -122,6 +155,11 @@ vi.mock("imapflow", () => {
         server.previewRequests.push(asked);
         server.events.push(`previews:${asked.join(",")}`);
         server.onPreviewFetch?.();
+        if (server.holdPreviews) {
+          // What the server read when asked, whatever happens to the messages while the answer travels.
+          rows.splice(0, rows.length, ...rows.map((message) => ({ ...message, flags: new Set(message.flags) })));
+          await server.holdPreviews;
+        }
       }
       if (query.headers && !opening) {
         server.events.push(`headers:${rows.map((message) => message.uid).join(",")}`);
@@ -164,12 +202,14 @@ vi.mock("imapflow", () => {
       server.messages = server.messages.filter((message) => !gone.includes(message.uid));
     }
     async messageFlagsAdd(range: string, flags: string[]) {
+      if (server.refuseFlags) return false;
       server.events.push(`flags:${range}`);
       for (const message of server.messages) {
         if (range.split(",").map(Number).includes(message.uid)) flags.forEach((f) => message.flags.add(f));
       }
     }
     async messageFlagsRemove(range: string, flags: string[]) {
+      if (server.refuseFlags) return false;
       for (const message of server.messages) {
         if (range.split(",").map(Number).includes(message.uid)) flags.forEach((f) => message.flags.delete(f));
       }
@@ -180,8 +220,9 @@ vi.mock("imapflow", () => {
 
 import { BodyStore } from "./body-store";
 import type { Cipher } from "./category-store";
-import { ImapProvider, isArchivedInGmail, nextBatchSize } from "./providers/imap";
+import { ImapProvider, isArchivedInGmail, nextBatchSize, OLDER_IDLE_CLOSE_MS } from "./providers/imap";
 import { describeError } from "./providers/types";
+import { RowStore } from "./row-store";
 import { nativeIdOf, patchSummaries, type CachedFolder, type SummaryStore } from "./providers/summary-cache";
 
 const account: Account = {
@@ -210,7 +251,13 @@ beforeEach(() => {
   server.uidValidity = 1n;
   server.gmailFolders = false;
   server.connects = 0;
+  server.logouts = 0;
+  server.refuseConnections = false;
+  server.holdHistory = undefined;
+  server.holdPreviews = undefined;
   server.dropLocks = 0;
+  server.permanentFlags = undefined;
+  server.refuseFlags = false;
   server.closed = 0;
   server.previewRequests = [];
   server.openFetches = [];
@@ -219,7 +266,6 @@ beforeEach(() => {
   server.wholeMessages = [];
   server.events = [];
   server.onPreviewFetch = undefined;
-  server.lockTail = Promise.resolve();
   server.messages = [1, 2, 3].map((uid) => ({
     uid,
     flags: new Set<string>(),
@@ -264,6 +310,45 @@ describe("ImapProvider when the connection drops", () => {
       "Connection not available (the server said: Server closed connection)",
     );
     expect(server.connects).toBe(4);
+  });
+});
+
+describe("ImapProvider moves into and out of Spam", () => {
+  const first = () => server.messages.find((message) => message.uid === 1)!;
+  /** Moves message 1 and returns the flags it had when it left. */
+  const move = async (action: "spam" | "unarchive" | "archive" | "trash", folder: MailFolder, flags: string[] = []) => {
+    const message = first();
+    message.flags = new Set(flags);
+    await launch().act(action, folder, ["1"]).catch(() => undefined); // expected: the fake has no Trash folder
+    return [...message.flags];
+  };
+
+  it("tags mail marked as spam", async () => {
+    expect(await move("spam", "inbox", ["$NotJunk"])).toEqual(["$Junk"]);
+    expect(server.events.at(-1)).toBe("move:1");
+  });
+
+  it("tags mail rescued from Spam", async () => {
+    expect(await move("unarchive", "spam", ["$Junk"])).toEqual(["$NotJunk"]);
+    server.messages.push({ uid: 1, flags: new Set(), subject: "Message 1", date: new Date() });
+    expect(await move("archive", "spam", ["$Junk"])).toEqual(["$NotJunk"]);
+  });
+
+  it("leaves the tags alone on other moves", async () => {
+    expect(await move("archive", "inbox")).toEqual([]);
+  });
+
+  it("only moves where the server keeps no such keywords, or refuses them", async () => {
+    server.permanentFlags = new Set(["\\Seen"]);
+    expect(await move("spam", "inbox")).toEqual([]);
+    expect(server.events).toContain("move:1");
+
+    server.permanentFlags = undefined;
+    server.refuseFlags = true;
+    server.events = [];
+    server.messages.push({ uid: 1, flags: new Set(), subject: "Message 1", date: new Date() });
+    expect(await move("spam", "inbox")).toEqual([]);
+    expect(server.events).toContain("move:1");
   });
 });
 
@@ -863,5 +948,187 @@ describe("ImapProvider with saved messages", () => {
     expect(opened[0].text).toBe("Hello 3");
     // No list was read, so the folder's numbering was learned from the download itself.
     expect(saved.forAccount("acc1").get("inbox", "3", "1")?.text).toBe("Hello 3");
+  });
+});
+
+describe("ImapProvider and the stored history", () => {
+  const plain: Cipher = {
+    isEncryptionAvailable: () => true,
+    encryptString: (text) => Buffer.from(text),
+    decryptString: (data) => Buffer.from(data).toString(),
+  };
+  const mail = (uid: number) => ({ uid, flags: new Set<string>(), subject: `Message ${uid}`, date: new Date(Date.UTC(2026, 0, uid)) });
+  const control = { keepGoing: () => true, progress: () => undefined };
+  const stored = () => {
+    const store = new RowStore(null, plain).forAccount("acc1");
+    return { store, ids: () => store.index!("inbox").map((entry) => Number(entry.nativeId)).sort((a, b) => a - b) };
+  };
+
+  beforeEach(() => {
+    server.messages = [1, 2, 3, 4, 5].map(mail);
+  });
+
+  it("downloads the rows older than the list from their headers, then only what is above the mark", async () => {
+    const { store, ids } = stored();
+    const provider = launch(store);
+    await provider.list("inbox", 2);
+    expect(ids()).toEqual([4, 5]);
+
+    await provider.fillHistory("inbox", control);
+
+    expect(ids()).toEqual([1, 2, 3, 4, 5]);
+    expect(store.row!("inbox", "1")).toMatchObject({ partial: true, snippet: "", subject: "Message 1" });
+    expect(store.mark!("inbox")).toEqual({ complete: true, top: "5" });
+
+    // Mail that arrived while this folder was not being listed leaves no gap.
+    server.messages.push(mail(6), mail(7), mail(8));
+    server.events = [];
+    await provider.list("inbox", 2);
+    await provider.fillHistory("inbox", control);
+    expect(ids()).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(server.events.filter((event) => event.startsWith("history:"))).toEqual(["history:6"]);
+  });
+
+  it("keeps history through a later list, and drops what left the part the list covers", async () => {
+    const { store, ids } = stored();
+    const provider = launch(store);
+    await provider.list("inbox", 3);
+    await provider.fillHistory("inbox", control);
+    server.messages = server.messages.filter((message) => message.uid !== 4);
+
+    await provider.list("inbox", 3);
+
+    expect(ids()).toEqual([1, 2, 3, 5]);
+  });
+
+  it("gets the preview of a row saved from headers when it is asked for", async () => {
+    const { store } = stored();
+    const provider = launch(store);
+    await provider.list("inbox", 1);
+    await provider.fillHistory("inbox", control);
+
+    expect(await provider.fillPreviews("inbox", ["1", "5"])).toBe(1);
+
+    expect(store.row!("inbox", "1")?.partial).toBeUndefined();
+    expect(store.row!("inbox", "1")?.snippet).toContain("Hello 1");
+  });
+
+  it("forgets a message that is gone from the server when it is opened", async () => {
+    const { store, ids } = stored();
+    const provider = launch(store);
+    await provider.list("inbox", 2);
+    await provider.fillHistory("inbox", control);
+    server.messages = server.messages.filter((message) => message.uid !== 1);
+
+    expect(await provider.get("inbox", ["1"])).toEqual([]);
+
+    expect(ids()).toEqual([2, 3, 4, 5]);
+  });
+});
+
+describe("ImapProvider puts what the person asks for first", () => {
+  const plain: Cipher = {
+    isEncryptionAvailable: () => true,
+    encryptString: (text) => Buffer.from(text),
+    decryptString: (data) => Buffer.from(data).toString(),
+  };
+  const control = { keepGoing: () => true, progress: () => undefined };
+  const stored = () => new RowStore(null, plain).forAccount("acc1");
+  const held = () => {
+    let release!: () => void;
+    const until = new Promise<void>((resolve) => (release = resolve));
+    return { until, release };
+  };
+
+  beforeEach(() => {
+    server.messages = [1, 2, 3, 4, 5].map((uid) => ({
+      uid,
+      flags: new Set<string>(),
+      subject: `Message ${uid}`,
+      date: new Date(Date.UTC(2026, 0, uid)),
+    }));
+  });
+
+  it("opens a message before the refreshes that were already waiting", async () => {
+    const provider = launch(memoryStore());
+    let opened: Promise<unknown> | undefined;
+    server.onPreviewFetch = () => {
+      server.onPreviewFetch = undefined;
+      opened = provider.get("inbox", ["1"]);
+    };
+
+    await Promise.all([provider.list("inbox", 100), provider.list("spam", 100), provider.list("archive", 100)]);
+    await opened;
+
+    // Next after the command that was already running.
+    expect(server.events.map((event) => event.split(":")[0]).slice(0, 2)).toEqual(["previews", "get"]);
+  });
+
+  it("opens a message while older mail is still downloading, on a connection of its own", async () => {
+    const store = stored();
+    const provider = launch(store);
+    await provider.list("inbox", 2);
+    const history = held();
+    server.holdHistory = history.until;
+    const filling = provider.fillHistory("inbox", control);
+    await vi.waitFor(() => expect(server.events.some((event) => event.startsWith("history:"))).toBe(true));
+
+    expect(await provider.get("inbox", ["5"])).toHaveLength(1);
+    expect(store.row!("inbox", "1")).toBeUndefined();
+
+    history.release();
+    await filling;
+    expect(store.row!("inbox", "1")).toBeDefined();
+    expect(server.connects).toBe(2);
+    await provider.close();
+  });
+
+  it("keeps what the person did while an older preview was downloading", async () => {
+    const store = stored();
+    const provider = launch(store);
+    await provider.list("inbox", 1);
+    await provider.fillHistory("inbox", control);
+    const previews = held();
+    server.holdPreviews = previews.until;
+    server.previewRequests = [];
+    const filling = provider.fillPreviews("inbox", ["1", "2"], true);
+    await vi.waitFor(() => expect(server.previewRequests).toHaveLength(1));
+
+    await provider.act("markRead", "inbox", ["1"]);
+    await provider.act("spam", "inbox", ["2"]);
+    previews.release();
+    expect(await filling).toBe(1);
+
+    expect(store.row!("inbox", "1")).toMatchObject({ unread: false, snippet: expect.stringContaining("Hello 1") });
+    expect(store.row!("inbox", "2")).toBeUndefined();
+    await provider.close();
+  });
+
+  it("logs the connection for older mail out once it has nothing to do", async () => {
+    const store = stored();
+    const provider = launch(store);
+    await provider.list("inbox", 2);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await provider.fillHistory("inbox", control);
+      expect(server.logouts).toBe(0);
+      await vi.advanceTimersByTimeAsync(OLDER_IDLE_CLOSE_MS);
+      expect(server.logouts).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    await provider.close();
+  });
+
+  it("downloads older mail over the first connection when the server refuses a second", async () => {
+    const store = stored();
+    const provider = launch(store);
+    await provider.list("inbox", 2);
+    server.refuseConnections = true;
+
+    await provider.fillHistory("inbox", control);
+
+    expect(store.row!("inbox", "1")).toBeDefined();
+    await provider.close();
   });
 });

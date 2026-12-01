@@ -37,6 +37,17 @@ const api: MiniMailApi = {
     list: (query) => invoke(IPC.mailList, query),
     get: (ids) => invoke(IPC.mailGet, ids),
     act: (action, ids) => invoke(IPC.mailAct, action, ids),
+    search: (request) => invoke(IPC.mailSearch, request),
+    older: (request) => invoke(IPC.mailOlder, request),
+    previews: (ids) => invoke(IPC.mailPreviews, ids),
+    stored: (ids) => invoke(IPC.mailStored, ids),
+    conversation: (id) => invoke(IPC.mailConversation, id),
+    history: () => invoke(IPC.mailHistory),
+    onHistory: (listener) => {
+      const handler = (_event: unknown, state: Parameters<typeof listener>[0]) => listener(state);
+      ipcRenderer.on(IPC.mailHistoryChanged, handler);
+      return () => ipcRenderer.removeListener(IPC.mailHistoryChanged, handler);
+    },
     unsubscribe: (ids) => invoke(IPC.mailUnsubscribe, ids),
     send: (draft) => invoke(IPC.mailSend, draft),
     contacts: () => invoke(IPC.mailContacts),
@@ -66,11 +77,18 @@ const api: MiniMailApi = {
     setCodeModel: (model) => invoke(IPC.categoriesSetCodeModel, model),
     setSortModel: (model) => invoke(IPC.categoriesSetSortModel, model),
     setSortFolders: (folders) => invoke(IPC.categoriesSetSortFolders, folders),
+    setSortingHeld: (held, range) => invoke(IPC.categoriesSetSortingHeld, held, range),
+    sortEstimate: (request) => invoke(IPC.categoriesSortEstimate, request),
     setCompletion: (settings) => invoke(IPC.categoriesSetCompletion, settings),
     testModel: (purpose, model) => invoke(IPC.categoriesTest, { purpose, model }),
     reclassify: (options) => invoke(IPC.categoriesReclassify, options),
-    sortCounts: (options) => invoke(IPC.categoriesSortCounts, options),
+    stopSorting: () => invoke(IPC.categoriesStopSorting),
     assign: (threads, categoryId, ref, via) => invoke(IPC.categoriesAssign, { threads, categoryId, ref, via }),
+  },
+  threads: {
+    merge: (request) => invoke(IPC.threadsMerge, request),
+    split: (request) => invoke(IPC.threadsSplit, request),
+    revert: (change) => invoke(IPC.threadsRevert, change),
   },
   completion: {
     suggest: (request) => invoke(IPC.completionSuggest, request),

@@ -23,7 +23,7 @@ const EXEMPT = new Set([
 ]);
 
 const RECORDS =
-  /\b(reportError|reportWarning|reportSyncFailure|reportEvent|reportToJournal|reportIpcFailure|recordAction|noteShownError|logEvent|writeLogLine|toast\.error|reject\(|throw\b|this\.report\(|report\.current)|expected:/;
+  /\b(reportError|reportWarning|reportSyncFailure|reportDownloadFailure|reportEvent|reportToJournal|reportIpcFailure|recordAction|noteShownError|logEvent|writeLogLine|toast\.error|reject\(|throw\b|this\.report\(|report\.current)|expected:/;
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {

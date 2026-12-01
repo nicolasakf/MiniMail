@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { BellOff, ChevronRight, Pin, ShieldBan, Zap, type LucideIcon } from "lucide-react";
 
 import { isBlockedAddress } from "@shared/blocklist";
@@ -17,13 +18,17 @@ import { usePinnedDomains } from "@/hooks/use-pinned-domains";
 import { useBlockList } from "@/lib/blocklist";
 import { BLOCKED_TEXT, MUTED_TEXT } from "@/lib/highlight";
 import { cn } from "@/lib/utils";
-import { FLAT_KEY, FLAT_KEY_IN } from "@/components/ui/keys";
+import { FLAT_KEY, FLAT_KEY_IN, ICON_TOGGLE } from "@/components/ui/keys";
 
 import { SenderAvatar } from "./sender-avatar";
 import { reportError } from "@/lib/events";
 
 const ROW =
   "corner-squircle flex w-full cursor-default items-center gap-2.5 rounded-xl px-2 text-left text-sm outline-none transition-[box-shadow,background-color]";
+
+/** Guesses before a row is measured (px, its gap included). */
+const DOMAIN_ROW = 46;
+const SENDER_ROW = 50;
 
 const DEFAULT_WIDTH = 288;
 const MIN_WIDTH = 220;
@@ -66,15 +71,6 @@ export type SenderNavRow =
   | { kind: "domain"; domain: string; open: boolean }
   | { kind: "sender"; key: string; domain: string; nested: boolean };
 
-/** Keeps the row the keyboard moved to in sight. */
-function useScrollIntoView(selected: boolean) {
-  const ref = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (selected) ref.current?.scrollIntoView?.({ block: "nearest" });
-  }, [selected]);
-  return ref;
-}
-
 function UnreadDot({ unread }: { unread: boolean }) {
   return (
     <span className="flex w-2 shrink-0 justify-center">
@@ -100,11 +96,9 @@ function SenderRow({
   onSelect: (key: string) => void;
   onMenu?: SenderMenuHandler;
 }) {
-  const ref = useScrollIntoView(selected);
   const blocked = isBlockedAddress(useBlockList(), sender.email);
   return (
     <button
-      ref={ref}
       type="button"
       role="option"
       aria-selected={selected}
@@ -164,10 +158,9 @@ function DomainRow({
   onTogglePin: (domain: string) => void;
   onMenu?: SenderMenuHandler;
 }) {
-  const ref = useScrollIntoView(selected);
   return (
     <div
-      className="group relative"
+      className="group lift-host relative"
       data-tinted={selected || undefined}
       onContextMenu={(event) => {
         if (!onMenu) return;
@@ -188,7 +181,6 @@ function DomainRow({
         <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} />
       </button>
       <button
-        ref={ref}
         type="button"
         className={cn(
           ROW,
@@ -214,11 +206,10 @@ function DomainRow({
         aria-pressed={pinned}
         title={pinned ? "Unpin domain" : "Pin domain"}
         className={cn(
-          "absolute right-1.5 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-[10px] outline-none focus-visible:opacity-100",
-          FLAT_KEY_IN,
-          pinned
-            ? "key-on text-[hsl(var(--chart-3))]"
-            : "text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100",
+          "absolute right-1.5 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-[10px] focus-visible:opacity-100",
+          ICON_TOGGLE,
+          "aria-pressed:text-[hsl(var(--chart-3))]",
+          !pinned && "opacity-0 group-hover:opacity-100",
         )}
         onClick={() => onTogglePin(group.domain)}
       >
@@ -354,6 +345,61 @@ export function SenderPanel({
   }, [byDomain, senders, domains, openDomains]);
   if (navRows) navRows.current = rows;
 
+  const listRef = useRef<HTMLDivElement>(null);
+  const domainByName = useMemo(() => new Map(domains.map((group) => [group.domain, group])), [domains]);
+  const senderByKey = useMemo(() => new Map(senders.map((sender) => [sender.key, sender])), [senders]);
+  // Only the rows in (or near) the viewport are in the DOM: the stored mail has thousands of senders.
+  const virtualizer = useVirtualizer({
+    count: loading ? 0 : rows.length,
+    getScrollElement: () => listRef.current,
+    estimateSize: (index) => (rows[index]!.kind === "domain" ? DOMAIN_ROW : SENDER_ROW),
+    getItemKey: (index) => {
+      const row = rows[index]!;
+      return row.kind === "domain" ? `domain:${row.domain}` : `sender:${row.key}`;
+    },
+    overscan: 10,
+  });
+
+  // Keep the row the keyboard moved to in sight. A picked domain wins: the sender stands in under it.
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  useEffect(() => {
+    const index = rowsRef.current.findIndex((row) =>
+      selectedDomain ? row.kind === "domain" && row.domain === selectedDomain : row.kind === "sender" && row.key === selectedKey,
+    );
+    if (index >= 0) virtualizer.scrollToIndex(index, { align: "auto" });
+  }, [selectedKey, selectedDomain, byDomain, virtualizer]);
+
+  const renderRow = (row: SenderNavRow) => {
+    if (row.kind === "domain") {
+      const group = domainByName.get(row.domain)!;
+      return (
+        <DomainRow
+          group={group}
+          open={row.open}
+          selected={group.domain === selectedDomain}
+          focused={focused}
+          pinned={pinned.has(group.domain)}
+          onSelect={onSelectDomain}
+          onToggle={toggleDomain}
+          onTogglePin={togglePin}
+          onMenu={onMenu}
+        />
+      );
+    }
+    const sender = senderByKey.get(row.key)!;
+    return (
+      <SenderRow
+        sender={sender}
+        selected={sender.key === selectedKey}
+        focused={focused}
+        nested={row.nested}
+        onSelect={onSelect}
+        onMenu={onMenu}
+      />
+    );
+  };
+
   const toggleDomain = (domain: string) => {
     setOpenDomains((previous) => {
       const next = new Set(previous);
@@ -414,6 +460,7 @@ export function SenderPanel({
       />
       {/* Beside the thread there is no toolbar above, so the list starts at the toolbar's height. */}
       <div
+        ref={listRef}
         role="listbox"
         aria-label="Senders"
         className={cn("min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-6", underToolbar ? "pt-2" : "pt-16")}
@@ -431,47 +478,22 @@ export function SenderPanel({
           <p className="px-3 pt-6 text-center text-sm text-muted-foreground">No senders here.</p>
         )}
 
-        {byDomain
-          ? domains.map((group) => {
-              const open = openDomains.has(group.domain);
-              return (
-                <div key={group.domain} role="group" aria-label={group.domain} className="space-y-0.5">
-                  <DomainRow
-                    group={group}
-                    open={open}
-                    selected={group.domain === selectedDomain}
-                    focused={focused}
-                    pinned={pinned.has(group.domain)}
-                    onSelect={onSelectDomain}
-                    onToggle={toggleDomain}
-                    onTogglePin={togglePin}
-                    onMenu={onMenu}
-                  />
-                  {open &&
-                    group.senders.map((sender) => (
-                      <SenderRow
-                        key={sender.key}
-                        sender={sender}
-                        selected={sender.key === selectedKey}
-                        focused={focused}
-                        nested
-                        onSelect={onSelect}
-                        onMenu={onMenu}
-                      />
-                    ))}
-                </div>
-              );
-            })
-          : senders.map((sender) => (
-              <SenderRow
-                key={sender.key}
-                sender={sender}
-                selected={sender.key === selectedKey}
-                focused={focused}
-                onSelect={onSelect}
-                onMenu={onMenu}
-              />
+        {!loading && (
+          <div role="presentation" className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+            {virtualizer.getVirtualItems().map((virtual) => (
+              <div
+                key={virtual.key}
+                ref={virtualizer.measureElement}
+                data-index={virtual.index}
+                role="presentation"
+                className="absolute left-0 top-0 w-full pb-0.5"
+                style={{ transform: `translateY(${virtual.start}px)` }}
+              >
+                {renderRow(rows[virtual.index]!)}
+              </div>
             ))}
+          </div>
+        )}
       </div>
     </aside>
   );

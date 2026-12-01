@@ -10,6 +10,7 @@ import type {
   MessageDetail,
   MessageSummary,
 } from "@shared/types";
+import { wellFormed } from "@shared/well-formed";
 
 /** The message as the page opens it: the list's row with the downloaded text (not the pieces kept only for the store). */
 export function detailFrom(summary: MessageSummary, body: StoredBody, html: string | null = body.html): MessageDetail {
@@ -80,6 +81,14 @@ export interface BodyView {
   retire(folder: MailFolder, keepScope: string): void;
 }
 
+/** How a history download is watched and stopped. */
+export interface HistoryControl {
+  /** False once the computer sleeps, loses the network or the account goes: stop; the next run carries on. */
+  keepGoing(): boolean;
+  /** How many of the rows this run has to download are done. */
+  progress(done: number, total: number): void;
+}
+
 /** One mailbox on one provider. All ids passed in are provider-native (UID / Graph id). */
 export interface MailProvider {
   /** Connects and checks credentials; throws a readable error on failure. */
@@ -93,6 +102,21 @@ export interface MailProvider {
    * attachment files or embedded images. Resolves with how many were saved; providers that keep nothing omit it.
    */
   prefetch?(folder: MailFolder, nativeIds: string[]): Promise<number>;
+  /**
+   * Downloads the rows of every message of a folder that is not stored yet (all of its history the
+   * first time, then only what arrived since). The folder must have been listed once. Providers that
+   * keep no rows omit it.
+   */
+  fillHistory?(folder: MailFolder, control: HistoryControl): Promise<void>;
+  /** How many messages a folder holds on the server, from `since` on when given; 0 for a folder the account lacks. */
+  count?(folder: MailFolder, since?: Date): Promise<number>;
+  /** The stored messages of a folder that have no preview, newest first. Omitted when every row has one. */
+  previewsMissing?(folder: MailFolder): Promise<string[]>;
+  /**
+   * Downloads the preview of rows saved from headers alone. Resolves with how many got one. `bulk` marks a
+   * download of older mail nobody is looking at: like `fillHistory`, it never holds up what the person asks for.
+   */
+  fillPreviews?(folder: MailFolder, nativeIds: string[], bulk?: boolean): Promise<number>;
   act(action: MailAction, folder: MailFolder, nativeIds: string[]): Promise<MailActionResult[]>;
   send(draft: Draft): Promise<void>;
   /** Downloads one attachment of a message, named by the `id` in its `AttachmentInfo`. */
@@ -157,5 +181,15 @@ export function makeSnippet(text: string | null | undefined, max = 500): string 
     .filter((line) => !line.trimStart().startsWith(">"))
     .join(" ");
   const flat = lines.replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+  return flat.length > max ? `${wellFormed(flat.slice(0, max - 1))}…` : wellFormed(flat);
+}
+
+/**
+ * What a move tells the server about spam: mail entering Spam is junk, mail rescued from it (Inbox
+ * or Archive) is not. Any other action, trashing spam included, says nothing.
+ */
+export function junkVerdict(action: MailAction, folder: MailFolder): "junk" | "notJunk" | undefined {
+  if (action === "spam") return "junk";
+  if (folder === "spam" && (action === "unarchive" || action === "archive")) return "notJunk";
+  return undefined;
 }

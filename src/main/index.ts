@@ -7,6 +7,7 @@ import { promises as dns } from "node:dns";
 import { app, BrowserWindow, dialog, net, Notification, powerMonitor, safeStorage, shell } from "electron";
 import { autoUpdater } from "electron-updater";
 
+import { cliCommandAllowed } from "@shared/cli";
 import { senderDomain } from "@shared/categories";
 import { IPC } from "@shared/ipc";
 import type { NotificationTestResult, OpenConversationRequest } from "@shared/notifications";
@@ -14,10 +15,12 @@ import { storeLimitBytes } from "@shared/offline";
 
 import { AiSettingsStore } from "./ai-settings";
 import { AttachmentFiles } from "./attachment-files";
+import { askThroughPage } from "./cli/ask";
 import { abortableSleep, CliDrafts, handleCliRequest, UndoRefs, type CliBackend } from "./cli/commands";
 import { CliController } from "./cli/controller";
+import { CliOutbox } from "./cli/outbox";
 import { appBundleOf, cliPaths } from "./cli/launcher";
-import { PageBridge, PageTimeoutError } from "./cli/page-bridge";
+import { PageBridge } from "./cli/page-bridge";
 import { draftToSend } from "./cli/send";
 import { resolveRows } from "./cli/rows";
 import { CliServer } from "./cli/server";
@@ -28,6 +31,11 @@ import { Completer } from "./completion";
 import { Categorizer } from "./categorizer";
 import { VerificationCodes } from "./verification-codes";
 import { AiKeyStore, CategoryStore } from "./category-store";
+import { ClassificationTable } from "./classification-table";
+import { ThreadLinkTable } from "./thread-link-table";
+import { ThreadLinks } from "./thread-links";
+import { removeLeftoverFiles } from "./leftover-files";
+import { mailDatabasePath } from "./mail-database-file";
 import { registerIpc, publishEvents } from "./ipc";
 import { EventJournal } from "./event-journal";
 import { installJournal, recordInfo, reportError } from "./events";
@@ -36,7 +44,7 @@ import type { OAuthConfig } from "./oauth";
 import { flushLog, initLog, logEvent, logPath, writeLogLine } from "./log";
 import { perfLog } from "./perf";
 import { findGravatar, findSiteIcon } from "./logos/icon-finder";
-import { LogoCache } from "./logos/logo-cache";
+import { importLogoFile, LogoCache } from "./logos/logo-cache";
 import { LogoService } from "./logos/logo-service";
 import { LogoSettingsStore } from "./logos/logo-settings";
 import { safeFetch } from "./logos/net-guard";
@@ -53,7 +61,10 @@ import { UiPrefsStore } from "./ui-prefs";
 import { TrustedSenders } from "./trusted-senders";
 import { BodyPrefetcher } from "./body-prefetch";
 import { BodyStore } from "./body-store";
-import { MailCache } from "./mail-cache";
+import { importMailCache } from "./mail-cache";
+import { HistorySync } from "./history-sync";
+import { MailSearch } from "./mail-search";
+import { RowStore } from "./row-store";
 import { OfflineSettingsStore } from "./offline-settings";
 import { MailService } from "./service";
 import { UpdateSettingsStore } from "./update-settings";
@@ -124,8 +135,10 @@ let cliServer: CliServer | null = null;
 let pageBridge: PageBridge | null = null;
 let cliController: CliController | null = null;
 let service: MailService | null = null;
-let categoryStore: CategoryStore | null = null;
-let mailCache: MailCache | null = null;
+let classificationTable: ClassificationTable | null = null;
+let threadLinkTable: ThreadLinkTable | null = null;
+let rowStore: RowStore | null = null;
+let history: HistorySync | null = null;
 let bodyStore: BodyStore | null = null;
 let logoCache: LogoCache | null = null;
 let pollTimer: NodeJS.Timeout | null = null;
@@ -385,10 +398,19 @@ if (!app.requestSingleInstanceLock()) {
     installJournal(journal);
     logEvent("app", `MiniMail ${app.getVersion()} started`, "info");
     const store = new AccountStore(join(userData, "accounts.json"));
-    categoryStore = new CategoryStore(join(userData, "categories.json"));
     const settings = new SettingsFile(join(userData, "settings.json"));
+    removeLeftoverFiles(userData, settings);
     const keys = new AiKeyStore(join(userData, "ai-gateway.json"), safeStorage);
+    const offlineSettings = new OfflineSettingsStore(settings.section("offline"));
+    // The mail database comes before the stores that keep their rows in it.
+    const savedText = new BodyStore(mailDatabasePath(userData), safeStorage, storeLimitBytes(offlineSettings.get()));
+    bodyStore = savedText;
+    classificationTable = new ClassificationTable(savedText.database(), safeStorage);
+    threadLinkTable = new ThreadLinkTable(savedText.database(), safeStorage);
+    const threadLinks = new ThreadLinks(threadLinkTable);
+    const categoryStore = new CategoryStore(join(userData, "categories.json"), classificationTable);
     const aiSettings = new AiSettingsStore(settings.section("ai"), { keyAlreadySet: keys.any() });
+    const uiPrefs = new UiPrefsStore(settings.section("ui"));
     const categorizer = new Categorizer({
       store: categoryStore,
       keys,
@@ -399,6 +421,19 @@ if (!app.requestSingleInstanceLock()) {
       sortModel: () => aiSettings.sortModel(),
       checkCodeModel,
       sortFolders: () => aiSettings.sortFolders(),
+      // A finished setup guide never holds, whatever was saved.
+      sortingHeld: () => aiSettings.sortingHeld() && uiPrefs.get().onboarded !== true,
+      sortBound: () => aiSettings.sortBound(),
+      job: { get: () => aiSettings.sortJob(), set: (job) => aiSettings.setSortJob(job) },
+      online: isNetworkOnline,
+      mail: {
+        refresh: (folders) => service!.sortFolders(folders),
+        rows: (accountId, folder, range) => service!.sortRows(accountId, folder, range),
+        withPreviews: (ids) => service!.sortPreviews(ids),
+        complete: (accountId) => history?.complete(accountId) ?? false,
+        givenUp: (id) => service!.previewGivenUp(id),
+        retryPreviews: () => service!.forgetPreviewFailures(),
+      },
       classify: createJevClassifier(() => aiSettings.sortProvider(), (provider) => keys.get(provider), () => aiSettings.sortModel()),
       // New answers change what the list should show, so ask the page to refresh.
       onUpdated: () => {
@@ -411,10 +446,10 @@ if (!app.requestSingleInstanceLock()) {
       settings: () => aiSettings.completion(),
       model: () => ({ provider: aiSettings.codeProvider(), apiKey: keys.get(aiSettings.codeProvider()), model: aiSettings.completion().model }),
     });
-    mailCache = new MailCache(join(userData, "mail-cache.json"), safeStorage);
-    const offlineSettings = new OfflineSettingsStore(settings.section("offline"));
-    const savedText = new BodyStore(join(userData, "message-text.sqlite"), safeStorage, storeLimitBytes(offlineSettings.get()));
-    bodyStore = savedText;
+    const rows = new RowStore(savedText.database(), safeStorage);
+    rowStore = rows;
+    importMailCache(join(userData, "mail-cache.json"), safeStorage, rows);
+    const searcher = new MailSearch(rows, savedText, threadLinks);
     const prefetcher = new BodyPrefetcher(() => offlineSettings.get(), isNetworkOnline, Date.now, (date) => savedText.hasRoomFor(date));
     perfLog("stores loaded", `${store.list().length} accounts`);
     service = new MailService(
@@ -422,11 +457,27 @@ if (!app.requestSingleInstanceLock()) {
       oauthConfig,
       openExternalSafely,
       categorizer,
-      mailCache,
+      rows,
       new InvitationAnswers(join(userData, "invitation-answers.json")),
       bodyStore,
       prefetcher,
+      searcher,
+      threadLinks,
     );
+    history = new HistorySync(
+      () => service!.historyTargets(),
+      isNetworkOnline,
+      (state) => mainWindow?.webContents.send(IPC.mailHistoryChanged, state),
+    );
+    service.onAccountAdded = () => history?.accountAdded();
+    service.downloads = {
+      online: isNetworkOnline,
+      limited: (accountId) => history!.limited(accountId),
+      reportDownloadFailure: (accountId, title, error) => history!.reportDownloadFailure(accountId, title, error),
+    };
+    // A sort of older mail that is waiting for it looks again as it arrives.
+    history.onRunEnd = () => categorizer.resume(true);
+    service.onRowsChanged = () => mainWindow?.webContents.send(IPC.mailHistoryChanged, history!.state());
     attachmentFiles = new AttachmentFiles({
       tempRoot: join(app.getPath("temp"), "minimail-attachments"),
       openPath: (path) => shell.openPath(path),
@@ -456,7 +507,8 @@ if (!app.requestSingleInstanceLock()) {
         return key && model ? createCodeFallback(provider, key, model) : null;
       },
     });
-    logoCache = new LogoCache(join(userData, "logos.json"), safeStorage);
+    logoCache = new LogoCache(savedText.database(), safeStorage);
+    importLogoFile(join(userData, "logos.json"), safeStorage, logoCache);
     const logoSettings = new LogoSettingsStore(settings.section("logos"));
     const finder = { fetch: safeFetch, resolveTxt: (name: string) => dns.resolveTxt(name) };
     const logos = new LogoService({
@@ -507,6 +559,7 @@ if (!app.requestSingleInstanceLock()) {
     pageBridge = bridge;
     const undos = new UndoRefs();
     const cliDrafts = new CliDrafts();
+    const cliOutbox = new CliOutbox();
     const cliBackend: CliBackend = {
       version: app.getVersion(),
       accounts: () => service!.listAccounts(),
@@ -517,6 +570,7 @@ if (!app.requestSingleInstanceLock()) {
       carriesCode: (detail) => codes.carriesCode(detail),
       openConversation,
       rows: (ids) => resolveRows((query) => service!.list(query), ids),
+      conversation: (id) => service!.conversation(id),
       // Downloading a forwarded message's files can take longer than any other request.
       page: (request) => bridge.request(request, request.kind === "draft" && request.op === "create" && request.compose.withAttachments ? 3 * 60_000 : undefined),
       draft: (id) => drafts.list().find((candidate) => candidate.id === id),
@@ -528,19 +582,15 @@ if (!app.requestSingleInstanceLock()) {
         drafts.remove(saved.id);
         for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IPC.draftsChanged);
       },
-      confirm: async (card) => {
+      confirm: askThroughPage({
+        page: bridge,
         // Said plainly and without the subject or the people, which anyone looking at the screen could read.
-        if (BrowserWindow.getFocusedWindow() === null) {
+        announce: (card) => {
+          if (BrowserWindow.getFocusedWindow() !== null) return;
           showNotification({ title: "MiniMail is waiting for your answer", body: `A command-line agent wants to ${card.action === "send" ? "send a message" : card.action === "unsubscribe" ? "unsubscribe you from a list" : "answer an invitation"}.`, silent: false });
-        }
-        try {
-          const answer = await bridge.request({ kind: "confirm", card }, 5 * 60_000);
-          return answer.decision ?? "reject";
-        } catch (error) {
-          if (error instanceof PageTimeoutError) return "no-answer";
-          throw error;
-        }
-      },
+        },
+        expired: (card) => recordInfo("cli", "Nobody answered a request from the CLI in time", "", card.action === "send" ? { context: card.subject } : {}),
+      }),
       changeSettings: async (change) => void (await cliController!.set(change(cliSettings.get()))),
       respond: (id, response) => service!.respondToInvitation(id, response),
       notify: (title, body) => showNotification({ title, body, silent: false }),
@@ -556,6 +606,7 @@ if (!app.requestSingleInstanceLock()) {
             backend: cliBackend,
             undos,
             drafts: cliDrafts,
+            outbox: cliOutbox,
             // What was read stays private: the subjects and the search go in `context`, never in the title.
             record: (title, detail, context) => recordInfo("cli", title, detail, context ? { context } : {}),
             now: Date.now,
@@ -571,6 +622,10 @@ if (!app.requestSingleInstanceLock()) {
       home: homedir(),
       executable: process.execPath,
       appBundle: appBundleOf(process.execPath, app.isPackaged),
+      // Messages that wait are taken back once the CLI may no longer send.
+      changed: (settings) => {
+        if (!cliCommandAllowed(settings, "send")) cliOutbox.withdrawAll();
+      },
     }));
     // Looks for a new version of MiniMail on GitHub; only the installed app can replace itself.
     updater = new Updater({
@@ -596,7 +651,7 @@ if (!app.requestSingleInstanceLock()) {
       composeLibrary: new ComposeLibraryStore(join(userData, "compose-library.json"), safeStorage),
       drafts,
       delivery,
-      prefs: new UiPrefsStore(settings.section("ui")),
+      prefs: uiPrefs,
       journal,
       oauthConfig,
       rendererUrl,
@@ -606,13 +661,19 @@ if (!app.requestSingleInstanceLock()) {
       cli,
       pageBridge: bridge,
       updater,
+      history,
     });
 
     registerComposerWindows(() => mainWindow, rendererUrl, protectNavigation);
     createWindow();
     startPolling();
     delivery.start();
+    // A sort left unfinished carries on once the window has its own mail.
+    setTimeout(() => categorizer.resume(), 20_000);
     updater.start();
+    history.start();
+    // The saved text is read for the search while nothing else is going on.
+    setTimeout(() => void searcher.indexText(), 10_000);
     // The socket, the `minimail` command and the skills follow the saved choice: all absent while the CLI is off.
     void cli.apply();
     // The history is read after the window is on its way, in small slices, so it never delays launch.
@@ -643,11 +704,13 @@ if (!app.requestSingleInstanceLock()) {
     void cliServer?.stop(); // removes the socket file at once
     if (pollTimer) clearInterval(pollTimer);
     setDockBadge(0);
-    categoryStore?.flush();
-    mailCache?.flush();
+    history?.stop();
+    rowStore?.close();
+    classificationTable?.close();
+    threadLinkTable?.close();
+    logoCache?.close();
     bodyStore?.close();
     void attachmentFiles?.cleanup();
-    logoCache?.flush();
     void service?.dispose();
   });
 }

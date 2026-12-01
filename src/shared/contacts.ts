@@ -23,12 +23,15 @@ export interface ContactEntry {
 /** Automated senders nobody writes back to; suggesting them would only be noise. */
 const NO_REPLY = /(^|[._+-])(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?)([._+-]|@)/i;
 
+/** What the address book needs of a message. */
+export type ContactSource = Pick<MessageSummary, "from" | "to" | "date" | "signal">;
+
 /**
- * Builds the address book from messages of the Sent and Inbox folders (any folder works: a
- * message from one of `ownEmails` counts as sent, anything else as received).
+ * Builds the address book from stored messages (any folder works: a message from one of
+ * `ownEmails` counts as sent, anything else as received).
  */
 export function buildContactIndex(
-  messages: readonly MessageSummary[],
+  messages: Iterable<ContactSource>,
   ownEmails: ReadonlySet<string>,
 ): ContactEntry[] {
   const entries = new Map<string, ContactEntry>();

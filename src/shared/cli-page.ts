@@ -58,8 +58,12 @@ export type ConfirmCard =
   | { action: "unsubscribe"; lists: { sender: string; email: string; messages: number }[]; skipped: number }
   | { action: "invitation"; answer: "accept" | "maybe" | "decline"; title: string; when: string | null; organizer: string | null; location: string | null };
 
-/** "review" is a send card's "open it in the composer": the agent is told no, and the person looks over the draft and sends it themselves. */
-export type ConfirmDecision = "reject" | "once" | "always" | "review";
+/**
+ * "review" is a send card's "open it in the composer": the agent is told no, and the person looks over the draft
+ * and sends it themselves. "always" is for what is not about people (unsubscribing, invitations). A message is
+ * allowed for good address by address: `allow` sends it and stops asking for those.
+ */
+export type ConfirmDecision = "reject" | "once" | "always" | "review" | { allow: string[] };
 
 /** How an unsubscribe went, per list. A sender that only has a web page is reported, never opened for the agent. */
 export interface UnsubscribeOutcome {
@@ -108,12 +112,24 @@ export type PageRequest =
       accountIds: string[];
       trash: MessageSummary[];
     }
+  /**
+   * Show conversations as one. `rows` hold every stored message of each conversation named, so the page can tell
+   * which one started first.
+   */
+  | { kind: "merge"; rows: MessageSummary[] }
+  /**
+   * Take merged conversations apart. `rows` are as for a merge; `which` names the conversations to take out (the
+   * thread ids the server gave them), or is null to split each one completely.
+   */
+  | { kind: "split"; rows: MessageSummary[]; which: string[] | null }
   /** Write, change or delete a draft. They live on this computer; nothing is sent. */
   | { kind: "draft"; op: "create"; compose: DraftCompose }
   | { kind: "draft"; op: "edit"; id: string; changes: DraftChanges }
   | { kind: "draft"; op: "delete"; id: string }
   /** Ask the person, with a card in the app, before something that cannot be taken back. */
-  | { kind: "confirm"; card: ConfirmCard }
+  | { kind: "confirm"; card: ConfirmCard; askId: number }
+  /** Its card can no longer be answered: nobody did in time, or what it asked about is no longer wanted. */
+  | { kind: "withdraw"; askId: number; reason: "expired" | "withdrawn" }
   /** Unsubscribe from the lists behind these messages. The person was asked first. */
   | { kind: "unsubscribe"; rows: MessageSummary[] }
   /** Take back one of the CLI's own actions. */

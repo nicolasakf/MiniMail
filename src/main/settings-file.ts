@@ -17,7 +17,7 @@ export type SettingsSectionName = "ui" | "notifications" | "ai" | "logos" | "cli
  * Until `settings.json` existed, each section was a file of its own. Their content is taken over
  * exactly as it was (old formats included: the store that owns a section upgrades it when it reads it).
  */
-const LEGACY_FILES: Readonly<Partial<Record<SettingsSectionName, string>>> = {
+export const LEGACY_FILES: Readonly<Partial<Record<SettingsSectionName, string>>> = {
   ui: "ui-prefs.json",
   notifications: "notification-settings.json",
   ai: "ai-settings.json",
@@ -40,7 +40,7 @@ export interface SettingsSection {
  * missing (`cli`, `offline` or `updates` in a file written before they existed) simply has its defaults.
  *
  * - First start after the change: the four old files are read into it, then renamed to
- *   `<name>.migrated` so nothing is lost. A file that cannot be read is set aside as `.corrupt` and reported.
+ *   `<name>.migrated` so nothing is lost (removed later, see `leftover-files.ts`). A file that cannot be read is set aside as `.corrupt` and reported.
  * - A file written by a newer version of the app is left alone: it is reported, and changes are
  *   refused instead of overwriting it.
  * - A `settings.json` that is corrupt is set aside as `.corrupt` and reported, and the app starts from defaults.

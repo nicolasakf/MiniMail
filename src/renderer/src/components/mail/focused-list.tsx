@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ChevronDown } from "lucide-react";
+import { createPortal } from "react-dom";
+import { ChevronDown, Loader2 } from "lucide-react";
 
 import type { GroupKind, ListItem } from "@shared/focus-list";
 import type { Thread } from "@shared/threads";
 import type { Account, MailAction, MailFolder } from "@shared/types";
 
+import { Button } from "@/components/ui/button";
 import { effectiveCategoryLayout, useAppearance } from "@/lib/appearance";
 import {
   blockIndexByKey,
@@ -14,10 +16,11 @@ import {
   listBlocks,
   type ListBlock,
 } from "@/lib/list-blocks";
-import { useDragSelect } from "@/hooks/use-drag-select";
+import { floatAt, useDragSelect, type DragFiling } from "@/hooks/use-drag-select";
 import { cn } from "@/lib/utils";
 
 import { CategoryDock } from "./category-dock";
+import { DragCard } from "./drag-card";
 import { MinimizedIcons } from "./minimized-icons";
 import { GroupCard, GroupRow } from "./group-row";
 import { ThreadRow, type SelectModifiers } from "./thread-row";
@@ -38,6 +41,8 @@ interface FocusedListProps {
   onSelect: (key: string, modifiers?: SelectModifiers) => void;
   /** Press on a row and drag over others: selects from the row pressed (`fromKey`) to the one under the pointer. */
   onDragSelect: (fromKey: string, toKey: string) => void;
+  /** Lets rows, and the senders on a category, be dragged onto another category. */
+  filing?: DragFiling;
   onOpenThread: (thread: Thread) => void;
   onOpenGroup: (kind: GroupKind) => void;
   /** Click on a sender chip in a group row: opens that conversation directly. */
@@ -52,6 +57,10 @@ interface FocusedListProps {
   onToggleSection: (key: string) => void;
   /** Categories the user minimized: stacked at the right edge instead of listed. */
   minimized?: readonly Extract<ListItem, { type: "group" }>[];
+  /** Older mail is stored and not yet listed: scrolling to the end reads the next page of it. */
+  older?: { loading: boolean; onLoad: () => void };
+  /** Told which messages on screen were saved from headers alone, to fetch their preview. */
+  onPartialRows?: (ids: readonly string[]) => void;
 }
 
 /**
@@ -59,6 +68,9 @@ interface FocusedListProps {
  * subject moves under the sender's name and the preview is left out. It matters in the split view, where the list can be dragged narrow.
  */
 export const COMPACT_BELOW = 460;
+
+/** How close to the end of the list (px) a scroll reads the next page of older mail. */
+const LOAD_AHEAD = 1200;
 
 /** Guesses before a block is measured (px); the real height replaces each one once it is on screen. */
 const ESTIMATE = { section: 32, thread: 40, group: 57, run: 160 } as const;
@@ -70,7 +82,7 @@ const OVERSCAN = 12;
 
 /**
  * Scrollable list of date sections, conversation rows and group rows. Only the rows in (or near)
- * the viewport are in the DOM: a mailbox holds up to MAIL_WINDOW conversations per account.
+ * the viewport are in the DOM: a mailbox can hold tens of thousands of conversations.
  */
 export function FocusedList({
   items,
@@ -81,6 +93,7 @@ export function FocusedList({
   checked,
   onSelect,
   onDragSelect,
+  filing,
   onOpenThread,
   onOpenGroup,
   onOpenThreadById,
@@ -90,10 +103,16 @@ export function FocusedList({
   onItemMenu,
   onToggleSection,
   minimized = [],
+  older,
+  onPartialRows,
 }: FocusedListProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const traceRef = useRef<HTMLDivElement>(null);
-  const onDragPointerDown = useDragSelect(containerRef, traceRef, onDragSelect);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  const { onPointerDown: onDragPointerDown, carry, pointer } = useDragSelect(containerRef, traceRef, ghostRef, onDragSelect, filing);
+  /** The category a drag is over: it looks selected while it would take the drop. */
+  const dropKind = carry?.over ?? null;
+  const iconKey = dropKind === null ? selectedKey : `group:${dropKind}`;
   const showAccountDot = accounts.length > 1;
   const appearance = useAppearance();
   const vertical = effectiveCategoryLayout(appearance) === "vertical";
@@ -149,6 +168,28 @@ export function FocusedList({
       virtualizer.scrollToIndex(position, { align: "auto" });
   }, [selectedKey, virtualizer]);
 
+  // Older mail is read only on a scroll, never just because the list is short: a sender with two
+  // conversations must not pull in the whole mailbox. A wheel turn counts too, for a list with
+  // nothing to scroll.
+  const loadIfNearEnd = () => {
+    const element = containerRef.current;
+    if (!older || older.loading || !element) return;
+    if (element.scrollHeight - element.scrollTop - element.clientHeight < LOAD_AHEAD) older.onLoad();
+  };
+
+  const virtualRows = virtualizer.getVirtualItems();
+  const partial = onPartialRows
+    ? virtualRows.flatMap(({ index }) => {
+        const block = blocks[index];
+        const item = block.type === "item" ? items[block.index] : undefined;
+        return item?.type === "thread" && item.thread.latest.partial ? [item.thread.latest.id] : [];
+      })
+    : [];
+  const partialKey = partial.join("\n");
+  useEffect(() => {
+    if (partialKey !== "") onPartialRows?.(partialKey.split("\n"));
+  }, [partialKey, onPartialRows]);
+
   const renderBlock = (block: ListBlock): ReactNode => {
     if (block.type === "run") {
       const run = items.slice(block.start, block.end) as Extract<
@@ -156,7 +197,7 @@ export function FocusedList({
         { type: "group" }
       >[];
       return (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto" data-card-run="">
           <div
             className="grid justify-start gap-3 px-4 pb-3 pt-2"
             style={{
@@ -167,7 +208,7 @@ export function FocusedList({
               <GroupCard
                 key={group.key}
                 group={group}
-                selected={selectedKey === group.key}
+                selected={selectedKey === group.key || dropKind === group.kind}
                 onSelect={onSelect}
                 onOpen={onOpenGroup}
                 onOpenThread={onOpenThreadById}
@@ -202,7 +243,7 @@ export function FocusedList({
               </button>
               <MinimizedIcons
                 groups={docked}
-                selectedKey={selectedKey}
+                selectedKey={iconKey}
                 onSelect={onSelect}
                 onOpen={onOpenGroup}
                 onMenu={onItemMenu}
@@ -238,7 +279,7 @@ export function FocusedList({
         return (
           <GroupRow
             group={item}
-            selected={selectedKey === item.key}
+            selected={selectedKey === item.key || dropKind === item.kind}
             className={
               items[index - 1]?.type === "group" ? "mt-[5px]" : undefined
             }
@@ -280,13 +321,19 @@ export function FocusedList({
         ref={containerRef}
         role="grid"
         onPointerDown={onDragPointerDown}
+        onScroll={loadIfNearEnd}
+        onWheel={(event) => {
+          if (event.deltaY > 0) loadIfNearEnd();
+        }}
+        // A logo or photo would otherwise start the browser's own drag and take the pointer away.
+        onDragStart={(event) => event.preventDefault()}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto pb-20 [container-type:inline-size]"
       >
         <div
           className="relative w-full"
           style={{ height: virtualizer.getTotalSize() }}
         >
-          {virtualizer.getVirtualItems().map((virtual) => (
+          {virtualRows.map((virtual) => (
             // Absolutely placed: it is also a block formatting context, so a row's own margin counts in the height measured.
             <div
               key={virtual.key}
@@ -306,14 +353,34 @@ export function FocusedList({
             className="pointer-events-none absolute z-10 hidden rounded-sm border border-sidebar-primary/70 bg-sidebar-primary/10"
           />
         </div>
+        {older && (
+          <div className="flex justify-center py-3">
+            <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={older.loading} onClick={older.onLoad}>
+              {older.loading && <Loader2 className="size-3.5 animate-spin" />}
+              {older.loading ? "Loading older mail…" : "Load older mail"}
+            </Button>
+          </div>
+        )}
       </div>
       <CategoryDock
         groups={minimized}
-        selectedKey={selectedKey}
+        selectedKey={iconKey}
         onSelect={onSelect}
         onOpen={onOpenGroup}
         onMenu={onItemMenu}
       />
+      {carry?.float &&
+        createPortal(
+          <div
+            ref={ghostRef}
+            aria-hidden
+            className="pointer-events-none fixed left-0 top-0 z-50"
+            style={{ transform: floatAt(pointer.current.x, pointer.current.y) }}
+          >
+            <DragCard dragged={carry.float} />
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

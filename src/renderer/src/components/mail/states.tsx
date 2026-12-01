@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { CircleCheck, Inbox, Mail, Search } from "lucide-react";
+import { CircleCheck, Inbox, Loader2, Mail, Search } from "lucide-react";
 import { toast } from "@/lib/toast";
 
 import { accountLabel } from "@shared/accounts";
@@ -47,6 +47,27 @@ export function ListSkeleton() {
 
 /** Shown when a folder, or a search, has nothing to list. */
 export function EmptyList({
+  older,
+  ...list
+}: Parameters<typeof EmptyMessage>[0] & {
+  /** Older mail stored on this computer that the list has not read yet. */
+  older?: { loading: boolean; onLoad: () => void };
+}) {
+  if (!older) return <EmptyMessage {...list} />;
+  return (
+    <div className="flex flex-1 flex-col">
+      <EmptyMessage {...list} />
+      <div className="flex justify-center pb-6">
+        <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={older.loading} onClick={older.onLoad}>
+          {older.loading && <Loader2 className="size-3.5 animate-spin" />}
+          {older.loading ? "Loading older mail…" : "Load older mail"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function EmptyMessage({
   folder,
   query,
   unreadOnly = false,

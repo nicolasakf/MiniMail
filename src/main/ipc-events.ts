@@ -23,10 +23,14 @@ const FAILED: Record<string, string> = {
   [IPC.mailUnsubscribe]: "Could not unsubscribe",
   [IPC.mailSend]: "Could not send the message",
   [IPC.mailContacts]: "Could not load contacts",
+  [IPC.mailConversation]: "Could not load the rest of the conversation",
   [IPC.mailOpenAttachment]: "Could not open the attachment",
   [IPC.mailSaveAttachment]: "Could not save the attachment",
   [IPC.mailAttachmentContent]: "Could not read the attachment",
   [IPC.mailRespond]: "Could not answer the invitation",
+  [IPC.threadsMerge]: "Could not merge the conversations",
+  [IPC.threadsSplit]: "Could not split the conversation",
+  [IPC.threadsRevert]: "Could not take back the merge or split",
   [IPC.mailVerificationCodes]: "Could not read verification codes",
   [IPC.categoriesGet]: "Could not read the categories",
   [IPC.categoriesSave]: "Could not save the categories",
@@ -41,7 +45,9 @@ const FAILED: Record<string, string> = {
   [IPC.completionSuggest]: "Could not suggest text for the message",
   [IPC.categoriesTest]: "The AI model test failed",
   [IPC.categoriesReclassify]: "Could not start sorting again",
-  [IPC.categoriesSortCounts]: "Could not count the mail to sort",
+  [IPC.categoriesSortEstimate]: "Could not estimate the cost of sorting",
+  [IPC.categoriesSetSortingHeld]: "Could not start sorting",
+  [IPC.categoriesStopSorting]: "Could not stop sorting",
   [IPC.categoriesAssign]: "Could not move the conversations to the category",
   [IPC.sendersTrusted]: "Could not read trusted senders",
   [IPC.sendersTrust]: "Could not trust the sender",
@@ -88,7 +94,8 @@ const FAILED: Record<string, string> = {
 /**
  * Channels that change something the user chose to change. Reading and background traffic is left
  * out on purpose (it would bury everything else). Some are recorded elsewhere, where more is known:
- * `mail:act` by the page, `mail:send` and `mail:unsubscribe` by the service, `categories:assign` by its handler.
+ * `mail:act` by the page, `mail:send` and `mail:unsubscribe` by the service, `categories:assign` and the
+ * sorting calls by their handlers.
  */
 const DONE: Record<string, string> = {
   [IPC.accountsAdd]: "Added an account",
@@ -109,7 +116,6 @@ const DONE: Record<string, string> = {
   [IPC.categoriesSetSortFolders]: "Changed which folders are sorted",
   [IPC.categoriesSetCompletion]: "Changed the text completion settings",
   [IPC.categoriesTest]: "Tested an AI model",
-  [IPC.categoriesReclassify]: "Started sorting mail again",
   [IPC.sendersTrust]: "Trusted a sender",
   [IPC.sendersUntrust]: "Stopped trusting a sender",
   [IPC.logosSetSettings]: "Changed the logo settings",

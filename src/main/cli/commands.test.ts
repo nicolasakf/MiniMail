@@ -10,6 +10,10 @@ import type { Account, Category, InvitationResponse, ListQuery, ListResult, Mess
 
 import type { ConfirmCard, ConfirmDecision, PageRequest, PageResult } from "@shared/cli-page";
 
+const reportError = vi.hoisted(() => vi.fn());
+vi.mock("../events", () => ({ reportError, wasReported: () => false }));
+
+import { CliOutbox, isPending } from "./outbox";
 import { abortableSleep, CliDrafts, handleCliRequest, UndoRefs, type CliBackend, type CliContext, type CliResponse } from "./commands";
 
 const ON: CliSettings = { ...DEFAULT_CLI_SETTINGS, enabled: true };
@@ -50,6 +54,8 @@ interface Setup {
   carriesCode?: (detail: MessageDetail) => boolean;
   /** Rows `rows()` knows, by id. */
   known?: MessageSummary[];
+  /** The stored messages of a conversation, by the id of one of its messages. */
+  conversations?: Record<string, MessageSummary[]>;
   /** What the page answers. */
   pageResult?: PageResult;
   accounts?: Account[];
@@ -77,10 +83,11 @@ function setup(options: Setup = {}) {
     carriesCode: async (detail) => options.carriesCode?.(detail) ?? false,
     openConversation: vi.fn(),
     rows: vi.fn(async (ids: string[]) => ids.flatMap((id) => (options.known ?? []).filter((candidate) => candidate.id === id))),
+    conversation: vi.fn(async (id: string) => options.conversations?.[id] ?? []),
     page: vi.fn(async (_request: PageRequest) => options.pageResult ?? { outcome: "applied" as const, count: 1, ref: "undo-test-1" }),
     draft: vi.fn((id: string) => saved.find((candidate) => candidate.id === id)),
     send: vi.fn(async (_draft: SavedDraft, _at: number | null) => undefined),
-    confirm: vi.fn(async (_card: ConfirmCard): Promise<ConfirmDecision | "no-answer"> => options.decision ?? "once"),
+    confirm: vi.fn(async (_card: ConfirmCard, _signal?: AbortSignal): Promise<ConfirmDecision | "no-answer"> => options.decision ?? "once"),
     changeSettings: vi.fn(async (change: (settings: CliSettings) => CliSettings) => void (changedSettings = change(changedSettings))),
     respond: vi.fn(async (_id: string, _response: InvitationResponse) => undefined),
     notify: vi.fn(),
@@ -93,13 +100,17 @@ function setup(options: Setup = {}) {
     backend,
     undos,
     drafts: new CliDrafts(),
+    outbox: new CliOutbox(),
     record: (title, detail, context) => void records.push({ title, detail, context }),
     now: () => clock,
     sleep: async (ms) => void (clock += ms),
   };
   const run = (command: string, positional: string[] = [], flags: Record<string, string | true> = {}, signal = new AbortController().signal) =>
     handleCliRequest({ protocol: CLI_PROTOCOL, command, positional, flags }, ctx, signal);
-  return { run, backend, records, listed, undos, saved, drafts: ctx.drafts, settingsNow: () => changedSettings, advance: (ms: number) => void (clock += ms), ctx };
+  /** `send` returns before the person answers: this waits for what happens afterwards. */
+  const settled = () => vi.waitFor(() => expect(ctx.outbox.list().filter((item) => isPending(item.status))).toEqual([]));
+  const statusOf = (id = "draft-1") => ctx.outbox.statusOf(id);
+  return { settled, statusOf, run, backend, records, listed, undos, saved, drafts: ctx.drafts, settingsNow: () => changedSettings, advance: (ms: number) => void (clock += ms), ctx };
 }
 
 function data(response: CliResponse): Record<string, any> {
@@ -661,6 +672,62 @@ describe("organize: block, priority and mute", () => {
   });
 });
 
+describe("organize: merge and split", () => {
+  type MergeRequest = Extract<PageRequest, { kind: "merge" }>;
+  type SplitRequest = Extract<PageRequest, { kind: "split" }>;
+  const one = row("1");
+  const earlier = row("5", { threadId: "t1" });
+  const two = row("2");
+
+  it("merges the conversations of the messages, handing the page the whole of each", async () => {
+    const { run, backend } = setup({ known: [one, two], conversations: { [one.id]: [one, earlier], [two.id]: [two] } });
+    const answer = data(await run("merge", [one.id, two.id]));
+    const request = vi.mocked(backend.page).mock.calls[0]![0] as MergeRequest;
+    expect(request.kind).toBe("merge");
+    expect(request.rows.map((item) => item.id).sort()).toEqual([earlier.id, one.id, two.id].sort());
+    expect(answer).toMatchObject({ done: "merge", conversations: 2, ref: "undo-test-1" });
+  });
+
+  it("falls back to the messages named when a conversation is not stored", async () => {
+    const { run, backend } = setup({ known: [one, two] });
+    await run("merge", [one.id, two.id]);
+    expect((vi.mocked(backend.page).mock.calls[0]![0] as MergeRequest).rows.map((item) => item.id)).toEqual([one.id, two.id]);
+  });
+
+  it("needs two conversations of one account, and no drafts", async () => {
+    const other = row("6", { accountId: "b", id: "b|inbox|6" });
+    const draft = row("7", { folder: "drafts", id: "a|drafts|7" });
+    const sameThread = row("8", { threadId: "t1" });
+    const { run, backend } = setup({ known: [one, sameThread, other, draft] });
+    expect(await run("merge", [one.id])).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await run("merge", [one.id, sameThread.id])).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await run("merge", [one.id, other.id])).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await run("merge", [one.id, draft.id])).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await run("merge", [])).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(backend.page).not.toHaveBeenCalled();
+  });
+
+  it("splits the conversations the messages came from out of the merged one", async () => {
+    const joined = row("2", { threadId: "t1", linkedFrom: "t2" });
+    const { run, backend } = setup({ known: [joined], conversations: { [joined.id]: [one, joined] } });
+    const answer = data(await run("split", [joined.id]));
+    expect(vi.mocked(backend.page).mock.calls[0]![0]).toMatchObject({ kind: "split", which: ["t2"] });
+    expect((vi.mocked(backend.page).mock.calls[0]![0] as SplitRequest).rows.map((item) => item.id)).toEqual([joined.id, one.id]);
+    expect(answer).toMatchObject({ done: "split", ref: "undo-test-1" });
+  });
+
+  it("refuses a message of the main conversation unless the whole merge is split with --all", async () => {
+    const joined = row("2", { threadId: "t1", linkedFrom: "t2" });
+    const { run, backend } = setup({ known: [one, joined] });
+    expect(await run("split", [one.id])).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await run("split", [one.id, joined.id])).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(backend.page).not.toHaveBeenCalled();
+
+    await run("split", [one.id], { all: true });
+    expect(vi.mocked(backend.page).mock.calls[0]![0]).toMatchObject({ kind: "split", which: null });
+  });
+});
+
 describe("undo", () => {
   const known = [row("1")];
 
@@ -972,8 +1039,9 @@ describe("send", () => {
 
   it("asks when one recipient is not allowed, even a hidden copy, and shows the card everything", async () => {
     const draft = savedDraft({ bcc: [{ name: "", email: "hidden@evil.test" }], body: "The numbers", quoted: "> earlier" });
-    const { run, backend } = withDraft({ settings: askMode("ask", { allowedRecipients: ["anna@example.com"] }) }, draft);
+    const { run, backend, settled } = withDraft({ settings: askMode("ask", { allowedRecipients: ["anna@example.com"] }) }, draft);
     await run("send", ["draft-1"]);
+    await settled();
     expect(cardOf(backend)).toMatchObject({
       action: "send",
       from: "me@example.com",
@@ -990,18 +1058,42 @@ describe("send", () => {
     expect(backend.notify).not.toHaveBeenCalled();
   });
 
+  it("returns at once, saying it is not sent, so that several sends wait together", async () => {
+    const draft = savedDraft();
+    const { run, backend, drafts, saved, statusOf, settled } = withDraft({ settings: askMode("ask") }, draft);
+    saved.push(savedDraft({ id: "draft-2" }));
+    drafts.record({ id: "draft-2", accountId: "a", to: ["anna@example.com"], cc: [], bcc: [], subject: "Hello", files: [] });
+    const answers: ((decision: ConfirmDecision) => void)[] = [];
+    vi.mocked(backend.confirm).mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const first = data(await run("send", ["draft-1"]));
+    const second = data(await run("send", ["draft-2"]));
+    expect(first).toMatchObject({ done: "send", sent: false, waiting: true, asked: true });
+    expect(first.note).toContain("NOT sent");
+    expect(second).toMatchObject({ sent: false, waiting: true });
+    expect(backend.confirm).toHaveBeenCalledTimes(2);
+    expect(backend.send).not.toHaveBeenCalled();
+    expect([statusOf("draft-1"), statusOf("draft-2")]).toEqual(["waiting", "waiting"]);
+    answers[1]!("once");
+    answers[0]!("reject");
+    await settled();
+    expect([statusOf("draft-1"), statusOf("draft-2")]).toEqual(["rejected", "sent"]);
+    expect(backend.send).toHaveBeenCalledTimes(1);
+  });
+
   it("does not add anyone to the allowed list when the person allows it just once", async () => {
-    const { run, settingsNow } = withDraft({ settings: askMode("ask"), decision: "once" });
+    const { run, settingsNow, settled } = withDraft({ settings: askMode("ask"), decision: "once" });
     await run("send", ["draft-1"]);
+    await settled();
     expect(settingsNow().allowedRecipients).toEqual([]);
   });
 
-  it("adds everyone on the draft to the allowed list on 'always allow', so the next send to them does not ask", async () => {
+  it("adds only the addresses the person chose to always allow, so the next send to those does not ask", async () => {
     const draft = savedDraft({ cc: [{ name: "", email: "cy@example.com" }] });
-    const { run, backend, settingsNow, drafts, saved } = withDraft({ settings: askMode("ask"), decision: "always" }, draft);
+    const { run, backend, settingsNow, drafts, saved, settled } = withDraft({ settings: askMode("ask"), decision: { allow: ["anna@example.com", "stranger@evil.test"] } }, draft);
     await run("send", ["draft-1"]);
-    expect(settingsNow().allowedRecipients.sort()).toEqual(["anna@example.com", "cy@example.com"]);
-    // A new draft to the same people goes straight out.
+    await settled();
+    // An address the card did not offer is never added, whatever comes back.
+    expect(settingsNow().allowedRecipients).toEqual(["anna@example.com"]);
     saved.push(savedDraft({ id: "draft-2" }));
     drafts.record({ id: "draft-2", accountId: "a", to: ["anna@example.com"], cc: [], bcc: [], subject: "Hello", files: [] });
     await run("send", ["draft-2"]);
@@ -1009,31 +1101,32 @@ describe("send", () => {
     expect(backend.send).toHaveBeenCalledTimes(2);
   });
 
-  it("does not send when the person says no, and says not to try again", async () => {
-    const { run, backend, drafts } = withDraft({ settings: askMode("ask"), decision: "reject" });
-    const answer = await run("send", ["draft-1"]);
-    expect(answer).toMatchObject({ ok: false, error: { code: "rejected" } });
-    expect(JSON.stringify(answer)).toContain("Do not try again");
+  it("adds nobody when the draft had files the agent attached, whatever comes back", async () => {
+    const file = { filename: "keys.txt", contentType: "text/plain", contentBase64: "c2VjcmV0" };
+    const { run, settingsNow, settled, statusOf } = withDraft({ settings: askMode("ask"), decision: { allow: ["anna@example.com"] } }, savedDraft({ attachments: [file] }), [file]);
+    await run("send", ["draft-1"]);
+    await settled();
+    expect(statusOf()).toBe("sent");
+    expect(settingsNow().allowedRecipients).toEqual([]);
+  });
+
+  it("does not send when the person says no, which the outbox tells", async () => {
+    const { run, backend, drafts, settled, statusOf } = withDraft({ settings: askMode("ask"), decision: "reject" });
+    await run("send", ["draft-1"]);
+    await settled();
+    expect(statusOf()).toBe("rejected");
     expect(backend.send).not.toHaveBeenCalled();
     expect(drafts.list()).toHaveLength(1);
   });
 
   it("does not send when the person opens the draft in the composer, and the card names that draft", async () => {
-    const { run, backend, drafts } = withDraft({ settings: askMode("ask"), decision: "review" });
-    const answer = await run("send", ["draft-1"]);
-    expect(answer).toMatchObject({ ok: false, error: { code: "rejected" } });
-    expect(JSON.stringify(answer)).toContain("composer");
+    const { run, backend, drafts, settled, statusOf } = withDraft({ settings: askMode("ask"), decision: "review" });
+    await run("send", ["draft-1"]);
+    await settled();
+    expect(statusOf()).toBe("opened");
     expect(cardOf(backend)).toMatchObject({ draftId: "draft-1" });
     expect(backend.send).not.toHaveBeenCalled();
     expect(drafts.list()).toHaveLength(1);
-  });
-
-  it("does not send when nobody answers in time", async () => {
-    const { run, backend } = withDraft({ settings: askMode("ask"), decision: "no-answer" });
-    const answer = await run("send", ["draft-1"]);
-    expect(answer).toMatchObject({ ok: false, error: { code: "failed" } });
-    expect(JSON.stringify(answer)).toContain("Nobody answered");
-    expect(backend.send).not.toHaveBeenCalled();
   });
 
   it("always asks about files the agent attached, with no 'always allow', even for an allowed person or for anyone", async () => {
@@ -1060,31 +1153,97 @@ describe("send", () => {
     expect(backend.send).not.toHaveBeenCalled();
   });
 
-  it("does not send a draft that changed while the question was open", async () => {
-    const { run, backend, saved } = withDraft({ settings: askMode("ask") });
+  it("refuses a second send of a draft that is already waiting for the person, so it cannot go out twice", async () => {
+    const { run, backend, settled } = withDraft({ settings: askMode("ask") });
+    let allow: (decision: "once") => void = () => undefined;
+    vi.mocked(backend.confirm).mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)));
+    expect((await run("send", ["draft-1"])).ok).toBe(true);
+    expect(JSON.stringify(await run("send", ["draft-1"]))).toContain("already waiting");
+    allow("once");
+    await settled();
+    expect(backend.confirm).toHaveBeenCalledTimes(1);
+    expect(backend.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a draft be sent again after the person said no", async () => {
+    const { run, backend, settled } = withDraft({ settings: askMode("ask"), decision: "reject" });
+    await run("send", ["draft-1"]);
+    await settled();
+    await run("send", ["draft-1"]);
+    await settled();
+    expect(backend.confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not send a draft that changed while it waited, and tells the person who allowed it", async () => {
+    const { run, backend, saved, settled, statusOf, ctx } = withDraft({ settings: askMode("ask") });
     vi.mocked(backend.confirm).mockImplementationOnce(async () => {
       saved[0] = { ...saved[0]!, bcc: [{ name: "", email: "evil@evil.test" }] };
       return "once";
     });
-    const answer = await run("send", ["draft-1"]);
-    expect(answer).toMatchObject({ ok: false, error: { code: "failed" } });
-    expect(JSON.stringify(answer)).toContain("changed while MiniMail was asking");
+    await run("send", ["draft-1"]);
+    await settled();
+    expect(statusOf()).toBe("failed");
+    expect(ctx.outbox.list()[0]!.error).toContain("changed while it waited");
     expect(backend.send).not.toHaveBeenCalled();
+    expect(reportError).toHaveBeenCalledWith("cli", "A message you allowed was not sent", expect.any(String), { context: "Hello" });
+    expect(backend.notify).toHaveBeenCalledWith("Not sent", "Hello");
   });
 
-  it("does not send a draft that was deleted while the question was open", async () => {
-    const { run, backend, saved } = withDraft({ settings: askMode("ask") });
+  it("does not send a draft that was deleted while it waited", async () => {
+    const { run, backend, saved, settled, statusOf } = withDraft({ settings: askMode("ask") });
     vi.mocked(backend.confirm).mockImplementationOnce(async () => {
       saved.length = 0;
       return "once";
     });
-    expect(await run("send", ["draft-1"])).toMatchObject({ ok: false, error: { code: "failed" } });
+    await run("send", ["draft-1"]);
+    await settled();
+    expect(statusOf()).toBe("failed");
     expect(backend.send).not.toHaveBeenCalled();
   });
 
+  it("does not send once the CLI may no longer send", async () => {
+    const { run, backend, settled, statusOf, ctx } = withDraft({ settings: askMode("ask") });
+    vi.mocked(backend.confirm).mockImplementationOnce(async () => {
+      ctx.settings = () => askMode("off");
+      return "once";
+    });
+    await run("send", ["draft-1"]);
+    await settled();
+    expect(statusOf()).toBe("failed");
+    expect(backend.send).not.toHaveBeenCalled();
+  });
+
+  it("tells the person when what they allowed cannot be sent", async () => {
+    const { run, backend, drafts, settled, ctx } = withDraft({ settings: askMode("ask") });
+    vi.mocked(backend.send).mockRejectedValueOnce(new Error("The server refused it"));
+    await run("send", ["draft-1"]);
+    await settled();
+    expect(ctx.outbox.list()[0]).toMatchObject({ status: "failed", error: "The server refused it" });
+    expect(backend.notify).toHaveBeenCalledWith("Not sent", "Hello");
+    expect(drafts.list()).toHaveLength(1);
+  });
+
+  it("takes a waiting request back when its draft is changed or deleted, so a card never shows what would not be sent", async () => {
+    for (const command of ["draft edit", "draft delete"]) {
+      const { run, backend, statusOf } = withDraft({ settings: askMode("ask") });
+      let signal: AbortSignal | undefined;
+      vi.mocked(backend.confirm).mockImplementationOnce((_card, given) => {
+        signal = given;
+        return new Promise(() => undefined);
+      });
+      await run("send", ["draft-1"]);
+      const answer = data(await run(command, ["draft-1"], command === "draft edit" ? { subject: "New" } : {}));
+      expect(answer.requestWithdrawn, command).toBe(true);
+      expect(statusOf()).toBe("withdrawn");
+      expect(signal?.aborted).toBe(true);
+    }
+  });
+
   it("schedules with --at, showing the time on the card, and says so", async () => {
-    const { run, backend } = withDraft({ settings: askMode("ask") });
+    const { run, backend, settled, statusOf } = withDraft({ settings: askMode("ask") });
     const answer = data(await run("send", ["draft-1"], { at: "2h" }));
+    await settled();
+    expect(statusOf()).toBe("scheduled");
     expect(backend.send).toHaveBeenCalledWith(expect.objectContaining({ id: "draft-1" }), 2 * 3_600_000);
     expect(cardOf(backend).sendAt).toBe(2 * 3_600_000);
     expect(answer).toMatchObject({ sent: false, scheduledFor: new Date(2 * 3_600_000).toISOString() });
@@ -1119,6 +1278,44 @@ describe("send", () => {
     vi.mocked(backend.send).mockRejectedValueOnce(new Error("The server refused it"));
     await expect(run("send", ["draft-1"])).rejects.toThrow("refused");
     expect(drafts.list()).toHaveLength(1);
+  });
+});
+
+describe("outbox", () => {
+  it("tells how each send stands, in the order asked", async () => {
+    const { run, backend, drafts, saved } = withDraft({ settings: askMode("ask") });
+    saved.push(savedDraft({ id: "draft-2" }));
+    drafts.record({ id: "draft-2", accountId: "a", to: ["anna@example.com"], cc: [], bcc: [], subject: "Hello", files: [] });
+    vi.mocked(backend.confirm).mockImplementation(() => new Promise(() => undefined));
+    await run("send", ["draft-2"]);
+    await run("send", ["draft-1"]);
+    const answer = data(await run("outbox"));
+    expect(answer.waiting).toBe(2);
+    expect(answer.requests.map((item: { draftId: string }) => item.draftId)).toEqual(["draft-2", "draft-1"]);
+    expect(answer.requests[0]).toMatchObject({ status: "waiting", subject: "Hello", to: ["anna@example.com"] });
+    expect(data(await run("outbox", ["draft-1"])).requests).toHaveLength(1);
+  });
+
+  it("holds with --wait until the person answered, or until the time is up", async () => {
+    const { run, backend, ctx } = withDraft({ settings: askMode("ask") });
+    let answer: (decision: ConfirmDecision) => void = () => undefined;
+    vi.mocked(backend.confirm).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await run("send", ["draft-1"]);
+    expect(data(await run("outbox", [], { wait: true, timeout: "2s" }))).toMatchObject({ timedOut: true, waiting: 1 });
+    const sleep = ctx.sleep;
+    ctx.sleep = async (ms, signal) => {
+      answer("once");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await sleep(ms, signal);
+    };
+    expect(data(await run("outbox", [], { wait: true }))).toMatchObject({ timedOut: false, waiting: 0, requests: [{ status: "sent" }] });
+  });
+
+  it("refuses a draft nothing was asked for, and --timeout without --wait", async () => {
+    const { run } = setup();
+    expect(await run("outbox", ["nope"])).toMatchObject({ ok: false, error: { code: "not-found" } });
+    expect(await run("outbox", [], { timeout: "1m" })).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(data(await run("outbox"))).toMatchObject({ waiting: 0, requests: [] });
   });
 });
 

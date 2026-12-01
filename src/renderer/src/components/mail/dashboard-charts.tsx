@@ -338,7 +338,10 @@ export function ColumnChart({
   const max = Math.max(0, ...columns.map(columnTotal));
   const ticks = niceTicks(max);
   const top = ticks[ticks.length - 1] || 1;
-  const every = Math.max(1, Math.ceil(columns.length / 8));
+  // Fewer labels over many columns: each is a month with its year.
+  const every = Math.max(1, Math.ceil(columns.length / (columns.length >= 24 ? 6 : 8)));
+  // Hundreds of columns (years of months) would be all gap: the gaps narrow, then go.
+  const gap = columns.length <= 40 ? "gap-[2px]" : columns.length <= 100 ? "gap-px" : "gap-0";
 
   return (
     <div className="flex flex-1 flex-col" role="group" aria-label={ariaLabel}>
@@ -362,18 +365,22 @@ export function ColumnChart({
               style={{ bottom: `${(tick / top) * 100}%` }}
             />
           ))}
-          <div className="absolute inset-0 flex items-stretch gap-[2px]">
+          <div className={cn("absolute inset-0 flex items-stretch", gap)}>
             {columns.map((column) => (
               <ColumnView key={column.key} column={column} top={top} />
             ))}
           </div>
         </div>
       </div>
-      <div className="ml-8 mt-2 flex gap-[2px]">
+      <div className={cn("ml-8 mt-2 flex", gap)}>
         {columns.map((column, index) => (
           <span
             key={column.key}
-            className="min-w-0 flex-1 overflow-visible whitespace-nowrap text-center text-[11px] text-muted-foreground"
+            className={cn(
+              "min-w-0 flex-1 overflow-visible whitespace-nowrap text-center text-[11px] text-muted-foreground",
+              // A column narrower than its label: the last one grows to the left, not out of the card.
+              columns.length >= 24 && index === columns.length - 1 && "flex justify-end",
+            )}
           >
             {/* Counted back from the newest column, so the latest one is always labeled. */}
             {(columns.length - 1 - index) % every === 0 ? column.axisLabel : ""}

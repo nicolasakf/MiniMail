@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 
 import { MAX_AVATAR_BYTES, normalizeAlias } from "@shared/accounts";
-import { buildContactIndex, type ContactEntry } from "@shared/contacts";
+import { buildContactIndex, type ContactEntry, type ContactSource } from "@shared/contacts";
 import { makeMessageId, parseMessageId } from "@shared/ids";
 import { diffList } from "@shared/list-changes";
 import { MAIL_WINDOW } from "@shared/mail-window";
+import { FIRST_DATE, olderStep } from "@shared/older-mail";
 import { storeLimitBytes, type OfflineSettings } from "@shared/offline";
+import type { SortCount } from "@shared/sort-estimate";
+import { rangeStart, type SortRange } from "@shared/sort-range";
 import { MOVE_DESTINATION } from "@shared/threads";
+import type { MergeThreadsRequest, SplitThreadsRequest, ThreadLinkChange } from "@shared/thread-links";
 import type {
   Account,
   AccountError,
@@ -21,9 +25,12 @@ import type {
   MailFolder,
   MessageDetail,
   MessageSummary,
+  SearchRequest,
+  SearchResponse,
   UnsubscribeResult,
-  SortCounts,
   SortFolder,
+  OlderRequest,
+  OlderResponse,
 } from "@shared/types";
 
 import {
@@ -39,10 +46,13 @@ import type { BodyStore } from "./body-store";
 import type { Categorizer } from "./categorizer";
 import { sniffImage } from "./logos/icon-finder";
 import type { InvitationAnswers } from "./invitation-answers";
-import type { MailCache } from "./mail-cache";
+import type { MailSearch } from "./mail-search";
+import type { PreviewFailure, RowStore } from "./row-store";
+import type { HistoryAccount } from "./history-sync";
 import { GraphProvider } from "./providers/graph";
 import { ImapProvider } from "./providers/imap";
 import type { SummaryStore } from "./providers/summary-cache";
+import { ThreadLinks } from "./thread-links";
 import { describeError, type AttachmentFile, type BodyView, type MailAuth, type MailProvider } from "./providers/types";
 import { recordAction, recordInfo, reportError } from "./events";
 import { isConnectionError, reportSyncFailure } from "./sync-failures";
@@ -50,11 +60,22 @@ import { perfLog, perfTime } from "./perf";
 import { unsubscribeFrom } from "./unsubscribe";
 import type { AccountSecret, AccountStore } from "./store";
 
+/** How long a sort waits before asking again for a preview that did not come. */
+const PREVIEW_RETRY_MS = 24 * 60 * 60_000;
+/** A preview that failed more times than this is logged as an error and no longer asked for by the sort. */
+const PREVIEW_FAILURES = 5;
+
 const ACCOUNT_HUES = [210, 150, 30, 280, 340, 180];
 /** Every list asks for the same window; see `MAIL_WINDOW`. */
 const DEFAULT_LIMIT = MAIL_WINDOW;
-/** How many recent messages of Sent and Inbox are read to learn who the user writes to. */
-const CONTACT_SCAN_LIMIT = 300;
+/** The folders that say who the user writes to and hears from. */
+const CONTACT_FOLDERS: readonly MailFolder[] = ["sent", "inbox", "archive"];
+/** How long a built address book is answered again before the rows are read anew. */
+const CONTACTS_FRESH_MS = 60_000;
+/** Older rows given their category per turn of the event loop. */
+const SHAPE_BATCH = 500;
+/** Of a search's newest results, how many get the preview they lack. */
+const PREVIEWS_PER_SEARCH = 100;
 /** Refresh a little early so a token never expires mid-request. */
 const TOKEN_SKEW_MS = 60_000;
 
@@ -80,15 +101,42 @@ export class MailService {
     private readonly oauthConfig: OAuthConfig,
     private readonly openExternal: (url: string) => Promise<void>,
     private readonly categorizer: Categorizer,
-    /** Copies of recent lists kept between launches; omit to keep them in memory only. */
-    private readonly mailCache?: MailCache,
+    /** Every row listed, kept between launches; omit to keep them in memory only. */
+    private readonly rows?: RowStore,
     /** How the user answered invitations on accounts whose server does not record it; omit to forget them. */
     private readonly invitationAnswers?: InvitationAnswers,
     /** The text of downloaded messages, kept between launches; omit to download a message each time it is opened. */
     private readonly bodyStore?: BodyStore,
     /** Downloads recent Inbox mail ahead of time; omit to download only what is opened. */
     private readonly prefetcher?: BodyPrefetcher,
+    /** Searches the stored rows; omit to find nothing beyond what is listed. */
+    private readonly searcher?: MailSearch,
+    /** The conversations merged by hand; omit for none. Every row that leaves here goes through it. */
+    readonly links: ThreadLinks = new ThreadLinks(),
   ) {}
+
+  /** The address book last built, or being built. */
+  private contactIndex: { at: number; accounts: string; entries: Promise<ContactEntry[]> } | null = null;
+
+  /** Search results whose preview was already asked for in this run of the app. */
+  private readonly previewsAsked = new Set<string>();
+  /** Preview downloads under way, by message, so a sort waits for one instead of going without it. */
+  private readonly previewDownloads = new Map<string, Promise<void>>();
+  /** Called when an account was added, so its history starts downloading. */
+  onAccountAdded: () => void = () => undefined;
+  /** The wait of an account whose server said its download limit is used up. */
+  downloads: {
+    limited: (accountId: string) => boolean;
+    reportDownloadFailure: (accountId: string, title: string, error: unknown) => void;
+    /** False while the computer sleeps or has no network: a preview missed then is not a failure of the message. */
+    online: () => boolean;
+  } = {
+    online: () => true,
+    limited: () => false,
+    reportDownloadFailure: (accountId, title, error) => reportSyncFailure(title, error, { accountId }),
+  };
+  /** Called when stored rows changed in the background (a search's previews arrived). */
+  onRowsChanged: () => void = () => undefined;
 
   listAccounts(): Account[] {
     return this.store.list();
@@ -106,7 +154,143 @@ export class MailService {
 
     this.store.add(account, secret);
     this.startWatching(account);
+    this.onAccountAdded();
     return account;
+  }
+
+  /** The accounts and their providers, for the history download. */
+  historyTargets(): HistoryAccount[] {
+    return this.store.list().map((account) => ({ id: account.id, provider: this.providerFor(account) }));
+  }
+
+  /** Searches every stored row, however old, without the network. */
+  async search(request: SearchRequest): Promise<SearchResponse> {
+    if (!this.searcher) return { messages: [], related: [] };
+    const wanted = request.accountIds ?? [];
+    const accounts = this.store.list().filter((account) => wanted.length === 0 || wanted.includes(account.id));
+    const names = new Map(this.categorizer.state().categories.map((category) => [category.id, category.name]));
+    const found = await this.searcher.search({
+      categories: { label: (rows) => this.categorizer.label(this.links.relink(rows)), name: (id) => names.get(id) ?? "" },
+      query: request.query,
+      folders: request.folders,
+      accounts: accounts.map((account) => ({ id: account.id, name: `${account.alias ?? ""} ${account.email}` })),
+    });
+    const shape = this.shaper(accounts.map((account) => account.id), found.messages.concat(found.related));
+    // Only the results at the top of the list: a broad search must not download previews of everything.
+    void this.fillPreviews(found.messages.slice(0, PREVIEWS_PER_SEARCH).filter((row) => row.partial && !this.previewsAsked.has(row.id)));
+    return { messages: shape(found.messages), related: shape(found.related) };
+  }
+
+  /** Stored mail older than the lists' window, however old, without the network. */
+  async older(request: OlderRequest): Promise<OlderResponse> {
+    const rows = this.rows;
+    if (!rows) return { messages: [], horizon: FIRST_DATE, more: false };
+    const wanted = request.accountIds ?? [];
+    const accounts = this.store.list().filter((account) => wanted.length === 0 || wanted.includes(account.id));
+    const places = accounts.flatMap((account) => request.folders.map((folder) => ({ account: account.id, folder })));
+    const step = olderStep(
+      places.map(({ account, folder }) => ({ newest: (before: number, limit: number) => rows.dates(account, folder, before, limit) })),
+      request.reached,
+      request.extend,
+    );
+    const found: MessageSummary[] = [];
+    for (const { account, folder } of places) {
+      // One by one: a spread of tens of thousands of rows overflows the call stack.
+      for (const row of await rows.between(account, folder, step.from, step.to)) found.push(row);
+    }
+    const shape = this.shaper(accounts.map((account) => account.id), found);
+    // In batches that yield: the Dashboard asks for every stored row at once.
+    const shaped: MessageSummary[] = [];
+    for (let from = 0; from < found.length; from += SHAPE_BATCH) {
+      shaped.push(...shape(found.slice(from, from + SHAPE_BATCH)));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    // The rows a list holds are the list's to bring.
+    const messages = shaped.filter((row) => row.unlisted).sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+    return { messages, horizon: step.horizon, more: step.more };
+  }
+
+  /**
+   * Which of these messages are still stored and no list holds. The page asks about those that left a
+   * list: one that newer mail pushed past the window is still here, one moved or deleted is not.
+   */
+  async stored(ids: string[]): Promise<MessageSummary[]> {
+    const found = this.storedRows(ids);
+    return this.shaper([...new Set(found.map((row) => row.accountId))], found)(found).filter((row) => row.unlisted);
+  }
+
+  /**
+   * The rest of the conversation a message belongs to, from what is stored: what was received, sent
+   * and archived, and what shares the message's own folder, however old.
+   */
+  async conversation(id: string): Promise<MessageSummary[]> {
+    const [message] = this.storedRows([id]);
+    if (!message || !this.rows) return [];
+    const folders = [...new Set<MailFolder>(["inbox", "sent", "archive", message.folder])];
+    // A merged conversation is every message of every thread id joined to it.
+    const found: MessageSummary[] = [];
+    for (const thread of this.links.threadsOf(message.accountId, message.threadId)) {
+      found.push(...(await this.rows.conversation(message.accountId, thread, folders)));
+    }
+    return this.shaper([message.accountId], found)(found);
+  }
+
+  /** The rows asked for, with the preview downloaded for those saved from headers alone. */
+  async previews(ids: string[]): Promise<MessageSummary[]> {
+    await this.fillPreviews(this.storedRows(ids).filter((row) => row.partial && !this.previewsAsked.has(row.id)), false);
+    const found = this.storedRows(ids);
+    return this.shaper([...new Set(found.map((row) => row.accountId))], found)(found);
+  }
+
+  private storedRows(ids: readonly string[]): MessageSummary[] {
+    return ids.flatMap((id) => {
+      const ref = parseMessageId(id);
+      return (ref && this.rows?.row(ref.accountId, ref.folder, ref.nativeId)) || [];
+    });
+  }
+
+  /**
+   * Gives stored rows their category and marks those no folder list holds: no list refresh will ever
+   * show or confirm them, which the page needs to know.
+   */
+  private shaper(accountIds: readonly string[], found: readonly MessageSummary[]): (rows: MessageSummary[]) => MessageSummary[] {
+    const listed = new Set<string>();
+    for (const account of this.store.list().filter((candidate) => accountIds.includes(candidate.id))) {
+      const folders = new Set(found.filter((row) => row.accountId === account.id).map((row) => row.folder));
+      for (const folder of folders) for (const row of this.providerFor(account).cached?.(folder) ?? []) listed.add(row.id);
+    }
+    return (rows) => this.categorizer.label(this.links.relink(rows)).map((row) => (listed.has(row.id) ? row : { ...row, unlisted: true }));
+  }
+
+  /** Downloads the preview of rows that were saved from headers alone. */
+  private fillPreviews(rows: readonly MessageSummary[], announce = true, bulk = false): Promise<void> {
+    const download = this.downloadPreviews(rows, announce, bulk);
+    for (const row of rows) this.previewDownloads.set(row.id, download);
+    return download.finally(() => {
+      for (const row of rows) if (this.previewDownloads.get(row.id) === download) this.previewDownloads.delete(row.id);
+    });
+  }
+
+  private async downloadPreviews(rows: readonly MessageSummary[], announce: boolean, bulk: boolean): Promise<void> {
+    if (rows.length === 0) return;
+    for (const row of rows) this.previewsAsked.add(row.id);
+    let filled = 0;
+    for (const { accountId, folder, nativeIds } of this.groupByProviderFolder(rows.map((row) => row.id)).values()) {
+      const forget = () => {
+        for (const nativeId of nativeIds) this.previewsAsked.delete(makeMessageId({ accountId, folder, nativeId }));
+      };
+      if (this.downloads.limited(accountId)) {
+        forget();
+        continue;
+      }
+      try {
+        filled += (await this.providerForId(accountId).fillPreviews?.(folder, nativeIds, bulk)) ?? 0;
+      } catch (error) {
+        forget();
+        this.downloads.reportDownloadFailure(accountId, "Could not download message previews", error);
+      }
+    }
+    if (announce && filled > 0) this.onRowsChanged();
   }
 
   async reconnectAccount(accountId: string, calendarAccess: boolean): Promise<void> {
@@ -223,9 +407,13 @@ export class MailService {
     this.providers.delete(accountId);
     await provider?.close();
     this.store.remove(accountId);
-    this.mailCache?.dropAccount(accountId);
+    this.rows?.dropAccount(accountId);
     this.prefetcher?.forget(accountId);
     this.bodyStore?.dropAccount(accountId);
+    this.categorizer.dropAccount(accountId);
+    this.links.dropAccount(accountId);
+    // A whole history is a lot of space: give it back to the disk.
+    this.bodyStore?.compact();
   }
 
   /** Applies a change on the Advanced page: the new limit on the saved text, and a download of what each account already shows. */
@@ -245,7 +433,7 @@ export class MailService {
       const cachedRows = accounts.flatMap((account) => this.providerFor(account).cached?.(query.folder) ?? []);
       cachedRows.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
       perfLog(`list ${query.folder} from cache`, `${cachedRows.length} messages`);
-      return { messages: this.categorizer.apply(cachedRows, query.folder), errors: [] };
+      return { messages: this.categorizer.apply(this.links.relink(cachedRows), query.folder), errors: [] };
     }
 
     const listStarted = performance.now();
@@ -279,7 +467,7 @@ export class MailService {
       }
     });
     messages.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
-    const categorized = this.categorizer.apply(messages, query.folder);
+    const categorized = this.categorizer.apply(this.links.relink(messages), query.folder);
     perfLog(
       `list ${query.folder} done`,
       `${Math.round(performance.now() - listStarted)}ms for ${accounts.length} accounts, ${messages.length} messages`,
@@ -288,23 +476,146 @@ export class MailService {
   }
 
   /**
-   * Conversations a sort with these options would send to Jev, per folder. Counts what this
-   * computer holds for each folder (the same window the lists show), so a folder never opened
-   * here reads 0.
+   * Shows conversations as one. Nothing on the server changes: the stored rows keep their thread ids and
+   * `links` rewrites them on the way out. A category the person chose by hand for a joined conversation goes
+   * to the main one when it has none of its own.
    */
-  sortCounts(since: number | null): SortCounts {
+  mergeThreads(request: MergeThreadsRequest): ThreadLinkChange | null {
+    const { accountId, main, joining } = request;
+    const change = this.links.merge(accountId, main, joining);
+    if (!change) return null;
+    const adopted = this.categorizer.adoptHandPicked(
+      `${accountId}:${this.links.resolve(accountId, main)}`,
+      change.after.map((entry) => `${accountId}:${entry.thread}`),
+    );
+    return adopted ? { ...change, adopted } : change;
+  }
+
+  /** Takes conversations out of a merged one, or all of them. */
+  splitThreads(request: SplitThreadsRequest): ThreadLinkChange | null {
+    return this.links.split(request.accountId, request.main, request.which);
+  }
+
+  /** The Undo of a merge or a split. */
+  revertThreadLinks(change: ThreadLinkChange): void {
+    this.links.revert(change);
+    if (change.adopted) this.categorizer.releaseAdopted(change.adopted);
+  }
+
+  /** The stored rows of an account's folder inside the range of a sort, newest first. */
+  async sortRows(accountId: string, folder: SortFolder, range: SortRange): Promise<MessageSummary[]> {
+    const rows = this.rows;
+    if (!rows) return [];
+    const all = Number.MAX_SAFE_INTEGER;
+    if (range.kind !== "recent") return this.links.relink(await rows.between(accountId, folder, rangeStart(range), all));
+    const oldest = rows.dates(accountId, folder, all, range.count).at(-1) ?? 0;
+    // Messages of the same moment as the oldest one would make it more than asked for.
+    return this.links.relink((await rows.between(accountId, folder, oldest, all)).slice(0, range.count));
+  }
+
+  /**
+   * These stored rows for a sort, downloading the previews that are missing. A row that comes back
+   * still `partial` must not be sorted: its preview is asked for again after `PREVIEW_RETRY_MS`.
+   */
+  async sortPreviews(ids: string[]): Promise<MessageSummary[]> {
+    await Promise.all(ids.flatMap((id) => this.previewDownloads.get(id) ?? []));
+    const now = Date.now();
+    const due = this.storedRows(ids).flatMap((row) => {
+      if (!row.partial || this.downloads.limited(row.accountId)) return [];
+      const failure = this.previewFailure(row.id);
+      if (failure && (failure.attempts > PREVIEW_FAILURES || now - failure.at < PREVIEW_RETRY_MS)) return [];
+      return [{ row, failed: Boolean(failure) }];
+    });
+    // One that failed before is asked for on its own, so it cannot take others down with it.
+    const together = due.filter(({ failed }) => !failed).map(({ row }) => row);
+    for (const batch of [together, ...due.filter(({ failed }) => failed).map(({ row }) => [row])]) {
+      await this.fillPreviews(batch, false, true);
+      this.countPreviewFailures(batch);
+    }
+    const found = this.storedRows(ids);
+    for (const row of found) {
+      const ref = parseMessageId(row.id);
+      if (ref && !row.partial) this.rows?.clearPreviewFailure(ref.accountId, ref.folder, ref.nativeId);
+    }
+    return found;
+  }
+
+  /** Whether a sort has stopped asking for this message's preview. */
+  previewGivenUp(id: string): boolean {
+    return (this.previewFailure(id)?.attempts ?? 0) > PREVIEW_FAILURES;
+  }
+
+  /** A new sort tries every preview afresh. */
+  forgetPreviewFailures(): void {
+    this.rows?.clearPreviewFailures();
+  }
+
+  private previewFailure(id: string): PreviewFailure | undefined {
+    const ref = parseMessageId(id);
+    return ref ? this.rows?.previewFailure(ref.accountId, ref.folder, ref.nativeId) : undefined;
+  }
+
+  /** Counts the previews that were asked for and did not come, and logs those given up on. */
+  private countPreviewFailures(asked: readonly MessageSummary[]): void {
+    // Offline, asleep or over the server's download limit: that is not the message failing.
+    if (!this.downloads.online()) return;
+    for (const row of this.storedRows(asked.map(({ id }) => id))) {
+      const ref = parseMessageId(row.id);
+      if (!ref || !row.partial || this.downloads.limited(row.accountId)) continue;
+      const attempts = this.rows?.addPreviewFailure(ref.accountId, ref.folder, ref.nativeId, Date.now());
+      if (attempts !== PREVIEW_FAILURES + 1) continue;
+      reportError("sorting", "Could not download an email's preview, so it was not sorted", `It failed ${attempts} times.`, {
+        context: `${row.subject || "(no subject)"} — ${row.from.name || row.from.email}`,
+        accountId: row.accountId,
+      });
+    }
+  }
+
+  /**
+   * The conversations a sort of `range` would send, at most, per folder. A folder whose mail in that
+   * range is stored is counted from it; for any other the server is asked how many messages it holds,
+   * which is never fewer than its conversations. Nothing is downloaded.
+   */
+  async sortCount(range: SortRange, folders: readonly SortFolder[], redo: boolean): Promise<SortCount> {
     const accounts = this.store.list();
-    const count = (folder: MailFolder): number =>
-      this.categorizer.countToSort(
-        accounts.flatMap((account) => this.providerFor(account).cached?.(folder) ?? []),
-        since,
-      );
-    return {
-      inbox: count("inbox"),
-      archive: count("archive"),
-      spam: count("spam"),
-      trash: count("trash"),
-    };
+    const redoBefore = redo ? Number.MAX_SAFE_INTEGER : null;
+    const byFolder: Partial<Record<SortFolder, number>> = {};
+    for (const folder of folders) {
+      let total = 0;
+      for (const account of accounts) {
+        const inWindow = range.kind === "recent" && range.count <= MAIL_WINDOW;
+        const stored = this.rows?.mark(account.id, folder)?.complete || (inWindow && this.rows?.listed(account.id, folder));
+        if (stored) {
+          const keys = new Set<string>();
+          let seen = 0;
+          for (const row of await this.sortRows(account.id, folder, range)) {
+            const key = this.links.key(row);
+            if (!keys.has(key) && this.categorizer.needsSorting(key, redoBefore)) keys.add(key);
+            if (++seen % SHAPE_BATCH === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+          total += keys.size;
+        } else {
+          total += await this.serverCount(account, folder, range);
+        }
+      }
+      byFolder[folder] = total;
+    }
+    return { accounts: accounts.length, byFolder };
+  }
+
+  private async serverCount(account: Account, folder: SortFolder, range: SortRange): Promise<number> {
+    const count = this.providerFor(account).count?.bind(this.providerFor(account));
+    if (range.kind === "recent") {
+      try {
+        return Math.min(range.count, count ? await count(folder) : range.count);
+      } catch (error) {
+        // The most it can be is what was asked for, so there is still an estimate.
+        reportSyncFailure("Could not count the messages of a folder", error, { accountId: account.id });
+        return range.count;
+      }
+    }
+    if (!count) throw new Error(`The mail of ${account.email} could not be counted.`);
+    return count(folder, range.kind === "since" ? new Date(range.since) : undefined);
   }
 
   /** Lists these folders so a running "sort again" meets their mail (listing queues it). */
@@ -325,10 +636,12 @@ export class MailService {
         for (const detail of details) fetched.set(detail.id, this.withAnswer(detail));
       }),
     );
-    return ids.flatMap((id) => {
-      const detail = fetched.get(id);
-      return detail ? [detail] : [];
-    });
+    return this.links.relink(
+      ids.flatMap((id) => {
+        const detail = fetched.get(id);
+        return detail ? [detail] : [];
+      }),
+    );
   }
 
   /** Fills in the user's answer to an invitation when the account's server does not report one. */
@@ -456,28 +769,32 @@ export class MailService {
   }
 
   /**
-   * The address book behind recipient suggestions: who we sent mail to and who wrote to us, read
-   * from every account's Sent and Inbox. A folder that cannot be listed falls back to the copy
-   * kept on disk, and one that fails either way is skipped, so suggestions never block composing.
+   * The address book behind recipient suggestions: who we sent mail to and who wrote to us, read from
+   * the stored rows of every account (Sent, Inbox and Archive, however old). Nothing is asked of a server.
    */
-  async contacts(): Promise<ContactEntry[]> {
+  contacts(): Promise<ContactEntry[]> {
     const accounts = this.store.list();
-    const folders: MailFolder[] = ["sent", "inbox"];
-    const batches = await Promise.all(
-      accounts.flatMap((account) =>
-        folders.map(async (folder): Promise<MessageSummary[]> => {
-          const provider = this.providerFor(account);
-          try {
-            return await provider.list(folder, CONTACT_SCAN_LIMIT);
-          } catch (error) {
-            reportSyncFailure(`Could not read ${folder} to build the address book`, error, { accountId: account.id }, `${account.provider}: ${describeError(error)}`);
-            return provider.cached?.(folder) ?? [];
-          }
-        }),
-      ),
-    );
-    const own = new Set(accounts.map((account) => account.email.toLowerCase()));
-    return buildContactIndex(batches.flat(), own);
+    const key = accounts.map((account) => account.id).join();
+    const held = this.contactIndex;
+    if (held && held.accounts === key && Date.now() - held.at < CONTACTS_FRESH_MS) return held.entries;
+    const entries = this.buildContacts(accounts);
+    this.contactIndex = { at: Date.now(), accounts: key, entries };
+    // expected: the failure reaches the caller; this only keeps it from being answered again.
+    entries.catch(() => (this.contactIndex = null));
+    return entries;
+  }
+
+  private async buildContacts(accounts: readonly Account[]): Promise<ContactEntry[]> {
+    const found: ContactSource[] = [];
+    const keep = ({ from, to, date, signal }: MessageSummary): void => void found.push({ from, to, date, signal });
+    if (this.rows) {
+      await this.rows.scan(accounts.map((account) => account.id), CONTACT_FOLDERS, keep);
+    } else {
+      for (const account of accounts) {
+        for (const folder of CONTACT_FOLDERS) this.providerFor(account).cached?.(folder)?.forEach(keep);
+      }
+    }
+    return buildContactIndex(found, new Set(accounts.map((account) => account.email.toLowerCase())));
   }
 
   async dispose(): Promise<void> {
@@ -566,7 +883,7 @@ export class MailService {
       provider = this.createProvider(
         account,
         this.storedCredentials(account),
-        this.mailCache?.forAccount(account.id),
+        this.rows?.forAccount(account.id),
         this.bodyStore?.forAccount(account.id),
       );
       this.providers.set(account.id, provider);

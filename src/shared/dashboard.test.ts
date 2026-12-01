@@ -128,9 +128,16 @@ describe("buildDashboardStats", () => {
 });
 
 describe("timelineBuckets", () => {
-  it("charts All by month, at least six and at most 24 months", () => {
+  it("charts 12 months as 12 months, whatever the mail", () => {
+    expect(timelineBuckets("12m", NOW, null).buckets).toHaveLength(12);
+    expect(timelineBuckets("12m", NOW, new Date(2010, 0, 1).getTime()).buckets).toHaveLength(12);
+  });
+
+  it("charts All by month, at least six and back to the earliest mail", () => {
     expect(timelineBuckets("all", NOW, null).buckets).toHaveLength(6);
-    expect(timelineBuckets("all", NOW, new Date(2020, 0, 1).getTime()).buckets).toHaveLength(24);
+    const long = timelineBuckets("all", NOW, new Date(2008, 0, 1).getTime()).buckets;
+    expect(new Date(long[0].start).getFullYear()).toBe(2008);
+    expect(long.length).toBeGreaterThan(12);
     const { buckets } = timelineBuckets("all", NOW, new Date(2025, 10, 3).getTime());
     expect(buckets).toHaveLength(13);
     expect(new Date(buckets[0].start).getMonth()).toBe(10);

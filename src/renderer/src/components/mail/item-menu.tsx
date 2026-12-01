@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 
 import { Check, ChevronRight, type LucideIcon } from "lucide-react";
 
+import { hintText } from "@shared/shortcuts";
+
 import {
   Command,
   CommandEmpty,
@@ -12,6 +14,7 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
+import { useIsMac } from "@/hooks/use-platform";
 import { cn } from "@/lib/utils";
 
 /** One command in an item's menu. */
@@ -68,6 +71,7 @@ function MenuItem({
   byId?: boolean;
 }) {
   const { id, label, icon: Icon, hint, destructive, warning, current, children, disabled, note } = entry;
+  const isMac = useIsMac();
   return (
     <CommandItem
       data-entry={id}
@@ -87,7 +91,7 @@ function MenuItem({
       </span>
       {current && <Check className="ml-auto size-3.5 shrink-0 text-muted-foreground" />}
       {children && <ChevronRight className="ml-auto size-3.5 text-muted-foreground" />}
-      {hint && <CommandShortcut>{hint}</CommandShortcut>}
+      {hint && <CommandShortcut>{hintText(hint, isMac)}</CommandShortcut>}
     </CommandItem>
   );
 }

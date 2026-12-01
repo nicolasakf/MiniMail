@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 
 import {
   AtSign,
@@ -73,7 +73,8 @@ const RANGE_LABELS: Record<DashboardRange, string> = {
   today: "Today",
   "7d": "Last 7 days",
   "30d": "Last 30 days",
-  all: "All loaded mail",
+  "12m": "Last 12 months",
+  all: "All mail",
 };
 
 const FLAG_LABELS: Record<DashboardFlag, string> = {
@@ -109,6 +110,8 @@ const monthLong = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
 });
 const monthShort = new Intl.DateTimeFormat(undefined, { month: "short" });
+// The full year: "Feb 25" would read as a day.
+const monthYear = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" });
 const dayShort = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
@@ -133,13 +136,15 @@ function bucketAxis(bucket: TimeBucket, unit: TimeUnit, count: number): string {
   if (unit === "hour") return hourLabel(start.getHours());
   if (unit === "day")
     return count <= 7 ? weekdayShort.format(start) : dayShort.format(start);
-  return monthShort.format(start);
+  // Over a year, the month alone does not say which one.
+  return count > 12 ? monthYear.format(start) : monthShort.format(start);
 }
 
 const TIMELINE_SUBTITLE: Record<DashboardRange, string> = {
   today: "Messages per hour, today",
   "7d": "Messages per day, last 7 days",
   "30d": "Messages per day, last 30 days",
+  "12m": "Messages per month, last 12 months",
   all: "Messages per month",
 };
 
@@ -155,6 +160,8 @@ interface DashboardProps {
   accounts: readonly Account[];
   categories: readonly Category[];
   loading: boolean;
+  /** Nothing whole to show yet: the skeleton stands in. */
+  waiting: boolean;
   errors: readonly AccountError[];
   /** Which account the charts count: one, or all of them. */
   scope: AccountScope;
@@ -178,6 +185,7 @@ export function Dashboard({
   accounts,
   categories,
   loading,
+  waiting,
   errors,
   scope,
   onScopeChange,
@@ -207,12 +215,16 @@ export function Dashboard({
       ),
     [messages, accounts, shownFolders, scope],
   );
-  // "Today" moves on with each refresh of the data.
+  // A long range takes a moment to add up: the skeleton is drawn first, then the figures are made.
+  const shownRange = useDeferredValue(range);
+  const switching = shownRange !== range;
+  // "Today" moves on with each change of the data, and with the day itself.
+  const today = new Date().toDateString();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const now = useMemo(() => Date.now(), [received, range]);
+  const now = useMemo(() => Date.now(), [received, shownRange, today]);
   const stats = useMemo(
-    () => buildDashboardStats(received, range, now),
-    [received, range, now],
+    () => buildDashboardStats(received, shownRange, now),
+    [received, shownRange, now],
   );
   const categoryById = useMemo(
     () => new Map(categories.map((category) => [category.id, category])),
@@ -223,12 +235,12 @@ export function Dashboard({
     [accounts],
   );
 
-  const rangeLabel = RANGE_LABELS[range];
+  const rangeLabel = RANGE_LABELS[shownRange];
   const open = (
     filter: DashboardFilter,
     title: string,
     subtitle = rangeLabel,
-    inRange = range,
+    inRange = shownRange,
   ) => onOpen({ filter, range: inRange, title, subtitle });
 
   const categoryName = (id: string | null) =>
@@ -441,7 +453,6 @@ export function Dashboard({
 
   const startOfToday = new Date(now);
   startOfToday.setHours(0, 0, 0, 0);
-  const firstLoad = loading && messages.length === 0;
 
   return (
     <TooltipLayer>
@@ -449,6 +460,7 @@ export function Dashboard({
         <div className="electron-no-drag -ml-2 flex min-w-0 items-center gap-4 px-2">
           <h1 className="shrink-0 text-base font-semibold">Dashboard</h1>
           <AccountSwitcher
+            marksOnly
             accounts={accounts}
             scope={scope}
             onScopeChange={onScopeChange}
@@ -477,11 +489,15 @@ export function Dashboard({
           </Tabs>
         </div>
         <div className="electron-no-drag flex min-w-0 items-center gap-3">
-          <span className="hidden truncate text-xs text-muted-foreground lg:inline">
-            {formatCount(received.length)} messages
-            {errors.length > 0 &&
-              ` · ${errors.length} account${errors.length > 1 ? "s" : ""} not reached`}
-          </span>
+          {waiting ? (
+            <Skeleton className="hidden h-4 w-24 lg:block" />
+          ) : (
+            <span className="hidden truncate text-xs text-muted-foreground lg:inline">
+              {formatCount(received.length)} messages
+              {errors.length > 0 &&
+                ` · ${errors.length} account${errors.length > 1 ? "s" : ""} not reached`}
+            </span>
+          )}
           <FolderFilterGroup
             shownFolders={shownFolders}
             onToggleFolder={onToggleFolder}
@@ -490,7 +506,7 @@ export function Dashboard({
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-10 pt-2">
-        {firstLoad ? (
+        {waiting || switching ? (
           <DashboardSkeleton />
         ) : (
           <div className="mx-auto grid max-w-[1400px] grid-cols-12 gap-4">
@@ -556,7 +572,7 @@ export function Dashboard({
 
             <ChartCard
               title="Mail volume"
-              subtitle={TIMELINE_SUBTITLE[range]}
+              subtitle={TIMELINE_SUBTITLE[shownRange]}
               className="col-span-12 xl:col-span-8"
               action={
                 <div className="flex items-center gap-3">
@@ -584,7 +600,7 @@ export function Dashboard({
             >
               <ColumnChart
                 columns={columns}
-                ariaLabel={TIMELINE_SUBTITLE[range]}
+                ariaLabel={TIMELINE_SUBTITLE[shownRange]}
                 legend={volumeLegend}
               />
             </ChartCard>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Bell, Palette, SlidersHorizontal, Sparkles, SquareTerminal, Tags, User, Users, type LucideIcon } from "lucide-react";
+import { Bell, Keyboard, Palette, SlidersHorizontal, Sparkles, SquareTerminal, Tags, User, Users, type LucideIcon } from "lucide-react";
 
 import type { Account, AiStatus, Category, CategoryState } from "@shared/types";
 
@@ -16,8 +16,9 @@ import { CliTab } from "./cli-tab";
 import { AppearanceTab } from "./appearance-tab";
 import { NotificationsTab } from "./notifications-tab";
 import { SendersTab } from "./senders-tab";
+import { ShortcutsTab } from "./shortcuts-tab";
 
-export const SETTINGS_TABS = ["appearance", "accounts", "categories", "ai-features", "senders", "notifications", "cli", "advanced"] as const;
+export const SETTINGS_TABS = ["appearance", "accounts", "categories", "ai-features", "senders", "notifications", "shortcuts", "cli", "advanced"] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 const NAV: { id: SettingsTab; title: string; icon: LucideIcon }[] = [
@@ -27,6 +28,7 @@ const NAV: { id: SettingsTab; title: string; icon: LucideIcon }[] = [
   { id: "ai-features", title: "AI Features", icon: Sparkles },
   { id: "senders", title: "Senders", icon: User },
   { id: "notifications", title: "Notifications", icon: Bell },
+  { id: "shortcuts", title: "Shortcuts", icon: Keyboard },
   { id: "cli", title: "CLI", icon: SquareTerminal },
   { id: "advanced", title: "Advanced", icon: SlidersHorizontal },
 ];
@@ -134,7 +136,7 @@ export function SettingsDialog({
       >
         <DialogHeader className="sr-only">
           <DialogTitle>Settings</DialogTitle>
-          <DialogDescription>Appearance, accounts, categories, AI features, senders, notifications, the command line for AI agents and advanced choices.</DialogDescription>
+          <DialogDescription>Appearance, accounts, categories, AI features, senders, notifications, keyboard shortcuts, the command line for AI agents and advanced choices.</DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-1 gap-3 p-3">
           <nav
@@ -171,6 +173,8 @@ export function SettingsDialog({
             {page("ai-features", <AiFeaturesTab ai={ai} onState={onCategoryState} />)}
             {page("senders", <SendersTab accounts={accounts} />)}
             {page("notifications", <NotificationsTab accounts={accounts} categories={categories} onOpenSenders={() => show("senders")} />)}
+            {/* Unmounted when another page shows, so a half-recorded shortcut does not keep catching keys. */}
+            {tab === "shortcuts" && page("shortcuts", <ShortcutsTab />)}
             {page("cli", <CliTab />)}
             {page("advanced", <AdvancedTab />)}
           </div>

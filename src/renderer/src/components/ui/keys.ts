@@ -10,5 +10,12 @@ export const FLAT_KEY =
 export const FLAT_KEY_IN =
   "corner-squircle press-sink text-foreground transition-[box-shadow,transform,background-color] duration-100 hover:plate-2 data-[state=open]:key-on focus-visible:shadow-glow";
 
+/**
+ * A toggle that is only its icon: no plate or tint. Off it is gray and flat, rising uncolored when pointed at; on it is
+ * raised and colored. Give it `aria-pressed`; another color than the highlight is `aria-pressed:text-…`.
+ */
+export const ICON_TOGGLE =
+  "icon-toggle outline-none focus-visible:shadow-glow aria-pressed:text-sidebar-primary aria-[pressed=false]:text-muted-foreground aria-[pressed=false]:hover:text-foreground";
+
 /** The small round X inside a chip or a banner: flat, raised when pointed at, sunk while held. */
 export const CHIP_KEY = "press-sink rounded-full transition-[box-shadow,transform] hover:plate-3 focus-visible:shadow-glow";

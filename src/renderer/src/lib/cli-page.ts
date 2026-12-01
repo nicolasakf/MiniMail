@@ -2,6 +2,7 @@ import { isBlockedEntry, type BlockKind } from "@shared/blocklist";
 import type { ConfirmCard, ConfirmDecision, DraftChanges, DraftCompose, DraftInfo, PageRequest, PageResult, UnsubscribeOutcome } from "@shared/cli-page";
 import type { NotificationSettings } from "@shared/notifications";
 import type { PriorityKind } from "@shared/priority";
+import { groupThreads } from "@shared/threads";
 import type { Account, DraftAttachment, MailAction, MessageSummary, SavedDraft } from "@shared/types";
 
 import type { ActResult } from "@/hooks/use-mailbox";
@@ -11,6 +12,7 @@ import { attachmentProblem } from "@/lib/composer-state";
 import { countedTargets, recordAction, recordInfo } from "@/lib/events";
 import { mutedCheck, withMute } from "@/lib/mute";
 import { setBlockedClearingPriority, setPriority } from "@/lib/priority";
+import { mergeConversations, splitConversations, type LinkDeps } from "@/lib/thread-links";
 import { newUndoRef, undoStack } from "@/lib/undo-stack";
 
 /** How long to wait for the server to take a command before saying it is still waiting. */
@@ -30,7 +32,11 @@ export interface PageDeps {
   notifySettings: () => NotificationSettings | null;
   updateNotify: (change: (current: NotificationSettings) => NotificationSettings) => Promise<void>;
   /** Shows a card and waits for the person's answer. */
-  ask: (card: ConfirmCard) => Promise<ConfirmDecision>;
+  ask: (card: ConfirmCard, askId: number) => Promise<ConfirmDecision>;
+  /** The card can no longer be answered. */
+  withdraw: (askId: number, reason: "expired" | "withdrawn") => void;
+  /** What merging and splitting conversations need of the page. */
+  links: LinkDeps;
   /** Unsubscribes from the lists behind these messages (the person was asked first). */
   unsubscribe: (rows: readonly MessageSummary[]) => Promise<UnsubscribeOutcome>;
   /** The connected accounts, for the composer's own rules about who a reply goes to. */
@@ -92,6 +98,16 @@ async function mute(request: Extract<PageRequest, { kind: "list" }>, deps: PageD
     run: () => void deps.updateNotify((current) => withMute(current, request.accountIds, kind, changing, !request.on)),
   });
   return { outcome: "applied", count: changing.length, ref };
+}
+
+async function merge(request: Extract<PageRequest, { kind: "merge" }>, deps: PageDeps): Promise<PageResult> {
+  const outcome = await mergeConversations(groupThreads(request.rows), deps.links, { via: VIA });
+  return outcome.status === "done" ? { outcome: "applied", count: outcome.count, ref: outcome.ref } : NOTHING;
+}
+
+async function split(request: Extract<PageRequest, { kind: "split" }>, deps: PageDeps): Promise<PageResult> {
+  const outcome = await splitConversations(groupThreads(request.rows), request.which ?? undefined, deps.links, { via: VIA });
+  return outcome.status === "done" ? { outcome: "applied", count: outcome.count, ref: outcome.ref } : NOTHING;
 }
 
 function infoOf(draft: SavedDraft): DraftInfo {
@@ -206,10 +222,17 @@ export async function handlePageRequest(request: PageRequest, deps: PageDeps): P
       const { applied, ref } = setPriority(request.entry as PriorityKind, request.values, request.on, { via: VIA });
       return applied === 0 ? NOTHING : { outcome: "applied", count: applied, ref };
     }
+    case "merge":
+      return merge(request, deps);
+    case "split":
+      return split(request, deps);
     case "draft":
       return draft(request, deps);
     case "confirm":
-      return { outcome: "applied", count: 0, decision: await deps.ask(request.card) };
+      return { outcome: "applied", count: 0, decision: await deps.ask(request.card, request.askId) };
+    case "withdraw":
+      deps.withdraw(request.askId, request.reason);
+      return NOTHING;
     case "unsubscribe": {
       const outcome = await deps.unsubscribe(request.rows);
       if (outcome.done > 0) {

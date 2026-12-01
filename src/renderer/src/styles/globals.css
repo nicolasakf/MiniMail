@@ -178,6 +178,8 @@ body,
     --face-hover: color-mix(in srgb, hsl(var(--background)) 93%, #000);
     /* A softer version for big cards, so the rows inside them still stand out when hovered. */
     --face-hover-soft: color-mix(in srgb, hsl(var(--background)) 97%, #000);
+    /* The wash a part on a list row or card takes when pointed at (`lift-host`). */
+    --face-lift: rgb(255 255 255 / 0.6);
     /* Amber and green for warnings and success, tuned for each plastic. */
     --amber: 33.4 73.2% 38%;
     --purple: 271 81% 56%;
@@ -197,6 +199,8 @@ body,
     --raise-2: 1.98px 1.98px 2.1px rgb(var(--shade-rgb) / calc(.28 * var(--sa))), 0.59px 0.59px 1px rgb(var(--shade-rgb) / calc(.24 * var(--sa))), inset 0.71px 0.71px 0 rgb(var(--lite-rgb) / calc(.9 * var(--la))), inset -0.85px -0.85px 2px rgb(var(--shade-rgb) / calc(.14 * var(--sa)));
     --raise-3: 1.41px 1.41px 1.5px rgb(var(--shade-rgb) / calc(.28 * var(--sa))), 0.42px 0.42px 1px rgb(var(--shade-rgb) / calc(.24 * var(--sa))), inset 0.71px 0.71px 0 rgb(var(--lite-rgb) / calc(.9 * var(--la))), inset -0.85px -0.85px 2px rgb(var(--shade-rgb) / calc(.14 * var(--sa)));
     --pressed: inset 0.99px 0.99px 0.88px rgb(var(--shade-rgb) / calc(.42 * var(--sa))), inset -0.59px -0.59px 0.53px rgb(var(--lite-rgb) / calc(.9 * var(--la))), inset 0 0 1.22px rgb(var(--shade-rgb) / calc(.12 * var(--sa)));
+    /* An icon raised on its own, with no plate under it (`icon-toggle`): it casts the shape of its strokes. */
+    --raise-icon: drop-shadow(1.2px 1.2px 1px rgb(var(--shade-rgb) / calc(.5 * var(--sa)))) drop-shadow(-0.6px -0.6px 0 rgb(var(--lite-rgb) / calc(.9 * var(--la))));
     /* A well cut into the panel (the field a slider runs in). */
     --stamped: inset 2.83px 2.83px 2.5px rgb(var(--shade-rgb) / calc(.42 * var(--sa))), inset -1.7px -1.7px 1.5px rgb(var(--lite-rgb) / calc(.9 * var(--la))), inset 0 0 3.5px rgb(var(--shade-rgb) / calc(.12 * var(--sa)));
     /* Keyboard focus: a soft glow behind the part, never over its text. */
@@ -252,6 +256,7 @@ body,
     --la: 0.3;
     --face-hover: color-mix(in srgb, hsl(var(--background)) 89%, #fff);
     --face-hover-soft: color-mix(in srgb, hsl(var(--background)) 95%, #fff);
+    --face-lift: rgb(255 255 255 / 0.09);
     --amber: 38.8 74.5% 56.9%;
     --purple: 270 95% 75%;
     --success: 152 45% 58%;
@@ -544,10 +549,40 @@ body,
     box-shadow: var(--raise-2), var(--glow);
   }
 
-  /* A held key sinks a little toward the way shadows fall. */
+  /*
+   * A part on a list row or card (`lift-host`) rises from the face it is on, not from the panel: that face is tinted or
+   * shaded while pointed at, so the panel's color would show as a grey patch or a hole. The wash keeps the surface's own
+   * color, a step toward the light. A part that is on keeps its own tint.
+   */
+  .lift-host :is(.hover\:plate-2, .hover\:plate-3):not(.key-on):not([data-state="open"]):hover {
+    background-color: var(--face-lift);
+  }
+
+  /*
+   * A toggle that is only its icon (`ICON_TOGGLE`): no plate in any state. Off, the icon lies flat and rises when pointed
+   * at; on, it stays raised, in its own color. Held, it lies down again and sinks a little.
+   */
+  .icon-toggle > svg {
+    transition: filter 100ms, translate 100ms;
+  }
+
+  .icon-toggle[aria-pressed="true"] > svg,
+  .icon-toggle:hover:not(:disabled) > svg {
+    filter: var(--raise-icon);
+  }
+
+  .icon-toggle:active:not(:disabled) > svg {
+    filter: none;
+    translate: calc(var(--lx) * 0.6px) calc(var(--ly) * 0.6px);
+  }
+
+  /*
+   * A held key sinks a little toward the way shadows fall. It moves with `translate`, not `transform`, which would replace
+   * the transform that places a part (`-translate-y-1/2`) and make it jump while held.
+   */
   .press-sink:active:not(:disabled) {
     box-shadow: var(--pressed);
-    transform: translate(calc(var(--lx) * 0.6px), calc(var(--ly) * 0.6px));
+    translate: calc(var(--lx) * 0.6px) calc(var(--ly) * 0.6px);
   }
 
   /* Hovering a key changes its face a little: darker on light plastic, lighter on dark plastic. */
@@ -694,4 +729,9 @@ body,
   border-radius: 8px;
   text-align: left;
   white-space: nowrap;
+}
+
+/* While conversations are dragged to a category (`useDragSelect`), every part shows the same hand. */
+body[data-carrying] * {
+  cursor: grabbing !important;
 }

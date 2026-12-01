@@ -183,6 +183,18 @@ describe("withRelatedMessages", () => {
     expect(merged.messages.map((m) => m.id)).toEqual(["in", "out-allmail"]);
   });
 
+  it("adds a message once when several sources bring it", () => {
+    // The lists, the search and the stored mail each answer with their own copy of the same reply.
+    const merged = withRelatedMessages(thread(), [reply, { ...reply }, { ...reply }]);
+    expect(merged.messages.map((m) => m.id)).toEqual(["in", "out"]);
+    expect(merged.count).toBe(2);
+  });
+
+  it("adds one copy of a reply that comes from both Sent and All Mail", () => {
+    const archived = { ...reply, id: "out-allmail", folder: "archive" as const };
+    expect(withRelatedMessages(thread(), [reply, archived]).messages.map((m) => m.id)).toEqual(["in", "out"]);
+  });
+
   it("leaves the conversation alone when there is nothing to add", () => {
     const base = thread();
     expect(withRelatedMessages(base, [])).toBe(base);

@@ -1,16 +1,18 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 
-import { ArrowLeft, Ban, BellOff, Check, ChevronDown, Forward, FolderInput, ListX, Loader2, Pencil, Reply, ReplyAll, ShieldBan, User, Zap } from "lucide-react";
+import { ArrowLeft, Ban, BellOff, Check, ChevronDown, Forward, FolderInput, ListX, Loader2, Pencil, Reply, ReplyAll, ShieldBan, Split, User, Zap } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { toast } from "@/lib/toast";
 
 import { isBlockedAddress, type BlockKind } from "@shared/blocklist";
 import { unsubscribeCommand } from "@shared/unsubscribe";
+import { isMerged, originalConversations, SPLIT_LABEL } from "@shared/thread-links";
 import { accountLabel, CALENDAR_ACCESS_REQUIRED } from "@shared/accounts";
 import { iconFor } from "@shared/categories";
 import { isPriorityEntry, isPriorityThread, type PriorityKind } from "@shared/priority";
 import { parseMessageId } from "@shared/ids";
 import { logoRequestFor, type LogoRequest } from "@shared/logos";
+import { matchesShortcut, shortcutHint, shortcutOfPress } from "@shared/shortcuts";
 import type { Thread } from "@shared/threads";
 import type { Account, Category, Contact, InvitationResponse, MailAction, MailFolder, MessageDetail } from "@shared/types";
 
@@ -38,6 +40,7 @@ import { buildReplySeed, newMessageSeed, withForwardFiles, type ComposeSeed } fr
 import { accountFor, contactLabel, formatFullDate, normalizeSubject } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
 import { useIsMac } from "@/hooks/use-platform";
+import { useShortcuts } from "@/hooks/use-shortcuts";
 import { useThreadFind } from "@/hooks/use-thread-find";
 import { containsText } from "@shared/find-text";
 import { messageText } from "@/lib/thread-find";
@@ -70,6 +73,8 @@ import { seedFromDraft, useDrafts } from "@/lib/drafts";
 import { draftIdOf, draftsForThread, isLocalDraftId } from "@/lib/local-drafts";
 
 interface ThreadViewProps {
+  /** Opening found that the server no longer has these messages. */
+  onGone?: (ids: string[]) => void;
   mailActions: MailActions;
   thread: Thread;
   folder: MailFolder;
@@ -89,6 +94,11 @@ interface ThreadViewProps {
   onMute?: (kind: MuteKind, values: string[]) => void;
   /** Unsubscribes from the list the conversation came from; the button shows only when its mail offers a way. */
   onUnsubscribe?: () => void;
+  /**
+   * Splits a conversation that was merged by hand back into the ones it was made of: the ones named (the thread
+   * ids the server gave them), or all. The button shows only for a merged conversation.
+   */
+  onSplit?: (which?: string[]) => void;
   /** Shows every message from a person: leaves the conversation and searches for their address. */
   onSearch?: (contact: Contact) => void;
   /** True while the composer or a dialog is open, so R / E / F do not fire behind it. */
@@ -483,6 +493,55 @@ export function PrioritySelectionMenuButton({
   );
 }
 
+/**
+ * "Split": takes a conversation that was merged by hand apart again. One button when one conversation joined the
+ * main one; a menu naming each of them (and "Split all") when several did.
+ */
+function SplitButton({ thread, onSplit }: { thread: Thread; onSplit: (which?: string[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const joined = originalConversations(thread).filter((conversation) => !conversation.main);
+  if (joined.length <= 1) {
+    return (
+      <ToolbarButton label="Split" tip={SPLIT_LABEL} onClick={() => onSplit()}>
+        <Split className="size-[18px]" />
+      </ToolbarButton>
+    );
+  }
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <Tooltip open={open ? false : undefined}>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="Split"
+              className={cn("corner-squircle electron-no-drag flex h-9 items-center gap-0.5 rounded-xl pl-2 pr-1.5 text-foreground", FLAT_KEY)}
+            >
+              <Split className="size-[18px]" />
+              <ChevronDown className="size-3.5" />
+            </button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{SPLIT_LABEL}</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="start" className="min-w-48 max-w-80">
+        <DropdownMenuItem onSelect={() => onSplit()}>
+          <Split />
+          <span className="truncate">Split all</span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {joined.map((conversation) => (
+          <DropdownMenuItem key={conversation.threadId} onSelect={() => onSplit([conversation.threadId])}>
+            <Split />
+            <span className="truncate">{conversation.subject.trim() || "(no subject)"}</span>
+            <span className="ml-auto pl-2 text-xs text-muted-foreground">{conversation.count}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 /** The toolbar buttons that file a conversation away. */
 const DISCARDING_ACTIONS: ReadonlySet<MailAction> = new Set(["archive", "trash", "spam", "deleteForever"]);
 /** Every move to a folder: the first of them is preceded by the category and priority menus and a divider. */
@@ -544,7 +603,9 @@ export function ThreadView({
   onBlock,
   onMute,
   onUnsubscribe,
+  onSplit,
   onSearch,
+  onGone,
   shortcutsDisabled = false,
   embedded = false,
 }: ThreadViewProps) {
@@ -553,6 +614,10 @@ export function ThreadView({
   /** True once every message has been asked for (a failure leaves it false and sets `error`). */
   const [finished, setFinished] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Messages the server answered it no longer has. */
+  const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
+  const goneRef = useRef(onGone);
+  goneRef.current = onGone;
   const [slow, setSlow] = useState(false);
   /** Bumped by "Try again" to run the download again. */
   const [attempt, setAttempt] = useState(0);
@@ -581,6 +646,7 @@ export function ThreadView({
     setLoaded(new Map());
     setFinished(false);
     setError(null);
+    setGone(new Set());
     // Open the newest message and anything unread; keep the rest collapsed.
     setExpanded(
       new Set(mailMessages.filter((message, index, all) => index === all.length - 1 || message.unread).map((message) => message.id)),
@@ -598,6 +664,7 @@ export function ThreadView({
     const asked = performance.now();
     if (import.meta.env.DEV) console.log(`[perf] open conversation: asking for ${mailMessages.length} message(s), newest first`);
     void (async () => {
+      const missing: string[] = [];
       try {
         // One message at a time, newest first: each shows as soon as it arrives, the older ones follow.
         for (const { id } of [...mailMessages].reverse()) {
@@ -611,12 +678,18 @@ export function ThreadView({
           if (import.meta.env.DEV) {
             console.log(`[perf] open conversation: ${detail ? "got" : "no"} message ${Math.round(performance.now() - asked)}ms in`);
           }
-          if (!detail) continue;
+          if (!detail) {
+            // Nothing and no error: the server was asked and no longer has it.
+            missing.push(id);
+            setGone((known) => new Set(known).add(id));
+            continue;
+          }
           setLoaded((known) => new Map(known).set(detail.id, detail));
         }
         clearTimeout(slowTimer);
         setSlow(false);
         setFinished(true);
+        if (missing.length > 0) goneRef.current?.(missing);
       } catch (reason: unknown) {
         if (cancelled) return;
         clearTimeout(slowTimer);
@@ -686,26 +759,28 @@ export function ThreadView({
     setFindOpen(false);
   }, [thread.id]);
 
-  // ⌘F (Ctrl+F elsewhere) opens the bar, or puts the cursor back in it; ⌘G / ⇧⌘G step through the matches.
+  // The find shortcut (⌘F) opens the bar, or puts the cursor back in it; ⌘G / ⇧⌘G step through the matches.
+  const shortcuts = useShortcuts();
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (shortcutsDisabled || event.altKey) return;
-      if (!(isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
-      const key = event.key.toLowerCase();
-      if (key === "f" && !event.shiftKey) {
+      if (shortcutsDisabled) return;
+      const press = shortcutOfPress(event, isMac);
+      if (!press) return;
+      // Without ⌘ / Ctrl it is a character being typed when it goes into a field.
+      if (matchesShortcut(shortcuts.find, press) && (press.mod || !isTypingTarget(event.target))) {
         event.preventDefault();
         if (findOpen) {
           findInput.current?.focus();
           findInput.current?.select();
         } else setFindOpen(true);
-      } else if (key === "g" && findOpen) {
+      } else if (press.mod && press.key === "g" && findOpen) {
         event.preventDefault();
-        step(event.shiftKey ? -1 : 1);
+        step(press.shift ? -1 : 1);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMac, shortcutsDisabled, findOpen, step]);
+  }, [isMac, shortcuts, shortcutsDisabled, findOpen, step]);
 
   // Looking for a word opens the messages that hold it, so there is something to find.
   useEffect(() => {
@@ -742,7 +817,7 @@ export function ThreadView({
   /** How many of the oldest messages are folded into the "Show earlier" row. */
   const foldedCount = foldedCountFor(mailMessages.length, showEarlier);
   const latest = details[details.length - 1];
-  const actions = useMemo(() => actionsForThread(folder, thread), [folder, thread]);
+  const actions = useMemo(() => actionsForThread(folder, thread, shortcuts), [folder, thread, shortcuts]);
   const owner = accountFor(accounts, thread.accountId);
   const blockList = useBlockList();
   const ownAddresses = useMemo(() => accounts.map((account) => account.email), [accounts]);
@@ -788,6 +863,7 @@ export function ThreadView({
           <ListX className="size-[18px]" />
         </ToolbarButton>
       )}
+      {onSplit && isMerged(thread) && <SplitButton thread={thread} onSplit={onSplit} />}
     </>
   ) : null;
 
@@ -840,18 +916,14 @@ export function ThreadView({
     else onCompose(replySeed(latest, mode));
   };
 
-  // R replies, E replies to all, F forwards (once the full message has loaded).
+  // Reply, Reply all and Forward by their shortcuts (once the full message has loaded).
   useEffect(() => {
-    const modes: Record<string, "reply" | "replyAll" | "forward"> = {
-      r: "reply",
-      e: "replyAll",
-      f: "forward",
-    };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.defaultPrevented) return;
       // While the forward card is open, its buttons are what the keyboard is for.
       if (shortcutsDisabled || forwardAsk || !latest || isTypingTarget(event.target)) return;
-      const mode = modes[event.key.toLowerCase()];
+      const press = shortcutOfPress(event, isMac);
+      const mode = (["reply", "replyAll", "forward"] as const).find((candidate) => matchesShortcut(shortcuts[candidate], press));
       if (!mode) return;
       event.preventDefault();
       startCompose(mode);
@@ -860,7 +932,7 @@ export function ThreadView({
     return () => window.removeEventListener("keydown", onKeyDown);
     // startCompose only reads what these already list, or what changes with them.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accounts, details, forwardAsk, latest, onCompose, shortcutsDisabled]);
+  }, [accounts, details, forwardAsk, isMac, latest, onCompose, shortcuts, shortcutsDisabled]);
 
   // What the conversation holds, listed in the dropdown left of Reply.
   // Listed once the whole conversation is here, so the list does not grow while older messages arrive.
@@ -985,10 +1057,10 @@ export function ThreadView({
             onOpenLink={openLink}
             onRespond={respond}
           />
-          <ToolbarButton label="Reply" hint="R" onClick={() => startCompose("reply")}>
+          <ToolbarButton label="Reply" hint={shortcutHint(shortcuts.reply)} onClick={() => startCompose("reply")}>
             <Reply className="size-[18px]" />
           </ToolbarButton>
-          <ToolbarButton label="Reply all" hint="E" onClick={() => startCompose("replyAll")}>
+          <ToolbarButton label="Reply all" hint={shortcutHint(shortcuts.replyAll)} onClick={() => startCompose("replyAll")}>
             <ReplyAll className="size-[18px]" />
           </ToolbarButton>
           <ForwardCard
@@ -999,7 +1071,7 @@ export function ThreadView({
               if (forwardAsk) onCompose(withForwardFiles(replySeed(forwardAsk, "forward"), files));
             }}
           >
-            <ToolbarButton label="Forward" hint="F" onClick={() => startCompose("forward")}>
+            <ToolbarButton label="Forward" hint={shortcutHint(shortcuts.forward)} onClick={() => startCompose("forward")}>
               <Forward className="size-[18px]" />
             </ToolbarButton>
           </ForwardCard>
@@ -1132,7 +1204,11 @@ export function ThreadView({
                       </span>
                     </div>
 
-                    {open &&
+                    {gone.has(summary.id) ? (
+                      <p role="status" className="px-4 pb-4 text-sm text-muted-foreground">
+                        This message was moved or deleted in another app.
+                      </p>
+                    ) : open &&
                       (message ? (
                         <div className="space-y-4 px-4 pb-4">
                           <MessageBody message={message} />

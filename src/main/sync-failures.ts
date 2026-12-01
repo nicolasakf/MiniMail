@@ -27,6 +27,15 @@ const CONNECTION_MESSAGES = /^(fetch failed|socket timeout|unexpected close|conn
 /** A server we cannot trust is something to look at, even though `fetch` reports it like a dropped line. */
 const CERTIFICATE = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|ERR_TLS/;
 
+/** How servers say an account used up what it may download for now (Gmail: about 2.5 GB a day over IMAP). */
+const DOWNLOAD_LIMIT = /overquota|bandwidth limit|download limit|command or bandwidth|daily [^.]{0,30}limit/i;
+
+export function isDownloadLimit(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { message, responseText, reason } = error as Record<string, unknown>;
+  return DOWNLOAD_LIMIT.test([responseText, reason, message].filter((said) => typeof said === "string").join(" "));
+}
+
 /** The server is busy or failing on its side. */
 export const isServerTrouble = (status: number): boolean => status === 429 || status >= 500;
 

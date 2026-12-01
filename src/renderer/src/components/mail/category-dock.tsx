@@ -41,6 +41,7 @@ export function CategoryDock({ groups, selectedKey, onSelect, onOpen, onMenu }: 
               <button
                 type="button"
                 data-row-key={group.key}
+                data-drop-category={group.kind}
                 aria-label={`${group.label}, ${detail}`}
                 aria-pressed={selectedKey === group.key}
                 onClick={() => {

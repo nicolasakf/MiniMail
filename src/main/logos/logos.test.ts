@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { brandFallbackFor, type LogoSettings } from "@shared/logos";
 
+import { BodyStore } from "../body-store";
 import type { Cipher } from "../category-store";
 import {
   findGravatar,
@@ -17,7 +18,7 @@ import {
   sniffImage,
   type FinderDeps,
 } from "./icon-finder";
-import { LogoCache } from "./logo-cache";
+import { importLogoFile, LogoCache } from "./logo-cache";
 import { LogoService } from "./logo-service";
 import { BlockedDestinationError, isPublicAddress, safeFetch, type FetchedResource } from "./net-guard";
 
@@ -461,47 +462,108 @@ describe("brandFallbackFor", () => {
 
 describe("LogoCache", () => {
   let dir: string;
+  let opened: BodyStore[] = [];
   const cipher: Cipher = {
     isEncryptionAvailable: () => true,
     encryptString: (plain) => Buffer.from(plain, "utf8").reverse(),
     decryptString: (data) => Buffer.from(data).reverse().toString("utf8"),
   };
+  const noKeychain: Cipher = { ...cipher, isEncryptionAvailable: () => false };
+  const launch = (using: Cipher = cipher) => {
+    const database = new BodyStore(join(dir, "mail.sqlite"), cipher);
+    opened.push(database);
+    return { database, cache: new LogoCache(database.database(), using) };
+  };
+  /** `logos.json` as the versions before the database wrote it. */
+  const oldFile = (version: number, entries: unknown): string => {
+    const file = join(dir, "logos.json");
+    writeFileSync(file, JSON.stringify({ version, data: cipher.encryptString(JSON.stringify(entries)).toString("base64") }));
+    return file;
+  };
+
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "minimail-logos-"));
     vi.spyOn(console, "error").mockImplementation(() => undefined);
   });
   afterEach(() => {
-    vi.restoreAllMocks();
+    for (const database of opened) database.close();
+    opened = [];
     rmSync(dir, { recursive: true, force: true });
+    vi.restoreAllMocks();
   });
 
   it("keeps entries between launches, encrypted, and drops stale ones", () => {
-    const file = join(dir, "logos.json");
-    const cache = new LogoCache(file, cipher);
+    const { cache, database } = launch();
     cache.set("site:acme.com", { dataUrl: "data:image/png;base64,AAAA", expires: 5000 });
     cache.set("site:none.com", { dataUrl: null, expires: 5000 });
-    cache.flush();
+    cache.set("site:none.com", { dataUrl: null, expires: 5000 });
+    database.compact();
 
-    expect(readFileSync(file, "utf8")).not.toContain("acme.com");
-    const reloaded = new LogoCache(file, cipher);
+    expect(readFileSync(join(dir, "mail.sqlite")).toString("latin1")).not.toContain("acme.com");
+    const reloaded = launch().cache;
     expect(reloaded.get("site:acme.com", 1000)?.dataUrl).toBe("data:image/png;base64,AAAA");
-    expect(reloaded.get("site:none.com", 1000)?.dataUrl).toBeNull();
+    expect(reloaded.get("site:none.com", 1000)).toEqual({ dataUrl: null, expires: 5000 });
     expect(reloaded.get("site:acme.com", 6000)).toBeUndefined();
+
+    reloaded.clear();
+    expect(launch().cache.get("site:acme.com", 0)).toBeUndefined();
+  });
+
+  it("keeps the newest 500", () => {
+    const { cache } = launch();
+    for (let index = 0; index <= 500; index += 1) cache.set(`site:${index}.com`, { dataUrl: null, expires: 5000 });
+    const reloaded = launch().cache;
+    expect(reloaded.get("site:0.com", 0)).toBeUndefined();
+    expect(reloaded.get("site:500.com", 0)).toBeDefined();
   });
 
   it("ignores a cache that holds anything but images", () => {
-    const file = join(dir, "logos.json");
-    const bad = new LogoCache(file, cipher);
-    bad.set("site:x.com", { dataUrl: "javascript:alert(1)", expires: 5000 });
-    bad.flush();
-    expect(new LogoCache(file, cipher).get("site:x.com", 0)).toBeUndefined();
+    launch().cache.set("site:x.com", { dataUrl: "javascript:alert(1)", expires: 5000 });
+    expect(launch().cache.get("site:x.com", 0)).toBeUndefined();
   });
 
   it("writes nothing without a keychain", () => {
+    launch(noKeychain).cache.set("site:a.com", { dataUrl: null, expires: 5000 });
+    expect(launch().cache.get("site:a.com", 0)).toBeUndefined();
+  });
+
+  it("moves logos.json into the database and removes the file", () => {
+    const file = oldFile(2, {
+      "site:acme.com": { dataUrl: "data:image/png;base64,AAAA", expires: 5000 },
+      "site:none.com": { dataUrl: null, expires: 5000 },
+    });
+    importLogoFile(file, cipher, launch().cache);
+
+    expect(existsSync(file)).toBe(false);
+    const reloaded = launch().cache;
+    expect(reloaded.get("site:acme.com", 0)?.dataUrl).toBe("data:image/png;base64,AAAA");
+    expect(reloaded.get("site:none.com", 0)).toBeDefined();
+  });
+
+  it("takes only what was found from a version 1 file", () => {
+    const file = oldFile(1, {
+      "site:acme.com": { dataUrl: "data:image/png;base64,AAAA", expires: 5000 },
+      "site:none.com": { dataUrl: null, expires: 5000 },
+    });
+    const { cache } = launch();
+    importLogoFile(file, cipher, cache);
+    expect(cache.get("site:acme.com", 0)).toBeDefined();
+    expect(cache.get("site:none.com", 0)).toBeUndefined();
+  });
+
+  it("leaves the file alone without a keychain, or when a newer app wrote it", () => {
+    const file = oldFile(2, { "site:acme.com": { dataUrl: null, expires: 5000 } });
+    importLogoFile(file, noKeychain, launch(noKeychain).cache);
+    expect(existsSync(file)).toBe(true);
+    oldFile(3, {});
+    importLogoFile(file, cipher, launch().cache);
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it("removes a file that cannot be read", () => {
     const file = join(dir, "logos.json");
-    const cache = new LogoCache(file, { ...cipher, isEncryptionAvailable: () => false });
-    cache.set("site:a.com", { dataUrl: null, expires: 5000 });
-    cache.flush();
-    expect(() => readFileSync(file)).toThrow();
+    writeFileSync(file, "{ not json");
+    importLogoFile(file, cipher, launch().cache);
+    expect(existsSync(file)).toBe(false);
   });
 });

@@ -44,6 +44,8 @@ describe("block list", () => {
       message("7", "friend@ok.com"),
     ];
     expect(mailToTrash(list, rows, ["me@spam.org"]).map((row) => row.id)).toEqual(["1", "2"]);
+    // Older mail found by a search or scrolled to is left where it is.
+    expect(mailToTrash(list, [{ ...message("8", "a@spam.org"), unlisted: true }])).toEqual([]);
   });
 
   it("drops malformed stored values", () => {

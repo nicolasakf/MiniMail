@@ -56,7 +56,7 @@ const launch = (cipher: Cipher = fakeCipher(), max?: number | null): BodyStore =
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "minimail-bodies-"));
-  file = join(dir, "message-text.sqlite");
+  file = join(dir, "mail.sqlite");
   reported.length = 0;
 });
 
@@ -241,11 +241,24 @@ describe("BodyStore", () => {
     const view = launch().forAccount("a");
     const meeting = { uid: "u", method: "REQUEST" as const, title: "Sync", start: null, end: null, allDay: false, location: null, organizer: null, response: null };
     view.put("inbox", "1", "1", body("<p>x</p>", { invitation: meeting })); // the old format: no url, no notes
-    view.put("inbox", "2", "1", body("<p>y</p>", { invitation: { ...meeting, url: null, notes: null } }));
+    view.put("inbox", "2", "1", body("<p>y</p>", { invitation: { ...meeting, url: null, notes: null, timeZone: null } }));
 
     expect(view.get("inbox", "1", "1")).toBeUndefined();
     expect(view.missing("inbox", ["1", "2"], "1")).toEqual(["1"]);
     expect(view.get("inbox", "2", "1")?.invitation?.url).toBeNull();
+    expect(reported).toEqual([]);
+  });
+
+  it("downloads again an invitation saved before its time zone was read, keeping the row until then", () => {
+    const view = launch().forAccount("a");
+    const meeting = { uid: "u", method: "REQUEST" as const, title: "Sync", start: "2026-12-04T14:00:00.000Z", end: null, allDay: false, location: null, organizer: null, response: null, url: null, notes: null };
+    view.put("inbox", "1", "1", body("<p>x</p>", { invitation: meeting })); // the old format: no timeZone
+
+    expect(view.get("inbox", "1", "1")).toBeUndefined();
+    expect(view.missing("inbox", ["1"], "1")).toEqual([]); // still saved
+    const fresh = { ...meeting, start: "2026-12-04T17:00:00.000Z", timeZone: "E. South America Standard Time" };
+    view.put("inbox", "1", "1", body("<p>x</p>", { invitation: fresh }));
+    expect(view.get("inbox", "1", "1")?.invitation).toEqual(fresh);
     expect(reported).toEqual([]);
   });
 
@@ -257,6 +270,40 @@ describe("BodyStore", () => {
     expect(existsSync(`${file}.corrupt`)).toBe(true);
     view.put("inbox", "1", "1", body());
     expect(view.get("inbox", "1", "1")).toBeDefined();
+  });
+
+  it("adds the failed previews to a version 3 file, keeping what is in it", () => {
+    launch().forAccount("a").put("inbox", "1", "1", body("<p>kept</p>"));
+    open.pop()!.close();
+    const old = new DatabaseSync(file);
+    old.exec("DROP TABLE preview_failures");
+    old.prepare("UPDATE meta SET value = '3' WHERE key = 'version'").run();
+    old.close();
+
+    expect(launch().forAccount("a").get("inbox", "1", "1")?.html).toBe("<p>kept</p>");
+    open.pop()!.close();
+    const check = new DatabaseSync(file, { readOnly: true });
+    expect(check.prepare("SELECT value FROM meta WHERE key = 'version'").get()).toEqual({ value: "5" });
+    expect(check.prepare("SELECT COUNT(*) AS n FROM preview_failures").get()).toEqual({ n: 0 });
+    expect(check.prepare("SELECT COUNT(*) AS n FROM thread_links").get()).toEqual({ n: 0 });
+    check.close();
+  });
+
+  it("adds the merged conversations to a version 4 file, keeping what is in it", () => {
+    launch().forAccount("a").put("inbox", "1", "1", body("<p>kept</p>"));
+    open.pop()!.close();
+    const old = new DatabaseSync(file);
+    old.exec("DROP TABLE thread_links");
+    old.prepare("UPDATE meta SET value = '4' WHERE key = 'version'").run();
+    old.close();
+
+    expect(launch().forAccount("a").get("inbox", "1", "1")?.html).toBe("<p>kept</p>");
+    open.pop()!.close();
+    const check = new DatabaseSync(file, { readOnly: true });
+    expect(check.prepare("SELECT value FROM meta WHERE key = 'version'").get()).toEqual({ value: "5" });
+    expect(check.prepare("SELECT COUNT(*) AS n FROM thread_links").get()).toEqual({ n: 0 });
+    check.close();
+    expect(reported).toEqual([]);
   });
 
   it("leaves a file from a newer MiniMail alone", () => {

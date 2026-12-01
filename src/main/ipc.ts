@@ -10,6 +10,9 @@ import {
   aliasSchema,
   avatarSchema,
   assignCategorySchema,
+  mergeThreadsSchema,
+  splitThreadsSchema,
+  threadLinkChangeSchema,
   categoryListSchema,
   codeIdsSchema,
   aiProviderSchema,
@@ -24,11 +27,15 @@ import {
   draftIdSchema,
   draftSchema,
   reclassifySchema,
+  sortEstimateRequestSchema,
+  sortRangeSchema,
   saveCategoriesOptionsSchema,
   idsSchema,
   invitationResponseSchema,
   attachmentRefSchema,
   listQuerySchema,
+  olderRequestSchema,
+  searchRequestSchema,
   logoRequestsSchema,
   logoSettingsSchema,
   notificationSettingsSchema,
@@ -43,6 +50,8 @@ import {
 } from "@shared/schemas";
 import { MOVE_DESTINATION } from "@shared/threads";
 import type { AppEvent } from "@shared/events";
+import { rangeLabel } from "@shared/sort-estimate";
+import { boundFor, DEFAULT_RANGE, reachesBack, widenedBound } from "@shared/sort-range";
 import { SORT_FOLDERS, type MailAction } from "@shared/types";
 
 import type { AiSettingsStore } from "./ai-settings";
@@ -55,6 +64,8 @@ import type { PageBridge } from "./cli/page-bridge";
 import type { EventJournal } from "./event-journal";
 import { recordAction, reportError } from "./events";
 import { doneTitle, ipcArea, reportIpcFailure } from "./ipc-events";
+import { sortEstimate } from "./sort-estimate";
+import { SortPrices } from "./sort-price";
 import type { ComposeDelivery } from "./compose-delivery";
 import type { ComposeLibraryStore } from "./compose-library";
 import type { DraftStore } from "./draft-store";
@@ -65,6 +76,7 @@ import type { LogoSettingsStore } from "./logos/logo-settings";
 import type { NotificationSettingsStore } from "./notification-settings";
 import type { OfflineSettingsStore } from "./offline-settings";
 import type { Notifier } from "./notifier";
+import type { HistorySync } from "./history-sync";
 import type { Updater } from "./updater";
 import type { TrustedSenders } from "./trusted-senders";
 import { oauthCapabilities, type OAuthConfig } from "./oauth";
@@ -106,8 +118,10 @@ export function registerIpc(options: {
   cli: CliController;
   pageBridge: PageBridge;
   updater: Updater;
+  history: HistorySync;
 }): void {
   const { service, attachmentFiles, notifier, notificationSettings, offlineSettings, categorizer, completer, aiSettings, codes, logos, logoSettings, trusted, delivery, composeLibrary, drafts, prefs, journal, oauthConfig, rendererUrl, openExternal, openLog, openNotificationSettings, cli, pageBridge, updater } = options;
+  const sortPrices = new SortPrices();
 
   /**
    * Registers a handler. Whatever it throws is recorded (so no failure goes unseen, even one nobody
@@ -154,6 +168,12 @@ export function registerIpc(options: {
 
   handle(IPC.mailList, (query: unknown) => service.list(listQuerySchema.parse(query)));
   handle(IPC.mailGet, (ids: unknown) => service.get(idsSchema.parse(ids)));
+  handle(IPC.mailSearch, (request: unknown) => service.search(searchRequestSchema.parse(request)));
+  handle(IPC.mailOlder, (request: unknown) => service.older(olderRequestSchema.parse(request)));
+  handle(IPC.mailPreviews, (ids: unknown) => service.previews(idsSchema.parse(ids)));
+  handle(IPC.mailStored, (ids: unknown) => service.stored(idsSchema.parse(ids)));
+  handle(IPC.mailConversation, (id: unknown) => service.conversation(z.string().min(1).parse(id)));
+  handle(IPC.mailHistory, () => options.history.state());
   handle(IPC.mailAct, async (action: unknown, ids: unknown) => {
     const parsed = actionSchema.parse(action) as MailAction;
     const targets = idsSchema.parse(ids);
@@ -225,6 +245,42 @@ export function registerIpc(options: {
     aiSettings.setSortFolders(sortFoldersSchema.parse(folders));
     return categorizer.state();
   });
+  handle(IPC.categoriesSetSortingHeld, (held: unknown, range: unknown) => {
+    const next = z.boolean().parse(held);
+    const chosen = sortRangeSchema.optional().parse(range);
+    const starting = !next && aiSettings.sortingHeld();
+    aiSettings.setSortingHeld(next);
+    // The setup guide chose how far back: less than the lists load bounds them, more sorts stored mail too.
+    if (starting && chosen) {
+      aiSettings.setSortBound(boundFor(chosen));
+      if (reachesBack(chosen)) {
+        categorizer.startSort({
+          range: chosen,
+          folders: aiSettings.sortFolders(),
+          accounts: service.listAccounts().map((account) => account.id),
+          redoBefore: null,
+        });
+      }
+    }
+    const state = categorizer.sortingHeldChanged();
+    // Without a key nothing starts, so there is nothing to record.
+    if (starting && state.ai.configured) {
+      recordAction("sorting", chosen ? `Started sorting your mail (${rangeLabel(chosen)})` : "Started sorting your mail");
+    }
+    return state;
+  });
+  handle(IPC.categoriesSortEstimate, async (request: unknown) => {
+    const parsed = sortEstimateRequestSchema.parse(request);
+    const range = parsed?.range ?? DEFAULT_RANGE;
+    const folders = parsed?.folders ?? aiSettings.sortFolders();
+    const provider = aiSettings.sortProvider();
+    const model = aiSettings.sortModel();
+    const [pricePerMillion, count] = await Promise.all([
+      sortPrices.perMillion(provider, model),
+      service.sortCount(range, folders, parsed?.redo ?? false),
+    ]);
+    return sortEstimate({ count, folders, range, categories: categorizer.state().categories, provider, model, pricePerMillion });
+  });
   handle(IPC.categoriesSetCompletion, (settings: unknown) => {
     aiSettings.setCompletion(completionSettingsSchema.parse(settings));
     return categorizer.state();
@@ -236,13 +292,20 @@ export function registerIpc(options: {
   });
   handle(IPC.categoriesReclassify, (options: unknown) => {
     const parsed = reclassifySchema.parse(options);
-    const folders = parsed?.folders ?? [...SORT_FOLDERS];
-    categorizer.reclassify(parsed?.since === undefined ? null : Date.parse(parsed.since), folders);
-    void service.sortFolders(folders);
+    const range = parsed?.range ?? DEFAULT_RANGE;
+    // Asking for more than the setup guide chose is also a yes to sorting that much from now on.
+    aiSettings.setSortBound(widenedBound(aiSettings.sortBound(), range));
+    categorizer.startSort({
+      range,
+      folders: parsed?.folders ?? [...SORT_FOLDERS],
+      accounts: service.listAccounts().map((account) => account.id),
+      redoBefore: parsed?.unsortedOnly ? null : Date.now(),
+    });
+    recordAction("sorting", `${parsed?.unsortedOnly ? "Sorting unsorted mail" : "Sorting mail again"} (${rangeLabel(range)})`);
   });
-  handle(IPC.categoriesSortCounts, (options: unknown) => {
-    const since = reclassifySchema.parse(options)?.since;
-    return service.sortCounts(since === undefined ? null : Date.parse(since));
+  handle(IPC.categoriesStopSorting, () => {
+    if (categorizer.stopSort()) recordAction("sorting", "Stopped sorting stored mail");
+    return categorizer.state();
   });
   handle(IPC.categoriesAssign, (request: unknown) => {
     const { threads, categoryId, ref, via } = assignCategorySchema.parse(request);
@@ -252,6 +315,9 @@ export function registerIpc(options: {
     const by = via === "cli" ? " via CLI" : "";
     recordAction("categories", `${name ? `Moved ${count} to ${name}` : `Took ${count} out of any category`}${by}`, "", { ref });
   });
+  handle(IPC.threadsMerge, (request: unknown) => service.mergeThreads(mergeThreadsSchema.parse(request)));
+  handle(IPC.threadsSplit, (request: unknown) => service.splitThreads(splitThreadsSchema.parse(request)));
+  handle(IPC.threadsRevert, (change: unknown) => service.revertThreadLinks(threadLinkChangeSchema.parse(change)));
   handle(IPC.sendersTrusted, () => trusted.list());
   handle(IPC.sendersTrust, (email: unknown) => trusted.add(senderEmail.parse(email)));
   handle(IPC.sendersUntrust, (email: unknown) => trusted.remove(senderEmail.parse(email)));

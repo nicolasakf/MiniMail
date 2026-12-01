@@ -3,6 +3,7 @@ import { z } from "zod";
 import { mergeLegacyPrefs, defaultUiPrefs, parseAppearanceValues, parseColorMode, parseRecentSearches, parseStringList, MAX_MINIMIZED_CATEGORIES, MAX_PINNED_DOMAINS, type LegacyPrefs } from "@shared/prefs";
 import { parseBlockList } from "@shared/blocklist";
 import { parsePriorityList } from "@shared/priority";
+import { parseShortcutOverrides } from "@shared/shortcuts";
 import { shownFoldersSchema } from "@shared/schemas";
 import type { UiPrefs } from "@shared/types";
 import { parseUnsubscribedLists } from "@shared/unsubscribe";
@@ -37,11 +38,13 @@ const fileSchema = z.object({
   minimizedCategories: z.unknown().optional().transform((value) => parseStringList(value, MAX_MINIMIZED_CATEGORIES)),
   /** Added after version 3; a file without it has no recent searches. */
   recentSearches: z.unknown().optional().transform(parseRecentSearches),
+  /** Added after version 3; a file without it has the default shortcuts. */
+  shortcuts: z.unknown().optional().transform(parseShortcutOverrides),
 });
 
 /**
  * Choices the app reopens with: the selected view tab and the list filters, which drafts are
- * pinned, and what the Appearance page, the Block, Priority, Pin and Unsubscribe commands and the
+ * pinned, the changed keyboard shortcuts, and what the Appearance page, the Block, Priority, Pin and Unsubscribe commands and the
  * category dock remember. Holds no mail data, so it is a plain section of `settings.json`,
  * written the moment a choice changes.
  *

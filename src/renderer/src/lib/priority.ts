@@ -51,6 +51,11 @@ function matching(): PriorityList {
   return snapshot;
 }
 
+/** Whether a sender, domain or conversation is marked as priority right now (for code that is not a component). */
+export function hasPriorityMark(kind: PriorityKind, value: string): boolean {
+  return isPriorityEntry(marks(), kind, value);
+}
+
 /** The priority marks, ready for matching mail: blocked senders and domains never count as priority. */
 export function usePriority(): PriorityList {
   return useSyncExternalStore(subscribe, matching);

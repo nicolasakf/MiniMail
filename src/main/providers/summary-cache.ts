@@ -11,6 +11,21 @@ export interface DeltaState {
   syncedAt: number;
 }
 
+/**
+ * How far a folder's history has been downloaded. Once `complete`, only mail newer than `top` can be
+ * missing: IMAP keeps the highest UID there, Outlook the newest `lastModifiedDateTime`.
+ */
+export interface HistoryMark {
+  complete: boolean;
+  top: string;
+}
+
+/** One stored row's identity and date, read without opening the row. */
+export interface RowRef {
+  nativeId: string;
+  date: number;
+}
+
 /** What was last seen in one folder, kept between launches so the list can paint at once. */
 export interface CachedFolder {
   /**
@@ -25,8 +40,23 @@ export interface CachedFolder {
 
 /** Where one account's folder copies live. Optional: without it the provider caches in memory only. */
 export interface SummaryStore {
+  /** The newest rows of the folder (the list window and a little more), however many are stored. */
   load(folder: MailFolder): CachedFolder | undefined;
+  /** Adds or updates these rows and the folder's numbering. Rows not given are kept: see `remove`. */
   save(folder: MailFolder, value: CachedFolder): void;
+  // The rest is for the stored history; a store without it keeps only what `save` was given.
+  /** One stored row, however old. */
+  row?(folder: MailFolder, nativeId: string): MessageSummary | undefined;
+  /** The ids of the rows saved without a preview, newest first. */
+  partial?(folder: MailFolder): Promise<string[]>;
+  /** Every stored row's id and date. */
+  index?(folder: MailFolder): RowRef[];
+  /** Adds or updates rows without touching the folder's numbering. */
+  put?(folder: MailFolder, rows: readonly MessageSummary[]): void;
+  /** Forgets rows that left the folder. */
+  remove?(folder: MailFolder, nativeIds: readonly string[]): void;
+  mark?(folder: MailFolder): HistoryMark | undefined;
+  setMark?(folder: MailFolder, mark: HistoryMark | null): void;
 }
 
 /** The provider-native id (IMAP UID) of a summary. */

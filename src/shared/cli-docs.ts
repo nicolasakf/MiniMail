@@ -63,6 +63,25 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
       "Always available. It cannot be turned off.",
     ],
   },
+  outbox: {
+    about: "What became of each `send` since MiniMail started. A `send` that needs the person returns before they answer, so this is where the answer is.",
+    args: { "[<draft-id>...]": "Only these drafts. Left out: all of them, in the order asked." },
+    options: {
+      "--wait": "Holds until none of them is waiting for the person or going out.",
+      "--timeout <time>": "With --wait, how long to hold: 90s, 5m, 1h. 5m when left out, at most 30m.",
+    },
+    examples: [
+      ["minimail outbox", "How they stand now."],
+      ["minimail outbox --wait", "Wait for the person to answer them all."],
+      ["minimail outbox d-12 d-13 --wait --timeout 10m", "Wait for two of them."],
+    ],
+    answer: "{ waiting, timedOut, requests: [{ draftId, subject, to, status, scheduledFor, error }], note }. `status` is waiting, sending, sent, scheduled, rejected, opened (the person took it over in the composer), withdrawn (its draft changed) or failed (`error` says why).",
+    notes: [
+      "A `rejected` or `opened` one is the person's decision: do not send it again unless they ask you to.",
+      "Kept in memory: after MiniMail restarts the list is empty.",
+      "Always available. It cannot be turned off.",
+    ],
+  },
   accounts: {
     about: "Lists the connected accounts. Passwords and tokens are never part of it.",
     examples: [["minimail accounts", "See the addresses to give to --account."]],
@@ -237,6 +256,31 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     answer: "{ done, changes, missing }. `changes` has one entry per kind, each with a ref for `undo`.",
     notes: ["Up to 50 senders or domains at a time. One of your own addresses or domains is refused.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
+  merge: {
+    about: "Shows the conversations of these messages as one. The messages of the conversation that started first stay under their own id; the others show under it, with their category, priority and mute marks. Nothing on the server changes, and `split` takes it apart again.",
+    args: { "<message-id>...": MESSAGE_IDS },
+    examples: [["minimail merge '3f2|inbox|1042' '3f2|inbox|1077'", "Treat a reply that arrived with another thread id as part of the original conversation."]],
+    answer: CHANGE_ANSWER,
+    notes: [
+      "Name messages from at least two conversations of one account. Drafts cannot be merged.",
+      "A priority or mute mark on a conversation that joined goes to the merged one, and a category chosen by hand when the main one has none.",
+      "Recorded in the Log as \"via CLI\" and can be undone.",
+    ],
+  },
+  split: {
+    about: "Takes the conversations of these messages out of the merged conversation they were put in, so each shows under the thread id its server gave it. With --all, the whole merged conversation is split apart.",
+    args: { "<message-id>...": MESSAGE_IDS },
+    options: { "--all": "Splits the merged conversation of each message completely, whichever of its messages you named." },
+    examples: [
+      ["minimail split '3f2|inbox|1077'", "Take the conversation of that message out of the merged one."],
+      ["minimail split '3f2|inbox|1042' --all", "Undo a merge of any number of conversations."],
+    ],
+    answer: CHANGE_ANSWER,
+    notes: [
+      "Without --all, name a message of the conversation to take out; a message of the main conversation is refused.",
+      "Recorded in the Log as \"via CLI\" and can be undone.",
+    ],
+  },
   block: {
     about: "Blocks senders or domains: their mail goes to the Trash, including what is already in the Inbox, Archive and Spam on this computer.",
     args: { "<address|@domain>...": "Senders (anna@example.com) or whole domains (@example.com), named one by one. Never a group." },
@@ -364,7 +408,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     answer: "{ drafts: [{ id, accountId, to, cc, bcc, subject, files }] }.",
   },
   send: {
-    about: "Sends a draft the CLI wrote, or schedules it. It cannot be undone, so the person is asked first in MiniMail, unless every recipient (To, Cc and Bcc) is on their allowed list or sending to anyone is allowed in Settings.",
+    about: "Sends a draft the CLI wrote, or schedules it. It cannot be undone, so unless every recipient (To, Cc and Bcc) is on the person's allowed list, or sending to anyone is allowed in Settings, it waits in MiniMail for the person. The command does not wait with it: it returns at once.",
     args: { "<draft-id>": "The id of a draft from `draft new`, `draft reply`, `draft reply-all` or `draft forward`." },
     options: { "--at <time>": "Schedules it instead of sending now: a time like 2026-11-22T09:00, or 30m, 2h, 1d from now. At least a minute ahead, at most a year." },
     examples: [
@@ -372,11 +416,13 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
       ["minimail send d-12 --at 2026-11-22T09:00", "Send at that time."],
       ["minimail send d-12 --at 2h", "Send in two hours."],
     ],
-    answer: "{ done, sent, scheduledFor, to, subject, asked, note }. A scheduled message can be cancelled by the person in MiniMail's Scheduled list.",
+    answer: "{ done, sent, waiting, scheduledFor, to, subject, asked, note }. With `waiting` true it has NOT been sent: `minimail outbox` says what became of it. A scheduled message can be cancelled by the person in MiniMail's Scheduled list.",
     notes: [
-      "The command waits while the person answers. If they say no, it fails with `rejected`: do not try again unless they ask you to.",
+      "To send several, run one `send` after another: they wait together in MiniMail. Then `minimail outbox --wait`.",
+      "A draft that is already waiting cannot be sent a second time.",
       "A draft with files the CLI attached always asks first.",
-      "If the draft changes while the question is open, it is not sent.",
+      "Changing or deleting a waiting draft takes its request back: `send` it again if it should still go.",
+      "Requests that still wait when MiniMail quits are dropped; the drafts stay in Drafts.",
       "A scheduled message goes out only while MiniMail is running and the computer is awake and online; otherwise it waits.",
       "A draft formatted in MiniMail's editor cannot be sent from here.",
     ],

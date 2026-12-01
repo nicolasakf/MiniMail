@@ -1,18 +1,18 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 
 import { z } from "zod";
 
-import { MAIL_WINDOW } from "@shared/mail-window";
 import type { MailFolder, MessageSummary } from "@shared/types";
 
-import { writePrivateFile, type Cipher } from "./category-store";
-import type { CachedFolder, SummaryStore } from "./providers/summary-cache";
+import type { Cipher } from "./category-store";
 import { reportError } from "./events";
 import { migrate, NewerFileError, type Migration } from "./migrate";
+import type { RowStore } from "./row-store";
 
 /**
- * Bump when MessageSummary or the file changes shape, and add the step that upgrades the old
- * version to `MIGRATIONS`: a saved list is never thrown away for being old.
+ * `mail-cache.json` is where the lists were kept before they moved into SQLite (`row-store.ts`). This
+ * reads a file of any older version, once, moves its rows into the store and removes it. A change to
+ * `MessageSummary` now needs a step in `body-store.ts`, not here.
  */
 const VERSION = 3;
 
@@ -53,10 +53,6 @@ const MIGRATIONS: Record<number, Migration> = {
   // saved rows stay and paint at once, and the next list starts the feed from them.
   2: (payload) => payload,
 };
-const SAVE_DELAY_MS = 1500;
-/** The whole list window plus a little headroom, and a hard stop so the file cannot grow unbounded. */
-const MAX_PER_FOLDER = MAIL_WINDOW + 100;
-
 /** Cheap shape check for rows read back from disk; the file is ours, this only catches drift. */
 function looksLikeSummary(value: unknown): value is MessageSummary {
   if (typeof value !== "object" || value === null) return false;
@@ -92,97 +88,35 @@ const fileSchema = z.object({ version: z.number().int().positive(), data: z.stri
 type Payload = z.infer<typeof payloadSchema>;
 
 /**
- * The last list seen per account and folder, kept between launches so the inbox can paint
- * before any server answers. It holds sender, subject and a short preview, so it is encrypted
- * with the OS keychain like the account passwords; if encryption is unavailable nothing is
- * written. A corrupt, outdated or undecryptable file is ignored and rebuilt from the server.
+ * Moves the lists of `mail-cache.json` into the row store and removes the file. The file stays when the
+ * rows could not be written to disk, or when a newer app wrote it. A file that cannot be read is
+ * reported and removed: its rows are copies of the server's, which are downloaded again.
  */
-export class MailCache {
-  private accounts = new Map<string, Map<string, CachedFolder>>();
-  /** Removed accounts: a list still in flight must not write their data back. */
-  private readonly dropped = new Set<string>();
-  private timer: NodeJS.Timeout | null = null;
-  /** The file on disk is from a newer app: it is neither read nor overwritten. */
-  private keepFile = false;
-
-  constructor(
-    private readonly filePath: string,
-    private readonly cipher: Cipher,
-    private readonly saveDelayMs = SAVE_DELAY_MS,
-  ) {
-    this.load();
+export function importMailCache(filePath: string, cipher: Cipher, rows: RowStore): void {
+  if (!existsSync(filePath)) return;
+  // Without the keychain nothing can be read or kept: leave the file for a later start.
+  if (!cipher.isEncryptionAvailable() || !rows.persistent) return;
+  let payload: Payload;
+  try {
+    const file = fileSchema.parse(JSON.parse(readFileSync(filePath, "utf8")));
+    if (file.version > VERSION) throw new NewerFileError(file.version, VERSION);
+    const stored: unknown = JSON.parse(cipher.decryptString(Buffer.from(file.data, "base64")));
+    payload = payloadSchema.parse(migrate(stored, file.version, VERSION, MIGRATIONS));
+  } catch (error) {
+    if (error instanceof NewerFileError) {
+      reportError("storage", "The mail cache was written by a newer MiniMail; it is not used and not changed", error);
+      return;
+    }
+    reportError("storage", "Could not read the saved mail list; it will be downloaded again", error);
+    rmSync(filePath, { force: true });
+    return;
   }
-
-  /** The cache view one account's provider reads and writes. */
-  forAccount(accountId: string): SummaryStore {
-    return {
-      load: (folder) => this.accounts.get(accountId)?.get(folder),
-      save: (folder, value) => this.set(accountId, folder, value),
-    };
-  }
-
-  /** Forgets everything held for a removed account. */
-  dropAccount(accountId: string): void {
-    this.dropped.add(accountId);
-    if (this.accounts.delete(accountId)) this.schedule();
-  }
-
-  /** Writes pending changes now; called on quit. */
-  flush(): void {
-    if (this.timer) this.saveNow();
-  }
-
-  private set(accountId: string, folder: MailFolder, value: CachedFolder): void {
-    if (this.dropped.has(accountId)) return;
-    const folders = this.accounts.get(accountId) ?? new Map<string, CachedFolder>();
-    folders.set(folder, { ...value, messages: value.messages.slice(0, MAX_PER_FOLDER) });
-    this.accounts.set(accountId, folders);
-    this.schedule();
-  }
-
-  private schedule(): void {
-    if (this.timer) return;
-    this.timer = setTimeout(() => this.saveNow(), this.saveDelayMs);
-    this.timer.unref?.();
-  }
-
-  private saveNow(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
-    if (this.keepFile || !this.cipher.isEncryptionAvailable()) return;
-    try {
-      const payload: Payload = { accounts: {} };
-      for (const [accountId, folders] of this.accounts) {
-        payload.accounts[accountId] = Object.fromEntries(folders);
-      }
-      const data = this.cipher.encryptString(JSON.stringify(payload)).toString("base64");
-      writePrivateFile(this.filePath, JSON.stringify({ version: VERSION, data }));
-    } catch (error) {
-      // The cache is an optimisation; failing to save it must never disturb mail.
-      reportError("storage", "Could not save the mail cache", error);
+  for (const [accountId, folders] of Object.entries(payload.accounts)) {
+    for (const [folder, copy] of Object.entries(folders)) {
+      rows.save(accountId, folder as MailFolder, { uidValidity: copy.uidValidity, messages: copy.messages, delta: copy.delta });
+      // Not written (the disk is full, say; it was reported): keep the file and try again next start.
+      if (rows.index(accountId, folder as MailFolder).length < new Set(copy.messages.map((message) => message.id)).size) return;
     }
   }
-
-  private load(): void {
-    if (!existsSync(this.filePath) || !this.cipher.isEncryptionAvailable()) return;
-    try {
-      const file = fileSchema.parse(JSON.parse(readFileSync(this.filePath, "utf8")));
-      const stored: unknown = JSON.parse(this.cipher.decryptString(Buffer.from(file.data, "base64")));
-      const payload = payloadSchema.parse(migrate(stored, file.version, VERSION, MIGRATIONS));
-      for (const [accountId, folders] of Object.entries(payload.accounts)) {
-        this.accounts.set(accountId, new Map(Object.entries(folders)));
-      }
-      // Write the upgraded format back, so the migration runs once.
-      if (file.version < VERSION) this.schedule();
-    } catch (error) {
-      this.accounts = new Map();
-      if (error instanceof NewerFileError) {
-        // Opened by an older app after a newer one: leave the newer app's copy alone.
-        this.keepFile = true;
-        reportError("storage", "The mail cache was saved by a newer MiniMail; it is not used and not changed", error);
-        return;
-      }
-      reportError("storage", "Could not read the mail cache; it will be rebuilt", error);
-    }
-  }
+  rmSync(filePath, { force: true });
 }

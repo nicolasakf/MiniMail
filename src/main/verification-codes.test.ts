@@ -193,7 +193,7 @@ describe("AiSettingsStore", () => {
     expect(upgraded.sortModel()).toBe(DEFAULT_SORT_MODEL);
 
     upgraded.setSortModel("other/sorter");
-    expect(savedSection(file, "ai").version).toBe(4);
+    expect(savedSection(file, "ai").version).toBe(5);
     const again = new AiSettingsStore(sectionAt(file, "ai"));
     expect(again.codeModel()).toBe("mine/own");
     expect(again.sortModel()).toBe("other/sorter");
@@ -213,7 +213,7 @@ describe("AiSettingsStore", () => {
     const file = join(mkdtempSync(join(tmpdir(), "minimail-ai-")), "settings.json");
     expect(new AiSettingsStore(sectionAt(file, "ai"), { keyAlreadySet: true }).sortFolders()).toEqual(["inbox"]);
     // It was written down, so it stays that way on the next launch, with or without the key.
-    expect(savedSection(file, "ai")).toMatchObject({ version: 4, sortFolders: ["inbox"] });
+    expect(savedSection(file, "ai")).toMatchObject({ version: 5, sortFolders: ["inbox"] });
     expect(new AiSettingsStore(sectionAt(file, "ai")).sortFolders()).toEqual(["inbox"]);
   });
 

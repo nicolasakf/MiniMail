@@ -3,6 +3,7 @@ import { z } from "zod";
 import { MAX_EVENT_CONTEXT, MAX_EVENT_DETAIL, MAX_EVENT_TITLE } from "./events";
 
 import { MAX_ALIAS_LENGTH, MAX_AVATAR_BYTES, normalizeAlias } from "./accounts";
+import { MAX_MERGE_AT_ONCE } from "./thread-links";
 import type { LogoRequest, LogoSettings } from "./logos";
 import {
   MAX_LOOKBACK_DAYS,
@@ -50,6 +51,7 @@ import {
   parseStringList,
   type LegacyPrefs,
 } from "./prefs";
+import { parseShortcutOverrides } from "./shortcuts";
 import { parseUnsubscribedLists } from "./unsubscribe";
 
 /**
@@ -136,6 +138,19 @@ export const invitationResponseSchema = z.enum(["accepted", "tentative", "declin
 export const attachmentRefSchema = z.object({
   messageId: z.string().min(1),
   attachmentId: z.string().min(1).max(2048),
+});
+
+export const searchRequestSchema = z.object({
+  query: z.string().max(2000),
+  folders: z.array(z.enum(["inbox", "archive", "sent", "drafts", "trash", "spam", "pinned"])).max(7),
+  accountIds: z.array(z.string()).optional(),
+});
+
+export const olderRequestSchema = z.object({
+  folders: z.array(z.enum(["inbox", "archive", "sent", "trash", "spam"])).min(1).max(5),
+  accountIds: z.array(z.string()).optional(),
+  reached: z.number().int().optional(),
+  extend: z.boolean().optional(),
 });
 
 export const listQuerySchema: z.ZodType<ListQuery> = z.object({
@@ -242,6 +257,7 @@ export const savedChoiceSchemas = {
   pinnedDomains: z.unknown().transform((value) => parseStringList(value, MAX_PINNED_DOMAINS)),
   minimizedCategories: z.unknown().transform((value) => parseStringList(value, MAX_MINIMIZED_CATEGORIES)),
   recentSearches: z.unknown().transform(parseRecentSearches),
+  shortcuts: z.unknown().transform(parseShortcutOverrides),
 };
 
 /** Any subset of the saved choices; what is left out keeps its value. */
@@ -417,16 +433,34 @@ export const sortFoldersSchema = z
 /** What saving the categories does with mail filed under a deleted one. */
 export const saveCategoriesOptionsSchema = z.object({ orphans: z.literal("none").optional() }).optional();
 
-/** "Sort mail again": everything, or only conversations with mail from `since` (an ISO date) on. */
+const isoDate = z
+  .string()
+  .max(40)
+  .refine((value) => !Number.isNaN(Date.parse(value)), "Not a date");
+
+/** How far back a sort goes. */
+export const sortRangeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("recent"), count: z.number().int().min(1) }),
+  z.object({ kind: z.literal("since"), since: isoDate }),
+  z.object({ kind: z.literal("all") }),
+]);
+
+/** A sort of stored mail that has not finished, as it is saved. */
+export const sortJobSchema = z.object({
+  range: sortRangeSchema,
+  folders: sortFoldersSchema,
+  accounts: z.array(z.string()),
+  redoBefore: z.number().nullable(),
+});
+
+/** "Sort mail again": how far back, which folders, and whether mail with an answer is left alone. */
 export const reclassifySchema = z
-  .object({
-    since: z
-      .string()
-      .max(40)
-      .refine((value) => !Number.isNaN(Date.parse(value)), "Not a date")
-      .optional(),
-    folders: z.array(z.enum(["inbox", "archive", "spam", "trash"])).max(4).optional(),
-  })
+  .object({ range: sortRangeSchema.optional(), folders: sortFoldersSchema.optional(), unsortedOnly: z.boolean().optional() })
+  .optional();
+
+/** What the cost of a sort is asked for. */
+export const sortEstimateRequestSchema = z
+  .object({ range: sortRangeSchema.optional(), folders: sortFoldersSchema.optional(), redo: z.boolean().optional() })
   .optional();
 
 /** Conversations (`accountId:threadId`) the user files by hand; a null category means "none". */
@@ -438,6 +472,37 @@ export const assignCategorySchema = z.object({
   ref: z.string().min(1).max(100).optional(),
   /** Who asked, when it was not a click: the Log row says "via CLI". */
   via: z.literal("cli").optional(),
+});
+
+const threadIdSchema = z.string().min(1).max(600);
+
+/** Conversations the person merges into one: all of one account, named by their thread ids. */
+export const mergeThreadsSchema = z.object({
+  accountId: z.string().min(1).max(200),
+  main: threadIdSchema,
+  joining: z.array(threadIdSchema).min(1).max(MAX_MERGE_AT_ONCE),
+});
+
+/** Conversations taken out of a merged one, by the thread ids the server gave them; all of them when none is named. */
+export const splitThreadsSchema = z.object({
+  accountId: z.string().min(1).max(200),
+  main: threadIdSchema,
+  which: z.array(threadIdSchema).min(1).max(MAX_MERGE_AT_ONCE).optional(),
+});
+
+const threadLinkEntrySchema = z.object({ accountId: z.string().min(1).max(200), thread: threadIdSchema, main: threadIdSchema });
+
+/** What a merge or split changed, handed back to take it back. */
+export const threadLinkChangeSchema = z.object({
+  before: z.array(threadLinkEntrySchema).max(100_000),
+  after: z.array(threadLinkEntrySchema).max(100_000),
+  adopted: z
+    .object({
+      key: z.string().min(1).max(900),
+      categoryId: z.string().min(1).max(64).nullable(),
+      previous: z.object({ categoryId: z.string().min(1).max(64).nullable(), probability: z.number(), at: z.number() }).optional(),
+    })
+    .optional(),
 });
 
 /** One or more message ids; capped so a bad call cannot ask for thousands of fetches. */
@@ -488,7 +553,7 @@ export const pageReplySchema: z.ZodType<PageReply> = z.union([
       outcome: z.enum(["applied", "failed", "undone", "timeout", "nothing"]),
       count: z.number().int().min(0),
       ref: z.string().max(200).optional(),
-      decision: z.enum(["reject", "once", "always", "review"]).optional(),
+      decision: z.union([z.enum(["reject", "once", "always", "review"]), z.object({ allow: z.array(z.string().max(320)).max(500) })]).optional(),
       unsubscribe: z
         .object({
           done: z.number().int().min(0),

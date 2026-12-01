@@ -17,6 +17,8 @@ export interface CliControllerDeps {
   executable: string;
   /** The app to start when it is not running (a packaged macOS build), or null. */
   appBundle: string | null;
+  /** The person's choices were saved. */
+  changed?: (settings: CliSettings) => void;
 }
 
 /**
@@ -53,6 +55,7 @@ export class CliController {
   async set(next: CliSettings): Promise<CliState> {
     const before = this.deps.store.get();
     const stored = this.deps.store.set(next);
+    this.deps.changed?.(stored);
     await this.apply();
     this.recordChanges(before, stored);
     return this.state();

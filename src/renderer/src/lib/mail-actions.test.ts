@@ -279,3 +279,18 @@ describe("whenSettled", () => {
     }
   });
 });
+
+describe("messages no list holds (old search results)", () => {
+  it("reports the change at once and waits for no list to confirm it", async () => {
+    const row = { ...mail("old"), unlisted: true };
+    const applied = vi.fn();
+    const send = vi.fn().mockResolvedValue([{ id: row.id, status: "applied", nextId: "a|archive|9" }]);
+    const actions = new MailActions(send, vi.fn(), vi.fn(), applied);
+
+    actions.enqueue("archive", [row], false);
+    await tick();
+
+    expect(applied).toHaveBeenCalledWith(row, expect.objectContaining({ id: "a|archive|9", folder: "archive" }));
+    expect(actions.verification().size).toBe(0);
+  });
+});
