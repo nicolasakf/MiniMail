@@ -275,7 +275,8 @@ export function NotificationsTab({ accounts, categories, onOpenSenders }: Notifi
               <p className="text-xs text-muted-foreground">
                 {view.categories.mode === "only"
                   ? "Notify only for mail in the checked categories."
-                  : "Notify for everything except mail in the checked categories."}
+                  : "Notify for everything except mail in the checked categories."}{" "}
+                Priority mail always notifies.
               </p>
               {categoryChoices.map(({ id, name, category }) => (
                 <CheckRow
@@ -313,6 +314,7 @@ export function NotificationsTab({ accounts, categories, onOpenSenders }: Notifi
 
         <section className="max-w-2xl space-y-3">
           <SettingsSectionTitle title="Muted senders" />
+          <p className="text-xs text-muted-foreground">Priority mail notifies even when its conversation, sender or domain is muted.</p>
           <p className="text-sm text-muted-foreground">
             <button
               type="button"

@@ -26,6 +26,8 @@ export interface NotifierDeps {
   /** Lists a folder across every account, live. */
   list: (folder: NotifyFolder) => Promise<ListResult>;
   accountIds: () => string[];
+  /** Whether the message is priority mail (its conversation, sender or domain is on the priority list): it notifies despite mutes and the category filter. */
+  isPriority?: (message: MessageSummary) => boolean;
   /** MiniMail is the window in front. */
   focused: () => boolean;
   /** False while the computer sleeps: nothing is listed then. Always awake when not given. */
@@ -207,7 +209,7 @@ export class Notifier {
     const recent = fresh.filter((message) => now.getTime() - Date.parse(message.date) <= FRESH_MS);
     for (const message of fresh) this.waiting.delete(message.id);
     const wanted = recent
-      .filter((message) => messageNotifies(message, settings))
+      .filter((message) => messageNotifies(message, settings, this.deps.isPriority?.(message) === true))
       .sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
     const focused = this.deps.focused();
     const toasts: MessageSummary[] = [];
@@ -227,6 +229,7 @@ export class Notifier {
    */
   private sortedOrWaited(message: MessageSummary, settings: AccountNotificationSettings, now: Date): boolean {
     if (settings.categories.mode === "all" || !message.sorting) return true;
+    if (this.deps.isPriority?.(message)) return true; // Priority mail ignores the category, so it need not wait for it.
     const since = this.waiting.get(message.id) ?? now.getTime();
     this.waiting.set(message.id, since);
     const left = SORT_GRACE_MS - (now.getTime() - since);

@@ -33,6 +33,11 @@ in the same three places and in the email view's toolbar (after Unsubscribe), wi
 there are several. Both use `mergeLabel` / `SPLIT_LABEL` / `mergedTitle` / `splitTitle` in `shared/thread-links.ts`, go
 through `lib/thread-links.ts` (so a click and the CLI do the same, with an Undo and a Log row), and are left out of Sent and Drafts.
 
+**Priority mail always notifies.** A new unread message whose conversation, sender or domain is on the priority list
+(`isPriorityMessage`, blocked senders excluded) notifies despite muted conversations, muted senders and the category
+filter, and does not wait for the sorter (`messageNotifies`'s `priority` argument, `NotifierDeps.isPriority`). The
+account switch, the folders chosen for notifications, "unread" and "quiet while MiniMail is in front" still apply.
+
 Block, Mute and Priority that would act on **several** senders or domains ("Block 5 domains…") ask first, in
 `TargetsDialog`: each address or domain has a checkbox (all ticked) and only the ticked ones are acted on. The label ends
 in "…" to say so (`actsOnMany` in `lib/blocklist.ts`). Every place goes through `targetsAsk` (`lib/targets-confirm.ts`),

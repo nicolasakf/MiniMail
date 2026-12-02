@@ -12,6 +12,8 @@ import { senderDomain } from "@shared/categories";
 import { IPC } from "@shared/ipc";
 import type { NotificationTestResult, OpenConversationRequest } from "@shared/notifications";
 import { storeLimitBytes } from "@shared/offline";
+import { isPriorityMessage } from "@shared/priority";
+import type { MessageSummary } from "@shared/types";
 
 import { AiSettingsStore } from "./ai-settings";
 import { AttachmentFiles } from "./attachment-files";
@@ -518,11 +520,17 @@ if (!app.requestSingleInstanceLock()) {
       findSite: (domain) => findSiteIcon(domain, finder),
       findPerson: (email) => findGravatar(email, finder),
     });
+    // The person's priority list as the page reads it: blocked senders are never priority.
+    const isPriorityRow = (row: MessageSummary): boolean => {
+      const prefs = uiPrefs.get();
+      return isPriorityMessage({ ...prefs.priority, blocklist: prefs.blocklist }, row);
+    };
     const notificationSettings = new NotificationSettingsStore(settings.section("notifications"));
     notifier = new Notifier({
       settings: () => notificationSettings.get(),
       list: (folder) => service!.list({ folder, limit: 40 }),
       accountIds: () => service!.listAccounts().map((account) => account.id),
+      isPriority: isPriorityRow,
       focused: () => BrowserWindow.getFocusedWindow() !== null,
       awake: () => polling.awake,
       setBadge: setDockBadge,

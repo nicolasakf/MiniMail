@@ -225,13 +225,16 @@ export function isMutedThread(settings: NotificationSettings, thread: Pick<Threa
 
 /**
  * Whether a message that just arrived notifies, by everything except the moment: the focus check
- * belongs to the delivery, not to the message.
+ * belongs to the delivery, not to the message. Priority mail (`priority`: its conversation, sender or
+ * domain is on the priority list) notifies whatever the muted conversations, the muted senders and the
+ * category filter say; the account switch, the folders and unread still apply.
  */
-export function messageNotifies(message: MessageSummary, settings: NotificationSettings): boolean {
+export function messageNotifies(message: MessageSummary, settings: NotificationSettings, priority = false): boolean {
   const own = settingsForAccount(settings, message.accountId);
   if (!own.enabled || !message.unread) return false;
-  if (settings.mutedThreads.includes(mutedThreadId(message))) return false;
   if (!(own.folders as readonly string[]).includes(message.folder)) return false;
+  if (priority) return true;
+  if (settings.mutedThreads.includes(mutedThreadId(message))) return false;
   if (isSenderMuted(message.from.email, own.mutedSenders)) return false;
   return categoryAllowed(own.categories, message.categoryId);
 }

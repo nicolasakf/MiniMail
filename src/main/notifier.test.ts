@@ -45,8 +45,10 @@ function setup(initial: Partial<NotificationSettings> = {}) {
   let clock = NOW.getTime();
   let focused = false;
   let awake = true;
+  const priority = new Set<string>();
   const notifier = new Notifier({
     settings: () => settings,
+    isPriority: (item) => priority.has(item.from.email),
     list: async (folder): Promise<ListResult> => ({ messages: [...folders[folder]], errors: [] }),
     accountIds: () => ["a1"],
     focused: () => focused,
@@ -67,6 +69,8 @@ function setup(initial: Partial<NotificationSettings> = {}) {
     shown,
     toasts,
     badge,
+    /** Marks these sender addresses as priority. */
+    priority: (...emails: string[]) => emails.forEach((email) => priority.add(email)),
     set: (patch: Partial<NotificationSettings>) => (settings = { ...settings, ...patch }),
     focus: (value: boolean) => (focused = value),
     sleep: (value: boolean) => (awake = !value),
@@ -161,6 +165,50 @@ describe("Notifier", () => {
     t.folders.inbox = [message("7", { categoryId: "work" }), message("8", { categoryId: "work", from: { name: "Bo", email: "bo@ok.com" } })];
     await t.check();
     expect(t.shown.map((item) => item.title)).toEqual(["Bo"]);
+  });
+
+  it("notifies for priority mail despite muted conversations, muted senders and the category filter", async () => {
+    const t = setup({
+      categories: { mode: "only", ids: ["work"] },
+      mutedSenders: ["@acme.com"],
+      mutedThreads: ["a1:t20", "a1:t22"],
+    });
+    t.priority("s20@acme.com", "s21@acme.com", "s22@other.com");
+    await t.check();
+    t.folders.inbox = [
+      message("20", { categoryId: "promo" }), // Priority sender, muted domain, excluded category.
+      message("21", { categoryId: null }), // Priority sender, muted domain, no category.
+      message("22", { from: { name: "Cy", email: "s22@other.com" } }), // Priority sender in a muted conversation.
+      message("23"), // Not priority: muted domain, so silent.
+    ];
+    await t.check();
+    expect(t.shown.map((item) => item.title).sort()).toEqual(["Cy", "Sender 20", "Sender 21"]);
+  });
+
+  it("keeps the account switch, the folders and read mail ahead of priority", async () => {
+    const t = setup({ accounts: { a1: { enabled: false } } });
+    t.priority("s24@acme.com");
+    await t.check();
+    t.folders.inbox = [message("24")];
+    await t.check();
+    expect(t.shown).toHaveLength(0);
+
+    const folders = setup();
+    folders.priority("s25@acme.com", "s26@acme.com");
+    await folders.check();
+    folders.folders.spam = [message("25", { folder: "spam" })];
+    folders.folders.inbox = [message("26", { unread: false })];
+    await folders.check();
+    expect(folders.shown).toHaveLength(0);
+  });
+
+  it("does not hold priority mail back for the AI sorter", async () => {
+    const t = setup({ categories: { mode: "only", ids: ["work"] } });
+    t.priority("s27@acme.com");
+    await t.check();
+    t.folders.inbox = [message("27", { sorting: true }), message("28", { sorting: true })];
+    await t.check();
+    expect(t.shown.map((item) => item.title)).toEqual(["Sender 27"]); // 28 waits for its category.
   });
 
   it("waits for the AI sorter before judging a category", async () => {

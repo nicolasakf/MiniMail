@@ -85,6 +85,25 @@ describe("messageNotifies", () => {
   });
 });
 
+describe("messageNotifies for priority mail", () => {
+  it("overrides muted conversations, muted senders and the category filter", () => {
+    const quiet = settings({
+      mutedThreads: [mutedThreadId(message())],
+      mutedSenders: ["@acme.com"],
+      categories: { mode: "only", ids: ["work"] },
+    });
+    expect(messageNotifies(message(), quiet)).toBe(false);
+    expect(messageNotifies(message(), quiet, true)).toBe(true);
+    expect(messageNotifies(message({ categoryId: "promo" }), settings({ categories: { mode: "except", ids: ["promo"] } }), true)).toBe(true);
+  });
+
+  it("still needs unread mail, a switched-on account and a notified folder", () => {
+    expect(messageNotifies(message({ unread: false }), settings(), true)).toBe(false);
+    expect(messageNotifies(message(), settings({ accounts: { a1: { enabled: false } } }), true)).toBe(false);
+    expect(messageNotifies(message({ folder: "spam" }), settings(), true)).toBe(false);
+  });
+});
+
 describe("categoryAllowed", () => {
   it("treats no category as its own choice", () => {
     expect(categoryAllowed({ mode: "only", ids: [NO_CATEGORY] }, null)).toBe(true);
