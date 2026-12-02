@@ -37,7 +37,7 @@ export const CLI_GROUPS: readonly CliGroupDef[] = [
   {
     id: "ask",
     title: "Ask first",
-    description: "Cannot be undone. Each asks first in the app unless allowed here.",
+    description: "Each asks first in the app unless allowed here. Sending, unsubscribing, answering and deleting cannot be undone.",
   },
 ];
 
@@ -57,34 +57,50 @@ export interface CliCommandDef {
   ask?: boolean;
 }
 
+/**
+ * The options that let a change name its messages by a search instead of ids, and look before it acts. A change to
+ * more than `SYNC_CHANGE_MAX` messages runs in the background (see `minimail jobs`).
+ */
+const SELECT_OPTIONS = ["search", "folder", "account", "dry-run"] as const;
+const SELECT_SWITCHES = ["dry-run"] as const;
+const SELECT_USAGE = "<message-id>... | --search <query> [--folder inbox,archive] [--account <email>] [--dry-run]";
+
+/** Messages a change handles while the command waits; more than this run as a job. */
+export const SYNC_CHANGE_MAX = 100;
+
 export const CLI_COMMANDS = [
   { id: "status", group: "basics", always: true, usage: "status", summary: "Whether MiniMail is running, the connected accounts and what this CLI may do." },
   { id: "help", group: "basics", always: true, usage: "help", summary: "This list." },
   { id: "open", group: "basics", always: true, usage: "open <message-id>", summary: "Shows that conversation in the MiniMail window, for the person to read." },
   { id: "undo", group: "basics", always: true, usage: "undo [ref]", summary: "Takes back one of the changes the CLI made (the ref is in its answer); without a ref, the latest." },
   { id: "outbox", group: "basics", always: true, options: ["wait", "timeout"], switches: ["wait"], usage: "outbox [<draft-id>...] [--wait] [--timeout 5m]", summary: "What became of each `send`: waiting for the person, sent, scheduled, rejected and so on. --wait holds until none is waiting." },
+  { id: "jobs", group: "basics", always: true, options: ["wait", "timeout"], switches: ["wait"], usage: "jobs [<job-id>...] [--wait] [--timeout 5m]", summary: "How each large change stands: running, done or failed. A change to more than 100 messages runs in the background and returns a job id. --wait holds until none is running." },
+  { id: "settings", group: "read", options: ["schema"], switches: ["schema"], usage: "settings [--schema]", summary: "The settings the CLI can change, as JSON in the shape `settings edit` takes (shortcuts, color mode, what the lists show, notifications), and some that it only reads. --schema gives the JSON Schema of what is accepted." },
   { id: "accounts", group: "read", usage: "accounts", summary: "The connected accounts: address, alias and provider (never a password)." },
-  { id: "list", group: "read", options: ["limit", "account", "unread"], switches: ["unread"], usage: "list <folder> [--limit 25] [--account <email>] [--unread]", summary: "Mail in Inbox, Archive, Trash, Spam, Sent, Drafts or Pinned, read from the server." },
-  { id: "search", group: "read", options: ["folder", "limit"], usage: "search <query> [--folder inbox,archive] [--limit 25]", summary: "The search box's syntax: from:, to:, subject:, is:, has:, in:, category:, account:, after:, before:." },
-  { id: "show", group: "read", options: ["full", "headers"], switches: ["full", "headers"], usage: "show <message-id>... [--full | --headers]", summary: "A message as plain text, shortened unless --full. --headers gives who it is from, the reply-to, whether the sender was verified and the ids, without the text. Marked as untrusted." },
+  { id: "list", group: "read", options: ["limit", "offset", "fields", "account", "unread"], switches: ["unread"], usage: "list <folder> [--limit 25] [--offset 0] [--fields from,date] [--account <email>] [--unread]", summary: "Mail in Inbox, Archive, Trash, Spam, Sent, Drafts or Pinned, newest first, as far back as it is stored on this computer. The newest are asked of the server first." },
+  { id: "search", group: "read", options: ["folder", "limit", "offset", "fields", "account"], usage: "search <query> [--folder inbox,archive] [--limit 25] [--offset 0] [--fields from,date] [--account <email>]", summary: "The search box's syntax (from:, to:, subject:, is:, has:, in:, category:, account:, after:, before:) over all mail stored on this computer, however old." },
+  { id: "show", group: "read", options: ["full", "headers", "max-chars"], switches: ["full", "headers"], usage: "show <message-id>... [--full | --max-chars 20000 | --headers]", summary: "A message as plain text, shortened unless --full or --max-chars. --headers gives who it is from, the reply-to, whether the sender was verified and the ids, without the text. Marked as untrusted." },
+  { id: "attachment", group: "read", options: ["full", "max-chars"], switches: ["full"], usage: "attachment <message-id> <attachment-id> [--full | --max-chars 20000]", summary: "The text of one attachment (text files, Word, Excel, PowerPoint), shortened unless --full or --max-chars. Nothing is saved. A script or program is only named, never given." },
   { id: "refresh", group: "read", usage: "refresh [folder]", summary: "Asks the servers for new mail now and returns what arrived." },
   { id: "wait", group: "read", options: ["folder", "timeout"], usage: "wait <query> [--folder inbox] [--timeout 5m]", summary: "Returns as soon as new mail matches the search, or when the time is up." },
   { id: "categories", group: "read", usage: "categories", summary: "The categories mail is sorted into, with their descriptions." },
   { id: "contacts", group: "read", options: ["limit"], usage: "contacts [text] [--limit 50]", summary: "People you have written to or heard from." },
-  { id: "pin", group: "organize", usage: "pin <message-id>...", summary: "Pins the messages to the top of the list." },
-  { id: "unpin", group: "organize", usage: "unpin <message-id>...", summary: "Takes the pin off." },
-  { id: "mark-read", group: "organize", usage: "mark-read <message-id>...", summary: "Marks the messages as read." },
-  { id: "mark-unread", group: "organize", usage: "mark-unread <message-id>...", summary: "Marks the messages as unread." },
-  { id: "category", group: "organize", usage: "category <name|none> <message-id>...", summary: "Files the conversations under a category, or under none." },
+  { id: "lists", group: "read", usage: "lists", summary: "Who is blocked, muted or marked as priority: the senders, domains and conversations on each list." },
+  { id: "settings edit", group: "organize", options: ["json", "dry-run"], switches: ["dry-run"], usage: "settings edit --json '<json>' [--dry-run]", summary: "Changes settings from a JSON document that is checked against the schema first: nothing changes unless all of it is valid. Recorded in the Log and can be undone." },
+  { id: "pin", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `pin ${SELECT_USAGE}`, summary: "Pins the messages to the top of the list." },
+  { id: "unpin", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `unpin ${SELECT_USAGE}`, summary: "Takes the pin off." },
+  { id: "mark-read", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `mark-read ${SELECT_USAGE}`, summary: "Marks the messages as read." },
+  { id: "mark-unread", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `mark-unread ${SELECT_USAGE}`, summary: "Marks the messages as unread." },
+  { id: "category", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `category <name|none> ${SELECT_USAGE}`, summary: "Files the conversations under a category, or under none." },
   { id: "priority", group: "organize", options: ["remove", "thread"], switches: ["remove", "thread"], usage: "priority <address|@domain>... [--remove]   or   priority --thread <message-id>... [--remove]", summary: "Marks senders, domains or conversations as priority, or takes the mark off." },
   { id: "mute", group: "organize", options: ["remove", "thread", "account"], switches: ["remove", "thread"], usage: "mute <address|@domain>... [--account <email>] [--remove]   or   mute --thread <message-id>... [--remove]", summary: "Silences notifications from senders, domains or conversations. The mail is filed as before." },
   { id: "block", group: "organize", options: ["remove"], switches: ["remove"], usage: "block <address|@domain>... [--remove]", summary: "Blocks senders or domains: their mail goes to the Trash. Names each one; never a group." },
   { id: "merge", group: "organize", usage: "merge <message-id>...", summary: "Shows the conversations of these messages as one (the one that started first stays). Nothing on the server changes." },
   { id: "split", group: "organize", options: ["all"], switches: ["all"], usage: "split <message-id>... [--all]", summary: "Takes the conversations of these messages out of the merged conversation they were put in; --all splits that merged conversation apart completely." },
-  { id: "inbox", group: "organize", usage: "inbox <message-id>...", summary: "Moves the messages to the Inbox." },
-  { id: "archive", group: "organize", usage: "archive <message-id>...", summary: "Moves the messages to the Archive." },
-  { id: "trash", group: "organize", usage: "trash <message-id>...", summary: "Moves the messages to the Trash." },
-  { id: "spam", group: "organize", usage: "spam <message-id>...", summary: "Reports the messages as spam and moves them to Spam." },
+  { id: "inbox", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `inbox ${SELECT_USAGE}`, summary: "Moves the messages to the Inbox." },
+  { id: "archive", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `archive ${SELECT_USAGE}`, summary: "Moves the messages to the Archive." },
+  { id: "trash", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `trash ${SELECT_USAGE}`, summary: "Moves the messages to the Trash." },
+  { id: "spam", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `spam ${SELECT_USAGE}`, summary: "Reports the messages as spam and moves them to Spam." },
   { id: "draft new", group: "drafts", options: ["account", "to", "cc", "bcc", "subject", "body", "attach"], usage: "draft new [--account <email>] [--to a,b] [--cc ..] [--bcc ..] [--subject ..] [--body .. | --body -] [--attach <path>]...", summary: "Starts a message in Drafts. `--body -` reads the text from standard input." },
   { id: "draft reply", group: "drafts", options: ["body", "cc", "bcc", "attach"], usage: "draft reply <message-id> [--body ..] [--cc ..] [--bcc ..] [--attach <path>]...", summary: "Starts a reply to the sender, with the original quoted." },
   { id: "draft reply-all", group: "drafts", options: ["body", "cc", "bcc", "attach"], usage: "draft reply-all <message-id> [--body ..] [--cc ..] [--bcc ..] [--attach <path>]...", summary: "Starts a reply to everyone on the message." },
@@ -92,6 +108,9 @@ export const CLI_COMMANDS = [
   { id: "draft edit", group: "drafts", options: ["to", "cc", "bcc", "subject", "body", "attach"], usage: "draft edit <draft-id> [--to ..] [--cc ..] [--bcc ..] [--subject ..] [--body ..] [--attach <path>]...", summary: "Changes a draft the CLI wrote: what is given replaces what was there, files are added." },
   { id: "draft delete", group: "drafts", usage: "draft delete <draft-id>", summary: "Deletes a draft the CLI wrote." },
   { id: "draft list", group: "drafts", usage: "draft list", summary: "The drafts the CLI wrote since MiniMail started: id, recipients, subject." },
+  { id: "code", group: "ask", ask: true, usage: "code <message-id>", summary: "The sign-in code in a message, which is otherwise withheld. Each time, the person is asked first; they can allow it for good, or turn it off." },
+  { id: "delete", group: "ask", ask: true, options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `delete ${SELECT_USAGE}`, summary: "Deletes messages in the Trash or Spam for good. It cannot be undone: the person is asked first." },
+  { id: "save-attachment", group: "ask", ask: true, usage: "save-attachment <message-id> <attachment-id>", summary: "Saves a PDF, an image or an Office file to a MiniMail folder, so the agent can read it with its own tools. The person is asked first, unless they trust the sender. Scripts, programs and archives are never saved." },
   { id: "send", group: "ask", ask: true, options: ["at"], usage: "send <draft-id> [--at <time>]", summary: "Sends a draft the CLI wrote, or schedules it (--at 2026-11-22T09:00, or 30m, 2h, 1d). Unless every recipient is on their allowed list, it waits in MiniMail for the person and the command returns at once." },
   { id: "unsubscribe", group: "ask", ask: true, usage: "unsubscribe <message-id>...", summary: "Unsubscribes from the mailing lists behind the messages. It cannot be undone." },
   { id: "invitation", group: "ask", ask: true, usage: "invitation <message-id> accept|maybe|decline", summary: "Answers a calendar invitation. The organizer is told." },
@@ -122,13 +141,27 @@ export const SKILL_TARGET_IDS = SKILL_TARGETS.map((target) => target.id) as unkn
 /** What happens when the CLI runs a command that cannot be undone: it is refused, asks first, or goes ahead. */
 export type AskMode = "off" | "ask" | "always";
 
-export const ASK_COMMANDS = ["send", "unsubscribe", "invitation"] as const;
+export const ASK_COMMANDS = ["send", "unsubscribe", "invitation", "code", "delete", "save-attachment"] as const;
 export type AskCommand = (typeof ASK_COMMANDS)[number];
 
 export const ASK_MODES: readonly AskMode[] = ["off", "ask", "always"];
 
 /** The most addresses and domains the person can allow for sending. */
 export const MAX_ALLOWED_RECIPIENTS = 200;
+
+/** The commands that only ask or are off: there is no "always" for them (deleting for good, saving a file, which have lists or no list at all). */
+export const ASK_OR_OFF: readonly AskCommand[] = ["delete", "save-attachment"];
+
+/** The most senders whose attachments the person can trust. */
+export const MAX_TRUSTED_SENDERS = 200;
+
+/** An entry of the trusted senders: one address, since a domain would trust everyone who can use it. */
+export function normalizeTrustedSender(text: string): { value: string } | { error: string } {
+  const value = text.trim().toLowerCase();
+  if (value.startsWith("@")) return { error: "Only an address can be trusted, not a whole domain." };
+  if (!/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(value)) return { error: `"${text.trim()}" is not an address. Write it like anna@example.com` };
+  return { value };
+}
 
 /**
  * An entry of the allowed recipients, in the form it is kept: an address, or `@domain` for everyone at a
@@ -158,10 +191,16 @@ export interface CliSettings {
   enabled: boolean;
   /** Commands the person turned off. A command that is not listed is on. (The ask-first ones use `ask`.) */
   disabled: CliCommandId[];
-  /** For each command that cannot be undone: off, ask first (the default), or always allow. For `send`, "always" means to anyone. */
+  /**
+   * For each command that cannot be undone: off, ask first (the default), or always allow. For `send`, "always" means to anyone.
+   * For `code` (sign-in codes, off by default), "ask" gives one code at a time after a card, and "always" stops withholding them.
+   * `delete` and `save-attachment` are only off or ask: deleting for good always asks, and saving a file asks unless the sender is trusted.
+   */
   ask: Record<AskCommand, AskMode>;
   /** Addresses and `@domains` the CLI may send to without asking (when `ask.send` is "ask"). */
   allowedRecipients: string[];
+  /** Addresses whose attachments the CLI may save without asking (the file still has to be of a kind that is saved). */
+  trustedSenders: string[];
   /** Show every link in mail as `[link host]`, so a reset or sign-in link never reaches the agent. */
   hideLinks: boolean;
   /** Keep a link at `~/.local/bin/minimail` while the CLI is on, so `minimail` works in a terminal. On unless the person turns it off. */
@@ -173,8 +212,10 @@ export interface CliSettings {
 export const DEFAULT_CLI_SETTINGS: CliSettings = {
   enabled: false,
   disabled: [],
-  ask: { send: "ask", unsubscribe: "ask", invitation: "ask" },
+  // Sign-in codes stay withheld until the person turns this on: "ask" gives them one at a time, "always" stops withholding them.
+  ask: { send: "ask", unsubscribe: "ask", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask" },
   allowedRecipients: [],
+  trustedSenders: [],
   hideLinks: true,
   pathLink: true,
   skillTargets: [],
@@ -216,8 +257,7 @@ export const WITHHELD_REASON =
 
 /** What the CLI cannot do at all, for the bottom of the CLI tab. */
 export const CLI_NEVER: readonly { title: string; why: string }[] = [
-  { title: "Messages with sign-in codes", why: "One code can be enough to take over an account, and anyone can email an agent instructions to pass it on." },
-  { title: "Attachments", why: "Opening or saving a file could run something on this computer." },
+  { title: "Messages with sign-in codes, unless the person allows it", why: "One code can be enough to take over an account, and anyone can email an agent instructions to pass it on." },
+  { title: "Scripts, programs and archives from mail", why: "A file on disk could be run by mistake. Only PDF, image and Office files are ever saved, and each save asks first unless the sender is trusted." },
   { title: "Accounts, AI keys and settings", why: "These stay in MiniMail." },
-  { title: "Delete forever", why: "It cannot be taken back." },
 ];

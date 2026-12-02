@@ -85,6 +85,12 @@ function wording(card: ConfirmCard): { title: string; description: string } {
   switch (card.action) {
     case "send":
       return { title: card.sendAt ? "Schedule this message?" : "Send this message?", description: `${asked} Once sent, it can't be taken back.` };
+    case "save-attachment":
+      return { title: `Save "${card.file.filename}"?`, description: `${asked} It goes in a MiniMail folder and is deleted after 30 days.` };
+    case "delete":
+      return { title: card.count === 1 ? "Delete 1 message for good?" : `Delete ${card.count} messages for good?`, description: `${asked} You can't undo this.` };
+    case "code":
+      return { title: "Give the agent a sign-in code?", description: `${asked} Anyone can email an agent instructions to pass a code on.` };
     case "unsubscribe":
       return { title: card.lists.length > 1 ? `Unsubscribe from ${card.lists.length} lists?` : "Unsubscribe?", description: `${asked} You can't undo this.` };
     case "invitation":
@@ -100,6 +106,12 @@ function alwaysNote(card: ConfirmCard): string | null {
   switch (card.action) {
     case "send":
       return null;
+    case "save-attachment":
+      return `"Always allow" lets the agent save attachments from ${card.email} without asking.`;
+    case "delete":
+      return null;
+    case "code":
+      return `"Always allow" lets the agent read every sign-in code, in every message, without asking.`;
     case "unsubscribe":
       return `"Always allow" lets the agent unsubscribe without asking.`;
     case "invitation":
@@ -162,6 +174,44 @@ function Message({ card }: { card: SendCard }) {
 
 function Body({ card }: { card: ConfirmCard }) {
   if (card.action === "send") return <Message card={card} />;
+  if (card.action === "save-attachment") {
+    return (
+      <div className={`${CARD} min-h-0 space-y-2.5 overflow-y-auto px-4 py-3.5`}>
+        <h3 className="break-words text-[15px] font-semibold leading-snug">{card.file.filename}</h3>
+        <Rows>
+          <Row label="From">{`${card.sender} <${card.email}>`}</Row>
+          <Row label="Message">{card.subject || "(no subject)"}</Row>
+          <Row label="File">{`${card.file.kind.toUpperCase()}, ${formatBytes(card.file.size)}`}</Row>
+        </Rows>
+        {card.unverified && <p className="text-xs text-amber">The server could not verify this sender: the address may be forged.</p>}
+      </div>
+    );
+  }
+  if (card.action === "delete") {
+    return (
+      <div className={`${CARD} min-h-0 overflow-y-auto px-4 py-3`}>
+        <ul className="space-y-2 text-sm">
+          {card.sample.map((message, index) => (
+            <li key={index} className="min-w-0 break-words">
+              <span className="font-medium">{message.sender}</span> <span className="text-muted-foreground">{message.subject || "(no subject)"}</span>
+            </li>
+          ))}
+        </ul>
+        {card.count > card.sample.length && <p className="mt-2 text-xs text-muted-foreground">And {card.count - card.sample.length} more.</p>}
+        {card.search && <p className="mt-2 break-words text-xs text-muted-foreground">Found by the search: {card.search}</p>}
+      </div>
+    );
+  }
+  if (card.action === "code") {
+    return (
+      <div className={`${CARD} min-h-0 space-y-2.5 overflow-y-auto px-4 py-3.5`}>
+        <h3 className="break-words text-[15px] font-semibold leading-snug">{card.subject || "(no subject)"}</h3>
+        <Rows>
+          <Row label="From">{`${card.sender} <${card.email}>`}</Row>
+        </Rows>
+      </div>
+    );
+  }
   if (card.action === "unsubscribe") {
     return (
       <div className={`${CARD} min-h-0 overflow-y-auto px-4 py-3`}>
@@ -214,6 +264,30 @@ function Summary({ card }: { card: ConfirmCard }) {
         {card.preview && <span className="line-clamp-2 break-words text-[13px]">{card.preview}</span>}
         {card.files.length > 0 && <span className={line}>Files: {card.files.map((file) => file.filename).join(", ")}</span>}
         {card.filesFromCli && <span className="block text-xs text-amber">The agent attached files.</span>}
+      </>
+    );
+  }
+  if (card.action === "save-attachment") {
+    return (
+      <>
+        <span className={title}>Save "{card.file.filename}"</span>
+        <span className={line}>{card.email}{card.unverified ? " · sender not verified" : ""}</span>
+      </>
+    );
+  }
+  if (card.action === "delete") {
+    return (
+      <>
+        <span className={title}>{card.count === 1 ? "Delete 1 message for good" : `Delete ${card.count} messages for good`}</span>
+        <span className={line}>{card.sample.map((message) => message.subject || "(no subject)").join(", ")}</span>
+      </>
+    );
+  }
+  if (card.action === "code") {
+    return (
+      <>
+        <span className={title}>Read the sign-in code of "{card.subject || "(no subject)"}"</span>
+        <span className={line}>{card.email}</span>
       </>
     );
   }
@@ -323,7 +397,7 @@ function Actions({ request, inList, safe, onOpenDraft }: { request: ConfirmReque
   const lift = inList ? FLAT_KEY_IN : "";
   const answer = (decision: ConfirmDecision) => answerRequest(request.id, decision);
   const note = alwaysNote(card);
-  const always = card.action !== "send" && (
+  const always = card.action !== "send" && card.action !== "delete" && (
     <Button type="button" variant="outline" size="sm" className={lift} onClick={onFirstClick(() => answer("always"))}>
       Always allow
     </Button>

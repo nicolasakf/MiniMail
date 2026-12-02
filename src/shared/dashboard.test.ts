@@ -5,6 +5,7 @@ import {
   buildDashboardStats,
   dropFolderDuplicates,
   matchesDrill,
+  rangeStart,
   receivedMail,
   timelineBuckets,
   weekdayOf,
@@ -111,6 +112,22 @@ describe("buildDashboardStats", () => {
     ]);
   });
 
+  it("gives a domain the company logo when a person writes from it, as their own avatar does", () => {
+    const logos = buildDashboardStats(
+      [
+        message({ at: daysAgo(0, 9), from: { name: "Ann", email: "ann@acme.com" }, signal: "person", authenticated: true }),
+        message({ at: daysAgo(0, 9), from: { name: "Cy", email: "cy@gmail.com" }, signal: "person", authenticated: true }),
+        message({ at: daysAgo(0, 9), from: { name: "Di", email: "di@fake.org" }, signal: "person", authenticated: false }),
+      ],
+      "all",
+      NOW,
+    ).domains;
+    const logoOf = (domain: string) => logos.find((d) => d.domain === domain)?.logo;
+    expect(logoOf("acme.com")).toEqual({ kind: "brand", domain: "acme.com" });
+    expect(logoOf("gmail.com")).toBeNull();
+    expect(logoOf("fake.org")).toBeNull();
+  });
+
   it("fills the weekday × hour grid and finds the busiest slot", () => {
     const stats = buildDashboardStats(mail, "today", NOW);
     expect(stats.heatmap[weekdayOf(NOW)][8]).toBe(2);
@@ -128,9 +145,32 @@ describe("buildDashboardStats", () => {
 });
 
 describe("timelineBuckets", () => {
-  it("charts 12 months as 12 months, whatever the mail", () => {
-    expect(timelineBuckets("12m", NOW, null).buckets).toHaveLength(12);
-    expect(timelineBuckets("12m", NOW, new Date(2010, 0, 1).getTime()).buckets).toHaveLength(12);
+  it("charts 12 months as 52 weekly bars, whatever the mail", () => {
+    expect(timelineBuckets("12m", NOW, null).buckets).toHaveLength(52);
+    expect(timelineBuckets("12m", NOW, new Date(2010, 0, 1).getTime()).buckets).toHaveLength(52);
+    expect(timelineBuckets("12m", NOW, null).unit).toBe("week");
+  });
+
+  it("starts every week on a Monday, with no gap, and ends with the week of today", () => {
+    const { buckets } = timelineBuckets("12m", NOW, null);
+    for (const bucket of buckets) expect(weekdayOf(bucket.start)).toBe(0);
+    buckets.slice(1).forEach((bucket, index) => expect(bucket.start).toBe(buckets[index].end));
+    const last = buckets[buckets.length - 1];
+    expect(last.start).toBeLessThanOrEqual(NOW);
+    expect(last.end).toBeGreaterThan(NOW);
+    expect(buckets[0].start).toBe(rangeStart("12m", NOW));
+  });
+
+  it("counts mail into its week over the 12 months range", () => {
+    const stats = buildDashboardStats(
+      [message({ at: daysAgo(0, 9) }), message({ at: daysAgo(200, 9) }), message({ at: daysAgo(400, 9) })],
+      "12m",
+      NOW,
+    );
+    expect(stats.total).toBe(2);
+    expect(stats.timeUnit).toBe("week");
+    expect(stats.timeline.reduce((sum, bucket) => sum + bucket.count, 0)).toBe(2);
+    expect(stats.timeline[51].count).toBe(1);
   });
 
   it("charts All by month, at least six and back to the earliest mail", () => {

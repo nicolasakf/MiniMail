@@ -21,6 +21,12 @@ export type OfflineLimit = (typeof OFFLINE_LIMITS)[number];
 
 export interface OfflineSettings {
   /**
+   * Download the mail older than the newest messages of each folder (the ones the lists load) in the
+   * background. Off only stops that download: the newest messages are still listed, and what is already
+   * stored stays stored, searched and sorted.
+   */
+  downloadOlder: boolean;
+  /**
    * Download the text of recent mail in the background, as it arrives, so opening it needs no
    * network. Off means a message is downloaded when it is opened (and kept for next time).
    */
@@ -35,7 +41,9 @@ export interface OfflineSettings {
   maxMegabytes: number;
 }
 
+/** A fresh install downloads no older mail until the person turns it on; an install that already did keeps doing so (see `OfflineSettingsStore`). */
 export const DEFAULT_OFFLINE_SETTINGS: OfflineSettings = {
+  downloadOlder: false,
   prefetch: true,
   folders: ["inbox"],
   limit: "days",

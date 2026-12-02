@@ -568,6 +568,8 @@ export interface SearchResponse {
   messages: MessageSummary[];
   /** The other messages of their conversations, so an old one opens complete. */
   related: MessageSummary[];
+  /** More messages matched than the search answers with (`MAX_RESULTS`), so the results are not all of them. */
+  capped: boolean;
 }
 
 /** The download of older mail's rows now under way: what each account has done of what it has to do. */

@@ -6,9 +6,11 @@ import {
   CLI_COMMANDS,
   CLI_GROUPS,
   MAX_ALLOWED_RECIPIENTS,
+  MAX_TRUSTED_SENDERS,
   SKILL_TARGET_IDS,
   SKILL_TARGETS,
   normalizeAllowedRecipient,
+  normalizeTrustedSender,
   type AskCommand,
   type AskMode,
   type CliCommandDef,
@@ -104,26 +106,52 @@ function CommandRow({ command, on, onChange }: { command: CliCommandDef; on: boo
 }
 
 /** The people the CLI may send to without asking: addresses, and `@domain` for everyone at a domain. */
-function AllowedRecipients({ settings, update }: { settings: CliSettings; update: Change }) {
+/** A list of addresses the person typed, each with a button to take it off. */
+function AddressList({
+  title,
+  help,
+  label,
+  placeholder,
+  empty,
+  entries,
+  max,
+  maxText,
+  normalize,
+  change,
+  disabled = false,
+  disabledNote,
+}: {
+  title: string;
+  help: string;
+  label: string;
+  placeholder: string;
+  empty: string;
+  entries: readonly string[];
+  max: number;
+  maxText: string;
+  normalize: (text: string) => { value: string } | { error: string };
+  change: (next: (current: readonly string[]) => string[]) => void;
+  disabled?: boolean;
+  disabledNote?: string;
+}) {
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
-  const anyone = settings.ask.send === "always";
   const add = () => {
     if (!text.trim()) return;
-    const result = normalizeAllowedRecipient(text);
+    const result = normalize(text);
     if ("error" in result) return setProblem(result.error);
-    if (settings.allowedRecipients.length >= MAX_ALLOWED_RECIPIENTS) return setProblem(`Up to ${MAX_ALLOWED_RECIPIENTS} people or domains can be allowed.`);
+    if (entries.length >= max) return setProblem(maxText);
     setProblem(null);
     setText("");
-    if (!settings.allowedRecipients.includes(result.value)) void update((current) => ({ ...current, allowedRecipients: [...current.allowedRecipients, result.value] }));
+    if (!entries.includes(result.value)) change((current) => [...current, result.value]);
   };
   return (
-    <div className={cn("space-y-2 py-3", anyone && "opacity-60")}>
+    <div className={cn("space-y-2 py-3", disabled && "opacity-60")}>
       <div className="space-y-0.5">
-        <p className="text-sm font-medium">Send without asking to</p>
+        <p className="text-sm font-medium">{title}</p>
         <p className="text-xs text-muted-foreground">
-          Sends without asking only when everyone on the message, Cc and Bcc included, is on this list. Drafts with files the agent attached always ask.
-          {anyone && " Not used while sending to anyone is allowed."}
+          {help}
+          {disabled && disabledNote ? ` ${disabledNote}` : ""}
         </p>
       </div>
       <form
@@ -134,17 +162,17 @@ function AllowedRecipients({ settings, update }: { settings: CliSettings; update
         }}
       >
         <Input
-          aria-label="Add an address or domain"
-          placeholder="anna@example.com or @example.com"
+          aria-label={label}
+          placeholder={placeholder}
           className="h-9"
           value={text}
-          disabled={anyone}
+          disabled={disabled}
           onChange={(event) => {
             setText(event.target.value);
             setProblem(null);
           }}
         />
-        <Button type="submit" variant="outline" size="sm" disabled={anyone || !text.trim()}>
+        <Button type="submit" variant="outline" size="sm" disabled={disabled || !text.trim()}>
           Add
         </Button>
       </form>
@@ -153,19 +181,19 @@ function AllowedRecipients({ settings, update }: { settings: CliSettings; update
           {problem}
         </p>
       )}
-      {settings.allowedRecipients.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No one yet, so every send asks first.</p>
+      {entries.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{empty}</p>
       ) : (
-        <ul aria-label="People allowed" className="flex flex-wrap gap-1.5">
-          {settings.allowedRecipients.map((entry) => (
+        <ul aria-label={title} className="flex flex-wrap gap-1.5">
+          {entries.map((entry) => (
             <li key={entry} className="corner-squircle plate-3 flex items-center gap-1 rounded-full py-0.5 pl-2.5 pr-1 text-xs">
               <span className="font-mono">{entry}</span>
               <button
                 type="button"
                 aria-label={`Remove ${entry}`}
-                disabled={anyone}
+                disabled={disabled}
                 className={cn("p-0.5 text-muted-foreground hover:text-foreground disabled:pointer-events-none", CHIP_KEY)}
-                onClick={() => void update((current) => ({ ...current, allowedRecipients: current.allowedRecipients.filter((candidate) => candidate !== entry) }))}
+                onClick={() => change((current) => current.filter((candidate) => candidate !== entry))}
               >
                 <X className="size-3" />
               </button>
@@ -174,6 +202,42 @@ function AllowedRecipients({ settings, update }: { settings: CliSettings; update
         </ul>
       )}
     </div>
+  );
+}
+
+function AllowedRecipients({ settings, update }: { settings: CliSettings; update: Change }) {
+  return (
+    <AddressList
+      title="Send without asking to"
+      help="Sends without asking only when everyone on the message, Cc and Bcc included, is on this list. Drafts with files the agent attached always ask."
+      label="Add an address or domain"
+      placeholder="anna@example.com or @example.com"
+      empty="No one yet, so every send asks first."
+      entries={settings.allowedRecipients}
+      max={MAX_ALLOWED_RECIPIENTS}
+      maxText={`Up to ${MAX_ALLOWED_RECIPIENTS} people or domains can be allowed.`}
+      normalize={normalizeAllowedRecipient}
+      change={(next) => void update((current) => ({ ...current, allowedRecipients: next(current.allowedRecipients) }))}
+      disabled={settings.ask.send === "always"}
+      disabledNote="Not used while sending to anyone is allowed."
+    />
+  );
+}
+
+function TrustedSenders({ settings, update }: { settings: CliSettings; update: Change }) {
+  return (
+    <AddressList
+      title="Save attachments without asking from"
+      help="Saves PDF, image and Office files from these addresses without asking. A sender the server could not verify is still asked about."
+      label="Add an address"
+      placeholder="anna@example.com"
+      empty="No one yet, so every save asks first."
+      entries={settings.trustedSenders}
+      max={MAX_TRUSTED_SENDERS}
+      maxText={`Up to ${MAX_TRUSTED_SENDERS} senders can be trusted.`}
+      normalize={normalizeTrustedSender}
+      change={(next) => void update((current) => ({ ...current, trustedSenders: next(current.trustedSenders) }))}
+    />
   );
 }
 
@@ -213,6 +277,9 @@ const ASK_OPTIONS: Record<AskCommand, readonly { value: AskMode; label: string }
   send: [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }, { value: "always", label: "Anyone" }],
   unsubscribe: [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }, { value: "always", label: "Always" }],
   invitation: [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }, { value: "always", label: "Always" }],
+  code: [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }, { value: "always", label: "Always" }],
+  delete: [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }],
+  "save-attachment": [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }],
 };
 
 /** The commands that cannot be undone: each is off, asks first (the default), or goes ahead. Sending also has the list of people it may go to. */
@@ -249,6 +316,7 @@ function AskGroup({ group, settings, update }: { group: CliGroupDef; settings: C
                 </div>
               </div>
               {command === "send" && settings.ask.send !== "off" && <AllowedRecipients settings={settings} update={update} />}
+              {command === "save-attachment" && settings.ask["save-attachment"] !== "off" && <TrustedSenders settings={settings} update={update} />}
             </div>
           );
         })}

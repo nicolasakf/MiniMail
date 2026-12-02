@@ -1,7 +1,9 @@
 import { memo } from "react";
 
-import { Check, ChevronRight, Mail } from "lucide-react";
+import { BellOff, Check, ChevronRight, Mail, ShieldBan, Zap } from "lucide-react";
 
+import { isBlockedAddress } from "@shared/blocklist";
+import { isSenderMuted, settingsForAccount } from "@shared/notifications";
 import {
   type GroupDef,
   type GroupKind,
@@ -11,6 +13,11 @@ import {
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { FLAT_KEY_IN } from "@/components/ui/keys";
+import { useNotificationSettings } from "@/hooks/use-notification-settings";
+import { useBlockList } from "@/lib/blocklist";
+import { folderStyle } from "@/lib/folder-style";
+import { MUTED_ICON } from "@/lib/highlight";
+import { usePriority } from "@/lib/priority";
 import { cn } from "@/lib/utils";
 
 import { CategoryIcon } from "./category-icon";
@@ -73,6 +80,46 @@ const MAX_CHIPS = 24;
 /** The small avatar on a sender chip: the company logo when there is one, else initials. */
 function ChipAvatar({ chip }: { chip: SenderChip }) {
   return <SenderAvatar contact={{ name: chip.name, email: chip.email }} size={18} logo={chip.logo} />;
+}
+
+/**
+ * The marks a sender chip carries, the same as on a conversation row: priority (the conversation itself),
+ * muted, blocked, and Archive, Trash or Spam when its latest conversation is there.
+ */
+function ChipMarks({ chip }: { chip: SenderChip }) {
+  const priority = usePriority().threads.includes(chip.threadId);
+  const { settings } = useNotificationSettings();
+  const muted =
+    settings !== null &&
+    (settings.mutedThreads.includes(chip.threadId) ||
+      isSenderMuted(chip.email, settingsForAccount(settings, chip.accountId).mutedSenders));
+  const blocked = isBlockedAddress(useBlockList(), chip.email);
+  const folder = folderStyle(chip.folder);
+  if (!priority && !muted && !blocked && !folder) return null;
+  return (
+    <>
+      {priority && (
+        <span title="Priority" className="flex shrink-0">
+          <Zap aria-label="Priority" className="size-3.5 fill-amber text-amber" />
+        </span>
+      )}
+      {muted && (
+        <span title="Muted" className="flex shrink-0">
+          <BellOff aria-label="Muted" className={cn("size-3.5", MUTED_ICON)} />
+        </span>
+      )}
+      {blocked && (
+        <span title="Blocked" className="flex shrink-0">
+          <ShieldBan aria-label="Blocked" className="size-3.5 text-destructive" />
+        </span>
+      )}
+      {folder && (
+        <span title={`In ${folder.label}`} className="flex shrink-0">
+          <folder.icon aria-label={`In ${folder.label}`} className={cn("size-3.5", folder.text)} />
+        </span>
+      )}
+    </>
+  );
 }
 
 interface GroupRowProps {
@@ -210,6 +257,7 @@ export const GroupRow = memo(function GroupRow({
               {chip.unread && <span className="size-1.5 rounded-full bg-unread" />}
               <ChipAvatar chip={chip} />
               <span className="truncate">{chip.name}</span>
+              <ChipMarks chip={chip} />
             </button>
             {codeFor(chip) && (
               <CodeChip
@@ -330,7 +378,9 @@ export const GroupCard = memo(function GroupCard({
               onContextMenu={(event) => event.stopPropagation()}
             >
               <ChipAvatar chip={chip} />
-              <span className="min-w-0 flex-1 truncate">{chip.name}</span>
+              <span className="min-w-0 truncate">{chip.name}</span>
+              <ChipMarks chip={chip} />
+              <span className="flex-1" />
               {chip.unread && <span className="size-1.5 shrink-0 rounded-full bg-unread" />}
             </button>
             {canShowCode(group.kind, chip.date) && (

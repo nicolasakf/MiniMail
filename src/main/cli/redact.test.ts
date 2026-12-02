@@ -180,7 +180,8 @@ describe("what the CLI returns", () => {
       shaping(true),
       false,
     );
-    expect(shown.files).toEqual([{ filename: "plan.pdf", contentType: "application/pdf", size: 1200 }]);
+    // The id is what `attachment` takes to read the text of one.
+    expect(shown.files).toEqual([{ id: "1", filename: "plan.pdf", contentType: "application/pdf", size: 1200 }]);
   });
 });
 

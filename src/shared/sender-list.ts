@@ -1,5 +1,5 @@
 import { senderDomain } from "./categories";
-import { logoRequestFor, type LogoRequest } from "./logos";
+import { brandFallbackFor, logoRequestFor, type LogoRequest } from "./logos";
 import type { Thread } from "./threads";
 
 /** One address mail was received from, with what the Sender view lists about it. */
@@ -129,6 +129,11 @@ export function groupSendersByDomain(
   return [...groups.values()].sort(byLatest);
 }
 
+/**
+ * The company logo a sender stands for: the one its bulk mail asks for, or, for a person writing from
+ * the company, the same fallback the sender's own avatar uses (`brandFallbackFor`), so the domain row
+ * shows a logo whenever one of its senders does.
+ */
 function brandLogo(sender: SenderEntry): LogoRequest | null {
-  return sender.logo?.kind === "brand" ? sender.logo : null;
+  return sender.logo?.kind === "brand" ? sender.logo : brandFallbackFor(sender.logo);
 }

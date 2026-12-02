@@ -59,7 +59,7 @@ interface Found extends SearchResponse {
   where: string;
 }
 
-const NOTHING_FOUND: Found = { key: "", where: "", messages: [], related: [] };
+const NOTHING_FOUND: Found = { key: "", where: "", messages: [], related: [], capped: false };
 const NO_ROWS: MessageSummary[] = [];
 
 function errorText(error: unknown): string {
@@ -646,6 +646,8 @@ export function useMailbox(
     foundRows: foundHere.messages.length > 0 ? foundHere.messages : NO_ROWS,
     /** The other messages of the conversations found, so an old one opens complete. */
     related: foundHere.related.length > 0 ? foundHere.related : NO_ROWS,
+    /** The answer to the text in the box says more matched than it holds. */
+    searchCapped: foundHere.key === searchKey && foundHere.capped,
     /** Mail older than the lists' window; a search shows all it finds, so it is not paged. */
     older: {
       since: searching ? undefined : older.since,

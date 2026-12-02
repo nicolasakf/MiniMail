@@ -38,6 +38,7 @@ import { SHOWN_FOLDERS, type AccountScope } from "@/hooks/use-mailbox";
 import { useShortcuts } from "@/hooks/use-shortcuts";
 import type { HiddenFolderMatches } from "@/lib/hidden-folder-matches";
 import { FOLDER_STYLE } from "@/lib/folder-style";
+import { resultCountText, type ResultCount } from "@/lib/result-count";
 import { cn } from "@/lib/utils";
 
 import { AccountMark } from "./account-mark";
@@ -370,6 +371,8 @@ interface HeaderActionsProps {
   onToggleFolder: (folder: ShownFolder) => void;
   /** Conversations matching the search in the folders that are off; shown as a number on their buttons. */
   hiddenMatches?: HiddenFolderMatches;
+  /** What the search found, said left of Mark all as read; null while nothing is searched for. */
+  results: ResultCount | null;
   searchOpen: boolean;
   onSearchOpenChange: (open: boolean) => void;
   query: string;
@@ -442,13 +445,19 @@ function FilterGroup({
   shownFolders,
   onToggleFolder,
   hiddenMatches,
+  results,
 }: Pick<
   HeaderActionsProps,
-  "unreadOnly" | "onUnreadOnlyChange" | "onMarkAllRead" | "shownFolders" | "onToggleFolder" | "hiddenMatches"
+  "unreadOnly" | "onUnreadOnlyChange" | "onMarkAllRead" | "shownFolders" | "onToggleFolder" | "hiddenMatches" | "results"
 >) {
   const shortcuts = useShortcuts();
   return (
     <>
+      {results && (
+        <span role="status" className="shrink-0 whitespace-nowrap text-sm tabular-nums text-muted-foreground">
+          {resultCountText(results)}
+        </span>
+      )}
       <HeaderIconButton
         label="Mark all as read"
         hint={shortcutHint(shortcuts.markAllRead)}
@@ -493,6 +502,7 @@ function HeaderActions({
   shownFolders,
   onToggleFolder,
   hiddenMatches,
+  results,
   searchOpen,
   onSearchOpenChange,
   query,
@@ -535,6 +545,7 @@ function HeaderActions({
         shownFolders={shownFolders}
         onToggleFolder={onToggleFolder}
         hiddenMatches={hiddenMatches}
+        results={results}
       />
       {searchOpen ? (
         <SearchBox

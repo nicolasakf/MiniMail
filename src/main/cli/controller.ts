@@ -75,9 +75,21 @@ export class CliController {
     if (before.hideLinks !== after.hideLinks) recordAction("cli", after.hideLinks ? "Hid links in mail from the CLI" : "Let the CLI see full links in mail");
     for (const command of ASK_COMMANDS) {
       if (before.ask[command] === after.ask[command]) continue;
-      const what = command === "send" ? "send mail" : command === "unsubscribe" ? "unsubscribe" : "answer invitations";
-      const how = after.ask[command] === "off" ? "turned off" : after.ask[command] === "ask" ? "asks first" : command === "send" ? "may send to anyone without asking" : "allowed without asking";
+      const what = command === "send" ? "send mail" : command === "unsubscribe" ? "unsubscribe" : command === "code" ? "read sign-in codes" : command === "delete" ? "delete mail for good" : command === "save-attachment" ? "save attachments" : "answer invitations";
+      const how =
+        after.ask[command] === "off"
+          ? "turned off"
+          : after.ask[command] === "ask"
+            ? "asks first"
+            : command === "send"
+              ? "may send to anyone without asking"
+              : command === "code"
+                ? "sign-in mail is no longer withheld"
+                : "allowed without asking";
       recordAction("cli", `The CLI's permission to ${what} is now: ${how}`);
+    }
+    if (before.trustedSenders.join("\n") !== after.trustedSenders.join("\n")) {
+      recordAction("cli", "Changed the senders whose attachments the CLI may save without asking", "", { context: after.trustedSenders.join(", ") });
     }
     if (before.allowedRecipients.join("\n") !== after.allowedRecipients.join("\n")) {
       // The addresses are private: only that the list changed goes in the title.

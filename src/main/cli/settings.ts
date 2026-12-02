@@ -3,10 +3,13 @@ import { z } from "zod";
 import {
   ASK_COMMANDS,
   ASK_MODES,
+  ASK_OR_OFF,
   CLI_COMMAND_IDS,
   DEFAULT_CLI_SETTINGS,
   MAX_ALLOWED_RECIPIENTS,
+  MAX_TRUSTED_SENDERS,
   normalizeAllowedRecipient,
+  normalizeTrustedSender,
   SKILL_TARGET_IDS,
   type AskCommand,
   type AskMode,
@@ -18,7 +21,7 @@ import { migrate } from "../migrate";
 import type { SettingsSection } from "../settings-file";
 
 /** The version of the `cli` section of `settings.json`. */
-const CLI_SETTINGS_VERSION = 3;
+const CLI_SETTINGS_VERSION = 4;
 
 /**
  * Version 2 added how each command that cannot be undone behaves (`ask`) and the recipients that may be
@@ -33,9 +36,22 @@ const STEPS = {
   }),
   /** Version 3 added the link for the terminal (`pathLink`), which is on while the CLI is on unless the person turns it off. */
   2: (payload: unknown): unknown => ({ ...(payload as Record<string, unknown>), pathLink: true }),
+  /**
+   * Version 4 added `ask.code`, how sign-in codes are given to the CLI (off, as every file before it had them),
+   * `ask.delete`, deleting for good (asks first, like the other commands that cannot be undone), and saving attachments:
+   * `ask["save-attachment"]` (asks first) with the senders trusted so far, none.
+   */
+  3: (payload: unknown): unknown => {
+    const saved = payload as { ask?: Record<string, unknown> };
+    return { ...saved, trustedSenders: [], ask: { ...(typeof saved.ask === "object" && saved.ask !== null ? saved.ask : {}), code: "off", delete: "ask", "save-attachment": "ask" } };
+  },
 } as const;
 
-const askMode = (command: AskCommand) => z.enum(ASK_MODES as unknown as [AskMode, ...AskMode[]]).catch(DEFAULT_CLI_SETTINGS.ask[command]);
+// Deleting for good and saving a file only ask or are off: "always" is not offered, and a file that says it is read as "ask".
+const askMode = (command: AskCommand) => {
+  const modes = (ASK_OR_OFF.includes(command) ? ["off", "ask"] : ASK_MODES) as unknown as [AskMode, ...AskMode[]];
+  return z.enum(modes).catch(DEFAULT_CLI_SETTINGS.ask[command]);
+};
 
 /** Each choice is checked on its own, so one bad value does not reset the others. */
 const sectionSchema = z.object({
@@ -56,6 +72,15 @@ const sectionSchema = z.object({
     .transform((entries) =>
       entries.flatMap((entry) => {
         const result = typeof entry === "string" ? normalizeAllowedRecipient(entry) : { error: "" };
+        return "value" in result ? [result.value] : [];
+      }),
+    ),
+  trustedSenders: z
+    .array(z.unknown())
+    .catch([])
+    .transform((entries) =>
+      entries.flatMap((entry) => {
+        const result = typeof entry === "string" ? normalizeTrustedSender(entry) : { error: "" };
         return "value" in result ? [result.value] : [];
       }),
     ),
@@ -81,6 +106,7 @@ function clean(settings: CliSettings): CliSettings {
     disabled: unique(settings.disabled),
     skillTargets: unique(settings.skillTargets),
     allowedRecipients: unique(settings.allowedRecipients).slice(0, MAX_ALLOWED_RECIPIENTS),
+    trustedSenders: unique(settings.trustedSenders).slice(0, MAX_TRUSTED_SENDERS),
   };
 }
 
@@ -88,7 +114,7 @@ function clean(settings: CliSettings): CliSettings {
  * What the person allowed the CLI to do, kept in the `cli` section of `settings.json` (no mail data and
  * no secrets). A section that is missing, which is every file written before the CLI existed, means
  * the defaults: off. An older section is upgraded step by step when it is read (version 1 to 2 adds the
- * ask-first choices, 2 to 3 the link for the terminal). A section saved by a newer version of the app is left as it is: the defaults are
+ * ask-first choices, 2 to 3 the link for the terminal, 3 to 4 the choices about sign-in codes and deleting). A section saved by a newer version of the app is left as it is: the defaults are
  * used, and changes are refused instead of overwriting it.
  */
 export class CliSettingsStore {

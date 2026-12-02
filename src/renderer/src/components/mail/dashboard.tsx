@@ -121,6 +121,7 @@ const dayLong = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
 });
+const dayYear = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
 const weekdayShort = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 
 function bucketTitle(bucket: TimeBucket, unit: TimeUnit): string {
@@ -128,6 +129,7 @@ function bucketTitle(bucket: TimeBucket, unit: TimeUnit): string {
   if (unit === "hour")
     return `Today, ${hourLabel(start.getHours())}–${hourLabel((start.getHours() + 1) % 24)}`;
   if (unit === "day") return dayLong.format(start);
+  if (unit === "week") return `Week of ${dayYear.format(start)}`;
   return monthLong.format(start);
 }
 
@@ -136,6 +138,7 @@ function bucketAxis(bucket: TimeBucket, unit: TimeUnit, count: number): string {
   if (unit === "hour") return hourLabel(start.getHours());
   if (unit === "day")
     return count <= 7 ? weekdayShort.format(start) : dayShort.format(start);
+  if (unit === "week") return dayShort.format(start);
   // Over a year, the month alone does not say which one.
   return count > 12 ? monthYear.format(start) : monthShort.format(start);
 }
@@ -144,7 +147,7 @@ const TIMELINE_SUBTITLE: Record<DashboardRange, string> = {
   today: "Messages per hour, today",
   "7d": "Messages per day, last 7 days",
   "30d": "Messages per day, last 30 days",
-  "12m": "Messages per month, last 12 months",
+  "12m": "Messages per week, last 12 months",
   all: "Messages per month",
 };
 

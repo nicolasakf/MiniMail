@@ -46,7 +46,7 @@ import type { BodyStore } from "./body-store";
 import type { Categorizer } from "./categorizer";
 import { sniffImage } from "./logos/icon-finder";
 import type { InvitationAnswers } from "./invitation-answers";
-import type { MailSearch } from "./mail-search";
+import { scopeOf, type MailSearch, type StoredScope } from "./mail-search";
 import type { PreviewFailure, RowStore } from "./row-store";
 import type { HistoryAccount } from "./history-sync";
 import { GraphProvider } from "./providers/graph";
@@ -165,7 +165,7 @@ export class MailService {
 
   /** Searches every stored row, however old, without the network. */
   async search(request: SearchRequest): Promise<SearchResponse> {
-    if (!this.searcher) return { messages: [], related: [] };
+    if (!this.searcher) return { messages: [], related: [], capped: false };
     const wanted = request.accountIds ?? [];
     const accounts = this.store.list().filter((account) => wanted.length === 0 || wanted.includes(account.id));
     const names = new Map(this.categorizer.state().categories.map((category) => [category.id, category.name]));
@@ -178,7 +178,7 @@ export class MailService {
     const shape = this.shaper(accounts.map((account) => account.id), found.messages.concat(found.related));
     // Only the results at the top of the list: a broad search must not download previews of everything.
     void this.fillPreviews(found.messages.slice(0, PREVIEWS_PER_SEARCH).filter((row) => row.partial && !this.previewsAsked.has(row.id)));
-    return { messages: shape(found.messages), related: shape(found.related) };
+    return { messages: shape(found.messages), related: shape(found.related), capped: found.capped };
   }
 
   /** Stored mail older than the lists' window, however old, without the network. */
@@ -208,6 +208,61 @@ export class MailService {
     // The rows a list holds are the list's to bring.
     const messages = shaped.filter((row) => row.unlisted).sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
     return { messages, horizon: step.horizon, more: step.more };
+  }
+
+  /** The accounts asked for, or all of them. */
+  private accountsOf(accountIds?: readonly string[]): Account[] {
+    const wanted = accountIds ?? [];
+    return this.store.list().filter((account) => wanted.length === 0 || wanted.includes(account.id));
+  }
+
+  /** Rows given their category and merged conversation, in batches that yield. */
+  private async shapeAll(accountIds: readonly string[], found: readonly MessageSummary[]): Promise<MessageSummary[]> {
+    const shape = this.shaper(accountIds, found);
+    const shaped: MessageSummary[] = [];
+    for (let from = 0; from < found.length; from += SHAPE_BATCH) {
+      shaped.push(...shape(found.slice(from, from + SHAPE_BATCH)));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    return shaped;
+  }
+
+  /** Every stored row of these folders, newest first, however old, without the network. The CLI's `list` reads it. */
+  async storedIn(request: { folders: MailFolder[]; accountIds?: string[] }): Promise<{ messages: MessageSummary[]; scope: StoredScope }> {
+    const accounts = this.accountsOf(request.accountIds);
+    if (!this.rows) return { messages: [], scope: { stored: 0, oldest: null } };
+    const found = await this.rows.all(accounts.map((account) => account.id), request.folders);
+    const messages = await this.shapeAll(accounts.map((account) => account.id), found);
+    return { messages: messages.sort((a, b) => Date.parse(b.date) - Date.parse(a.date)), scope: scopeOf(found) };
+  }
+
+  /**
+   * Every stored message that matches a search, with no cap, newest first. The CLI's `search` reads it: the same
+   * matching as the search box, over the rows and the saved text, except that the text of mail with a sign-in code is left out.
+   */
+  async searchStored(request: {
+    query: string;
+    folders: MailFolder[];
+    accountIds?: string[];
+    /** Whether a message is priority mail, for `is:priority`. */
+    priority?: (row: MessageSummary) => boolean;
+    /** Sign-in codes are allowed through: the text of mail that carries one is matched on. */
+    showCodes?: boolean;
+  }): Promise<{ messages: MessageSummary[]; scope: StoredScope }> {
+    if (!this.searcher) return { messages: [], scope: { stored: 0, oldest: null } };
+    const accounts = this.accountsOf(request.accountIds);
+    const names = new Map(this.categorizer.state().categories.map((category) => [category.id, category.name]));
+    const priority = request.priority;
+    const found = await this.searcher.find({
+      categories: { label: (rows) => this.categorizer.label(this.links.relink(rows)), name: (id) => names.get(id) ?? "" },
+      query: request.query,
+      folders: request.folders,
+      accounts: accounts.map((account) => ({ id: account.id, name: `${account.alias ?? ""} ${account.email}` })),
+      ...(request.showCodes ? { showCodes: true } : {}),
+      // A merged conversation's mark is the main conversation's: ask about the row as the page sees it.
+      ...(priority ? { priority: (row: MessageSummary) => priority(this.links.relink([row])[0] ?? row) } : {}),
+    });
+    return { messages: await this.shapeAll(accounts.map((account) => account.id), found.messages), scope: found.scope };
   }
 
   /**

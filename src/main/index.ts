@@ -20,6 +20,8 @@ import { AttachmentFiles } from "./attachment-files";
 import { askThroughPage } from "./cli/ask";
 import { abortableSleep, CliDrafts, handleCliRequest, UndoRefs, type CliBackend } from "./cli/commands";
 import { CliController } from "./cli/controller";
+import { AttachmentStore } from "./cli/attachment-save";
+import { CliJobs } from "./cli/jobs";
 import { CliOutbox } from "./cli/outbox";
 import { appBundleOf, cliPaths } from "./cli/launcher";
 import { PageBridge } from "./cli/page-bridge";
@@ -403,7 +405,8 @@ if (!app.requestSingleInstanceLock()) {
     const settings = new SettingsFile(join(userData, "settings.json"));
     removeLeftoverFiles(userData, settings);
     const keys = new AiKeyStore(join(userData, "ai-gateway.json"), safeStorage);
-    const offlineSettings = new OfflineSettingsStore(settings.section("offline"));
+    // An install that already has accounts has been downloading older mail all along, so it keeps doing so until the person turns it off.
+    const offlineSettings = new OfflineSettingsStore(settings.section("offline"), { existingInstall: store.list().length > 0 });
     // The mail database comes before the stores that keep their rows in it.
     const savedText = new BodyStore(mailDatabasePath(userData), safeStorage, storeLimitBytes(offlineSettings.get()));
     bodyStore = savedText;
@@ -470,6 +473,7 @@ if (!app.requestSingleInstanceLock()) {
       () => service!.historyTargets(),
       isNetworkOnline,
       (state) => mainWindow?.webContents.send(IPC.mailHistoryChanged, state),
+      () => offlineSettings.get().downloadOlder,
     );
     service.onAccountAdded = () => history?.accountAdded();
     service.downloads = {
@@ -568,11 +572,56 @@ if (!app.requestSingleInstanceLock()) {
     const undos = new UndoRefs();
     const cliDrafts = new CliDrafts();
     const cliOutbox = new CliOutbox();
+    const cliJobs = new CliJobs();
+    const savedAttachments = new AttachmentStore(join(userData, "cli-attachments"));
+    // What was saved more than 30 days ago goes, whether or not the CLI is used again.
+    savedAttachments.purge();
     const cliBackend: CliBackend = {
       version: app.getVersion(),
       accounts: () => service!.listAccounts(),
       list: (query) => service!.list(query),
+      storedIn: (request) => service!.storedIn(request),
+      searchStored: (request) => service!.searchStored({ ...request, priority: isPriorityRow, showCodes: cliSettings.get().ask.code === "always" }),
+      isPriority: isPriorityRow,
+      settings: () => {
+        const prefs = uiPrefs.get();
+        const notify = notificationSettings.get();
+        const { downloadOlder, ...offline } = offlineSettings.get();
+        return {
+          editable: {
+            shortcuts: prefs.shortcuts,
+            colorMode: prefs.theme ?? "system",
+            view: { view: prefs.view, unreadOnly: prefs.unreadOnly, shownFolders: prefs.shownFolders },
+            notifications: {
+              enabled: notify.enabled,
+              folders: notify.folders,
+              content: notify.content,
+              sound: notify.sound,
+              whenOpen: notify.whenOpen,
+              dockBadge: notify.dockBadge,
+              groupBursts: notify.groupBursts,
+            },
+          },
+          readOnly: { olderMail: { download: downloadOlder, ...offline }, appearanceValues: prefs.appearance ?? {} },
+        };
+      },
+      lists: () => {
+        const prefs = uiPrefs.get();
+        const notify = notificationSettings.get();
+        return {
+          blocked: prefs.blocklist,
+          priority: prefs.priority,
+          muted: {
+            everyone: notify.mutedSenders,
+            threads: notify.mutedThreads,
+            accounts: Object.fromEntries(Object.entries(notify.accounts).flatMap(([id, own]) => (own.mutedSenders && own.mutedSenders.length > 0 ? [[id, own.mutedSenders]] : []))),
+          },
+        };
+      },
+      olderMail: () => ({ enabled: offlineSettings.get().downloadOlder, downloading: (history?.state().accounts.length ?? 0) > 0 }),
       get: (ids) => service!.get(ids),
+      attachment: (id, attachmentId) => service!.attachment(id, attachmentId),
+      saveFile: ({ key, filename, extension, data }) => savedAttachments.save(key, filename, extension, data),
       categories: () => categorizer.state().categories,
       contacts: () => service!.contacts(),
       carriesCode: (detail) => codes.carriesCode(detail),
@@ -580,7 +629,7 @@ if (!app.requestSingleInstanceLock()) {
       rows: (ids) => resolveRows((query) => service!.list(query), ids),
       conversation: (id) => service!.conversation(id),
       // Downloading a forwarded message's files can take longer than any other request.
-      page: (request) => bridge.request(request, request.kind === "draft" && request.op === "create" && request.compose.withAttachments ? 3 * 60_000 : undefined),
+      page: (request, answerTimeoutMs) => bridge.request(request, answerTimeoutMs ?? (request.kind === "draft" && request.op === "create" && request.compose.withAttachments ? 3 * 60_000 : undefined)),
       draft: (id) => drafts.list().find((candidate) => candidate.id === id),
       send: async (saved, at) => {
         const draft = draftToSend(saved);
@@ -595,7 +644,7 @@ if (!app.requestSingleInstanceLock()) {
         // Said plainly and without the subject or the people, which anyone looking at the screen could read.
         announce: (card) => {
           if (BrowserWindow.getFocusedWindow() !== null) return;
-          showNotification({ title: "MiniMail is waiting for your answer", body: `A command-line agent wants to ${card.action === "send" ? "send a message" : card.action === "unsubscribe" ? "unsubscribe you from a list" : "answer an invitation"}.`, silent: false });
+          showNotification({ title: "MiniMail is waiting for your answer", body: `A command-line agent wants to ${card.action === "send" ? "send a message" : card.action === "unsubscribe" ? "unsubscribe you from a list" : card.action === "code" ? "read a sign-in code" : card.action === "delete" ? "delete mail for good" : card.action === "save-attachment" ? "save an attachment" : "answer an invitation"}.`, silent: false });
         },
         expired: (card) => recordInfo("cli", "Nobody answered a request from the CLI in time", "", card.action === "send" ? { context: card.subject } : {}),
       }),
@@ -615,6 +664,7 @@ if (!app.requestSingleInstanceLock()) {
             undos,
             drafts: cliDrafts,
             outbox: cliOutbox,
+            jobs: cliJobs,
             // What was read stays private: the subjects and the search go in `context`, never in the title.
             record: (title, detail, context) => recordInfo("cli", title, detail, context ? { context } : {}),
             now: Date.now,

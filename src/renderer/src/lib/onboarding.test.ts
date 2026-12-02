@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { canContinue, firstOpenStep, onboardingDecision, ONBOARDING_STEPS } from "./onboarding";
+import { canContinue, continueHint, firstOpenStep, onboardingDecision, ONBOARDING_STEPS } from "./onboarding";
 
 describe("onboardingDecision", () => {
   it("opens on a fresh install and remembers that it was offered", () => {
@@ -52,5 +52,17 @@ describe("canContinue", () => {
     expect(canContinue("categories", 0, false)).toBe(true);
     expect(canContinue("notifications", 0, false)).toBe(true);
     expect(canContinue("agent", 0, false)).toBe(true);
+  });
+});
+
+describe("continueHint", () => {
+  it("says what a greyed-out Continue waits for", () => {
+    expect(continueHint("account", 0, true)).toBe("Add your account to continue.");
+    expect(continueHint("ai", 1, false)).toBe("Save your AI key to continue.");
+  });
+
+  it("is empty when Continue is available", () => {
+    expect(continueHint("account", 1, false)).toBeNull();
+    expect(continueHint("categories", 0, false)).toBeNull();
   });
 });

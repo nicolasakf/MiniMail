@@ -423,6 +423,9 @@ function AddAccountForm({
   /** With browser sign-in the address is only a hint; an app password needs it. */
   const emailOptional = provider === "outlook" || !showGmailPassword;
 
+  const submitPassword = () =>
+    void submit({ kind: "password", provider: "gmail", email: email.trim(), password }, "password");
+
   const oauthButton = (label: string, enabled: boolean, onClick: () => void) => (
     <Button disabled={!enabled || busy !== null} onClick={onClick}>
       {busy === "oauth" && <Loader2 className="animate-spin" />}
@@ -470,6 +473,7 @@ function AddAccountForm({
                 <PasswordFields
                   password={password}
                   onPasswordChange={setPassword}
+                  onSubmit={() => canSubmitPassword && submitPassword()}
                   hint={
                     <ol className="list-decimal space-y-1 pl-4">
                       <li>
@@ -498,11 +502,8 @@ function AddAccountForm({
                   }
                 />
                 <Button
-                  variant="secondary"
                   disabled={!canSubmitPassword}
-                  onClick={() =>
-                    void submit({ kind: "password", provider: "gmail", email: email.trim(), password }, "password")
-                  }
+                  onClick={submitPassword}
                 >
                   {busy === "password" && <Loader2 className="animate-spin" />}
                   Add with app password
@@ -573,10 +574,12 @@ function AddAccountForm({
 function PasswordFields({
   password,
   onPasswordChange,
+  onSubmit,
   hint,
 }: {
   password: string;
   onPasswordChange: (value: string) => void;
+  onSubmit: () => void;
   hint: React.ReactNode;
 }) {
   return (
@@ -588,6 +591,9 @@ function PasswordFields({
         autoComplete="off"
         value={password}
         onChange={(event) => onPasswordChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") onSubmit();
+        }}
       />
       <div className="text-xs text-muted-foreground">{hint}</div>
     </div>

@@ -121,6 +121,15 @@ describe("the command line", () => {
     expect(client.parseArgs(["draft"])).toEqual({ command: "draft", positional: [], flags: {} });
   });
 
+  it("reads `settings edit` as one command, while `settings` alone stays itself", () => {
+    expect(client.parseArgs(["settings", "edit", "--json", "{\"view\":{}}", "--dry-run"])).toEqual({
+      command: "settings edit",
+      positional: [],
+      flags: { json: "{\"view\":{}}", "dry-run": true },
+    });
+    expect(client.parseArgs(["settings", "--schema"])).toEqual({ command: "settings", positional: [], flags: { schema: true } });
+  });
+
   it("keeps every value of an option given twice, one per line", () => {
     expect(client.parseArgs(["draft", "new", "--attach", "a.pdf", "--attach", "b.pdf"]).flags).toEqual({ attach: "a.pdf\nb.pdf" });
   });
@@ -215,6 +224,13 @@ describe("the socket", () => {
     expect(answer.code).toBe(0);
     const echoed = JSON.parse(answer.stdout).echo;
     expect(echoed).toMatchObject({ command: "draft new", positional: [], flags: { body: "line one\nline two\n", attach: `${process.cwd()}/plan.pdf` } });
+  });
+
+  it("reads the JSON of a settings change from standard input when it is a dash", async () => {
+    await start();
+    const answer = await runWithInput(paths.launcher, ["settings", "edit", "--json", "-"], '{"view": {"unreadOnly": true}}');
+    expect(answer.code).toBe(0);
+    expect(JSON.parse(answer.stdout).echo).toMatchObject({ command: "settings edit", flags: { json: '{"view": {"unreadOnly": true}}' } });
   });
 
   it("exits 2 with the message on a mistake of the caller and 1 on anything else", async () => {

@@ -17,6 +17,7 @@ import { DEFAULT_UPDATE_SETTINGS, isUpdateBusy, updateButton, type UpdateSetting
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useOfflineSettings } from "@/hooks/use-offline-settings";
 import { useUpdateState } from "@/hooks/use-update-state";
 import { api } from "@/lib/api";
 import { FOLDER_STYLE } from "@/lib/folder-style";
@@ -24,6 +25,7 @@ import { toast } from "@/lib/toast";
 import { runUpdateStep } from "@/lib/updates";
 
 import { SettingsPageHeader, SettingsRow, SettingsSectionTitle, SettingsSegmentedField, SettingsSwitchField } from "./fields";
+import { OlderMailField } from "./older-mail-field";
 import { SettingsMultiTileField } from "./visual-fields";
 
 /** A whole number typed in a box, within `min` to `max`; null when it is not one. */
@@ -141,26 +143,11 @@ function UpdatesSection() {
 
 /** Choices most people never change: how much mail is kept ready on this computer, and looking for updates. */
 export function AdvancedTab() {
-  const [settings, setSettings] = useState<OfflineSettings | null>(null);
-
-  useEffect(() => {
-    api.offline
-      .settings()
-      .then(setSettings)
-      .catch(() => undefined); // expected: recorded by the main process
-  }, []);
+  // The same copy the older-mail switch and the setup guide change, so none of them undoes another's change.
+  const { settings, update } = useOfflineSettings();
 
   /** Saves a change at once; if it fails the saved value comes back and a toast says why. */
-  const save = async (next: OfflineSettings): Promise<void> => {
-    const before = settings;
-    setSettings(next);
-    try {
-      setSettings(await api.offline.setSettings(next));
-    } catch (error) {
-      setSettings(before);
-      toast.error(error instanceof Error ? error.message : String(error));
-    }
-  };
+  const save = (next: OfflineSettings): Promise<void> => update(() => next);
 
   const current = settings ?? DEFAULT_OFFLINE_SETTINGS;
   const ready = settings !== null;
@@ -175,6 +162,10 @@ export function AdvancedTab() {
   return (
     <div className="space-y-6">
       <SettingsPageHeader title="Advanced" />
+      <section className="space-y-3">
+        <SettingsSectionTitle title="Older mail" />
+        <OlderMailField id="download-older" />
+      </section>
       <section className="space-y-3">
         <SettingsSectionTitle
           title="Offline mail"

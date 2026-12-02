@@ -1,3 +1,4 @@
+import type { SettingsPatch } from "./cli-settings";
 import type { Contact, DraftAttachment, MailAction, MessageDetail, MessageSummary } from "./types";
 
 /**
@@ -55,6 +56,17 @@ export type ConfirmCard =
       newRecipients: string[];
       canAlways: boolean;
     }
+  | { action: "code"; sender: string; email: string; subject: string }
+  | {
+      action: "save-attachment";
+      sender: string;
+      email: string;
+      subject: string;
+      file: { filename: string; contentType: string; size: number; kind: string };
+      /** The receiving server could not verify the sender: the address may be forged. */
+      unverified: boolean;
+    }
+  | { action: "delete"; count: number; sample: { sender: string; subject: string }[]; search: string | null }
   | { action: "unsubscribe"; lists: { sender: string; email: string; messages: number }[]; skipped: number }
   | { action: "invitation"; answer: "accept" | "maybe" | "decline"; title: string; when: string | null; organizer: string | null; location: string | null };
 
@@ -95,8 +107,8 @@ export interface DraftInfo {
  * only has to act.
  */
 export type PageRequest =
-  /** Move, flag or pin these messages. */
-  | { kind: "mail"; action: MailAction; rows: MessageSummary[] }
+  /** Move, flag or pin these messages. `settleMs` is how long to wait for the server to take them all (a large change waits longer). */
+  | { kind: "mail"; action: MailAction; rows: MessageSummary[]; settleMs?: number }
   /** File conversations under a category (or none). `before` is where each is now, for the Undo. */
   | { kind: "category"; categoryId: string | null; threads: { key: string; before: string | null }[] }
   /**
@@ -126,6 +138,8 @@ export type PageRequest =
   | { kind: "draft"; op: "create"; compose: DraftCompose }
   | { kind: "draft"; op: "edit"; id: string; changes: DraftChanges }
   | { kind: "draft"; op: "delete"; id: string }
+  /** Change settings the way the Settings pages do. The main process has validated the patch against `settingsEditSchema`. */
+  | { kind: "settings"; patch: SettingsPatch }
   /** Ask the person, with a card in the app, before something that cannot be taken back. */
   | { kind: "confirm"; card: ConfirmCard; askId: number }
   /** Its card can no longer be answered: nobody did in time, or what it asked about is no longer wanted. */

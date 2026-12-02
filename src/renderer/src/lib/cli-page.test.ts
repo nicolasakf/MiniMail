@@ -71,6 +71,7 @@ let batchSerial = 0;
 const linksChanged = vi.fn();
 let count = 1;
 let settle: "applied" | "failed" | "undone" | "timeout" = "applied";
+const settleWaits: number[] = [];
 
 function deps(): import("./cli-page").PageDeps {
   return {
@@ -81,7 +82,10 @@ function deps(): import("./cli-page").PageDeps {
       undo.undoStack.push({ ref, label: `move (${ids.length})`, logged: true, run: () => undefined });
       return { batch: batchSerial, count, ref: count > 0 ? ref : undefined };
     },
-    settle: async () => settle,
+    settle: async (_batch, timeoutMs) => {
+      settleWaits.push(timeoutMs);
+      return settle;
+    },
     assignCategory: async (keys, categoryId) => (keys.length > 0 && categoryId !== "fail" ? "undo-category-test" : undefined),
     notifySettings: () => notify,
     updateNotify: async (change) => {
@@ -115,6 +119,7 @@ function deps(): import("./cli-page").PageDeps {
 beforeEach(() => {
   undo.undoStack.clear();
   performed.length = 0;
+  settleWaits.length = 0;
   count = 1;
   settle = "applied";
   notify = structuredClone(DEFAULT_NOTIFICATION_SETTINGS);
@@ -149,6 +154,60 @@ describe("mail commands", () => {
   it("pass on a server that refused", async () => {
     settle = "failed";
     expect(await page.handlePageRequest({ kind: "mail", action: "trash", rows: [mail("1")] }, deps())).toMatchObject({ outcome: "failed" });
+  });
+});
+
+describe("a large change", () => {
+  it("waits as long as the request says for the server to take every message, and 20 seconds otherwise", async () => {
+    const rows = [mail("1"), mail("2")];
+    await page.handlePageRequest({ kind: "mail", action: "archive", rows }, deps());
+    await page.handlePageRequest({ kind: "mail", action: "archive", rows, settleMs: 86_400_000 }, deps());
+    expect(settleWaits).toEqual([20_000, 86_400_000]);
+  });
+});
+
+describe("settings", () => {
+  const edit = (patch: import("@shared/cli-settings").SettingsPatch) => ({ kind: "settings" as const, patch });
+
+  it("changes shortcuts, says so once in the Log as the CLI, and one Undo gives them back", async () => {
+    const result = await page.handlePageRequest(edit({ shortcuts: { archive: { key: "e" }, trash: null } }), deps());
+    expect(result).toMatchObject({ outcome: "applied", count: 1, ref: expect.stringContaining("undo-settings") });
+    expect(saved.get("shortcuts")).toMatchObject({ archive: { key: "e" }, trash: null });
+    expect(recorded).toHaveBeenCalledTimes(1);
+    expect(recorded).toHaveBeenCalledWith("settings", "Changed a setting via CLI", "", expect.objectContaining({ context: "shortcuts" }));
+    undo.undoStack.undo(result.ref!);
+    expect(saved.get("shortcuts")).toEqual({});
+  });
+
+  it("changes the lists, the color mode and the notifications together, with one Undo for all of them", async () => {
+    const result = await page.handlePageRequest(
+      edit({ view: { unreadOnly: true, shownFolders: ["inbox", "archive"] }, appearance: { colorMode: "dark" }, notifications: { sound: false, whenOpen: "toast" } }),
+      deps(),
+    );
+    expect(result).toMatchObject({ outcome: "applied", count: 5 });
+    expect(saved.get("unreadOnly")).toBe(true);
+    expect(saved.get("shownFolders")).toEqual(["inbox", "archive"]);
+    expect(saved.get("theme")).toBe("dark");
+    expect(notify).toMatchObject({ sound: false, whenOpen: "toast", dockBadge: true });
+    expect(recorded).toHaveBeenCalledWith("settings", "Changed 5 settings via CLI", "", expect.objectContaining({ context: expect.stringContaining("view.unreadOnly") }));
+    undo.undoStack.undo(result.ref!);
+    await vi.waitFor(() => expect(notify).toMatchObject({ sound: true, whenOpen: "quiet" }));
+    expect(saved.get("unreadOnly")).toBe(false);
+    expect(saved.get("shownFolders")).toEqual(["inbox"]);
+    expect(saved.get("theme")).toBe("system");
+  });
+
+  it("gives the default back to a shortcut, and leaves alone what already is as asked", async () => {
+    await page.handlePageRequest(edit({ shortcuts: { archive: { key: "F9" } } }), deps());
+    expect(saved.get("shortcuts")).toEqual({ archive: { key: "F9" } });
+    expect(await page.handlePageRequest(edit({ shortcuts: { archive: "default" } }), deps())).toMatchObject({ outcome: "applied" });
+    expect(saved.get("shortcuts")).toEqual({});
+    expect(await page.handlePageRequest(edit({ shortcuts: { archive: "default" }, view: { unreadOnly: false }, notifications: { sound: true } }), deps())).toEqual({ outcome: "nothing", count: 0 });
+  });
+
+  it("waits for notification settings that have not loaded, instead of changing the rest", async () => {
+    notify = null;
+    await expect(page.handlePageRequest(edit({ notifications: { sound: false } }), deps())).rejects.toThrow(/have not loaded/);
   });
 });
 

@@ -163,4 +163,24 @@ describe("sender list", () => {
     expect(buildSenders([])).toEqual([]);
     expect(groupSendersByDomain([], [])).toEqual([]);
   });
+
+  it("gives a domain the company logo whenever one of its senders shows one", () => {
+    const logos = groupThreads([
+      // Bulk mail asks for the brand logo directly.
+      msg({ id: "a", from: { name: "News", email: "news@bulk.com" }, signal: "newsletter", authenticated: true, date: at(9) }),
+      // A person at a company: the sender's avatar falls back to the company logo, so the domain must too.
+      msg({ id: "b", from: { name: "Ana", email: "ana@acme.com" }, signal: "person", authenticated: true, date: at(10) }),
+      // A mailbox provider has no company logo.
+      msg({ id: "c", from: { name: "Cy", email: "cy@gmail.com" }, signal: "person", authenticated: true, date: at(11) }),
+      // Not authenticated: no logo at all.
+      msg({ id: "d", from: { name: "Di", email: "di@fake.org" }, signal: "person", authenticated: false, date: at(12) }),
+    ]);
+    const byDomain = Object.fromEntries(
+      groupSendersByDomain(buildSenders(logos), logos).map((g) => [g.domain, g.logo]),
+    );
+    expect(byDomain["bulk.com"]).toEqual({ kind: "brand", domain: "bulk.com" });
+    expect(byDomain["acme.com"]).toEqual({ kind: "brand", domain: "acme.com" });
+    expect(byDomain["gmail.com"]).toBeNull();
+    expect(byDomain["fake.org"]).toBeNull();
+  });
 });

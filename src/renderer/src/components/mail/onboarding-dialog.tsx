@@ -1,19 +1,20 @@
 import { useEffect, useState } from "react";
 
-import { Check, CircleAlert, TriangleAlert } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, TriangleAlert } from "lucide-react";
 
 import type { Account, AiStatus, Category, CategoryState } from "@shared/types";
 
 import { Button } from "@/components/ui/button";
 import { CliAllowField } from "@/components/settings/cli-tab";
 import { SettingsSwitchField } from "@/components/settings/fields";
+import { OlderMailField } from "@/components/settings/older-mail-field";
 import { SystemNotificationsNote } from "@/components/settings/system-notifications-note";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useCli } from "@/hooks/use-cli";
 import { useNotificationSettings } from "@/hooks/use-notification-settings";
 import { useSortEstimate } from "@/hooks/use-sort-estimate";
 import { api } from "@/lib/api";
-import { canContinue, firstOpenStep, ONBOARDING_STEPS, type OnboardingStepId } from "@/lib/onboarding";
+import { canContinue, continueHint, firstOpenStep, ONBOARDING_STEPS, type OnboardingStepId } from "@/lib/onboarding";
 import { requestTestNotification, testFailureText } from "@/lib/test-notification";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -60,7 +61,13 @@ function Stepper({ current }: { current: OnboardingStepId }) {
             >
               {done ? <Check className="size-3" /> : position + 1}
             </span>
-            <span className={cn("shrink-0 whitespace-nowrap", active ? "font-medium" : "hidden text-muted-foreground sm:inline")}>
+            {/* Only the current step shows its title: the others stay numbers, and keep their name for screen readers. */}
+            <span
+              className={cn(
+                "overflow-hidden whitespace-nowrap transition-[max-width,opacity] duration-200",
+                active ? "max-w-40 font-medium opacity-100" : "max-w-0 opacity-0",
+              )}
+            >
               {step.title}
             </span>
           </li>
@@ -122,6 +129,33 @@ function NotificationsStep({ allowed, onAllowedChange }: { allowed: boolean; onA
       </div>
       <SystemNotificationsNote />
     </div>
+  );
+}
+
+/**
+ * The Email step's Advanced section, closed until opened: whether the mail older than the newest messages of each
+ * folder downloads. It is the same switch as Settings, Advanced, and it is off until turned on.
+ */
+function EmailAdvanced() {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="space-y-3 edge-t pt-3" aria-label="Advanced">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls="onboarding-advanced"
+        onClick={() => setOpen((value) => !value)}
+        className="flex items-center gap-1.5 rounded-sm text-sm font-semibold outline-none"
+      >
+        <ChevronRight className={cn("size-4 text-muted-foreground transition-transform", open && "rotate-90")} />
+        Advanced
+      </button>
+      {open && (
+        <div id="onboarding-advanced" className="corner-squircle rounded-2xl plate-2 p-4">
+          <OlderMailField id="onboarding-older-mail" />
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -202,7 +236,7 @@ export function OnboardingDialog({
     <Dialog open={open}>
       <DialogContent
         hideCloseButton
-        className="flex h-[80vh] max-h-[640px] w-[90vw] max-w-2xl flex-col gap-0 overflow-hidden p-0"
+        className="flex h-[90vh] max-h-[840px] w-[90vw] max-w-2xl flex-col gap-0 overflow-hidden p-0"
         onEscapeKeyDown={(event) => event.preventDefault()}
         onInteractOutside={(event) => event.preventDefault()}
       >
@@ -223,6 +257,7 @@ export function OnboardingDialog({
                 Add the account whose mail you want here. You can add more accounts later.
               </StepIntro>
               <AccountsPanel startAdding accounts={accounts} onChanged={onAccountsChanged} />
+              <EmailAdvanced />
             </div>
           )}
 
@@ -304,6 +339,9 @@ export function OnboardingDialog({
               </Button>
             ) : (
               <>
+                {continueHint(step, accounts.length, keySaved) && (
+                  <span className="text-xs text-muted-foreground">{continueHint(step, accounts.length, keySaved)}</span>
+                )}
                 <Button type="button" variant="ghost" size="sm" disabled={unsavedCategories} onClick={() => next && setStep(next.id)}>
                   Skip step
                 </Button>

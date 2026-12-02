@@ -1,5 +1,6 @@
 import { ThemeProvider } from "next-themes";
 
+import { ColorModeBridge } from "@/components/color-mode-bridge";
 import { DetachedComposer } from "@/components/mail/detached-composer";
 import { MailApp } from "@/components/mail-app";
 import { UpdateToasts } from "@/components/update-toasts";
@@ -10,6 +11,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 export function App() {
   return (
     <ThemeProvider attribute="class" themes={["light", "dark"]} defaultTheme="system" enableSystem disableTransitionOnChange>
+      <ColorModeBridge />
       <TooltipProvider delayDuration={300}>
         {new URLSearchParams(window.location.search).has("composer") ? (
           <DetachedComposer />

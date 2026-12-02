@@ -332,7 +332,7 @@ describe("buildFocusedList", () => {
     expect(notifications).toMatchObject({ hasUnread: true, count: 2 });
     if (notifications?.type === "group") {
       expect(notifications.chips).toEqual([
-        { key: "ship@amazon.com", name: "Amazon", email: "ship@amazon.com", count: 2, unread: true, logo: null, threadId: "a1:n1", messageId: expect.any(String), date: expect.any(String) },
+        { key: "ship@amazon.com", name: "Amazon", email: "ship@amazon.com", count: 2, unread: true, logo: null, threadId: "a1:n1", messageId: expect.any(String), date: expect.any(String), folder: "inbox", accountId: "a1" },
       ]);
     }
   });

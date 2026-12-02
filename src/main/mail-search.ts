@@ -1,7 +1,7 @@
 import { parseSearch, isEmptySearch, matchesSearch, type SearchQuery } from "@shared/search-query";
 import { scoreMessage } from "@shared/search-rank";
 import { parseMessageId } from "@shared/ids";
-import { htmlToText } from "@shared/verification-code";
+import { extractVerificationCode, htmlToText } from "@shared/verification-code";
 import type { MailFolder, MessageSummary, SearchResponse } from "@shared/types";
 
 import type { BodyStore } from "./body-store";
@@ -31,6 +31,34 @@ export interface SearchScope {
 /** Rows given their category per turn of the event loop. */
 const LABEL_BATCH = 500;
 
+/** What a read of stored mail looked at: how many messages, and the date of the oldest (ms), or null for none. */
+export interface StoredScope {
+  stored: number;
+  oldest: number | null;
+}
+
+/** The scope of these rows. */
+export function scopeOf(rows: readonly MessageSummary[]): StoredScope {
+  let oldest: number | null = null;
+  for (const row of rows) {
+    const time = Date.parse(row.date);
+    if (Number.isFinite(time) && (oldest === null || time < oldest)) oldest = time;
+  }
+  return { stored: rows.length, oldest };
+}
+
+/** What the CLI asks of the stored mail: everything that matches, however many and however old. */
+export interface FindScope {
+  query: string;
+  folders: readonly MailFolder[];
+  accounts: readonly { id: string; name: string }[];
+  categories?: SearchScope["categories"];
+  /** Whether a row is priority mail, for `is:priority`. Without it the filter is dropped, as in the page's search. */
+  priority?: (row: MessageSummary) => boolean;
+  /** The person allowed sign-in codes through: the saved text of mail that carries one is matched on like any other. */
+  showCodes?: boolean;
+}
+
 const textKey = (account: string, folder: string, native: string): string =>
   `${account}\u0000${folder === "pinned" ? "inbox" : folder}\u0000${native}`;
 const byNewest = (a: MessageSummary, b: MessageSummary): number => Date.parse(b.date) - Date.parse(a.date);
@@ -39,12 +67,13 @@ const byNewest = (a: MessageSummary, b: MessageSummary): number => Date.parse(b.
  * `is:priority` needs a list only the page has, so it is left to it, and so is `category:` when no
  * categories are given: dropping them here only widens what comes back.
  */
-function withoutPageFilters(query: SearchQuery, categories: boolean): SearchQuery {
+function withoutPageFilters(query: SearchQuery, categories: boolean, priority = false): SearchQuery {
   return {
     words: query.words,
     filters: query.filters.flatMap((filter) => {
       if (filter.field === "category" && !categories) return [];
       if (filter.field !== "is") return [filter];
+      if (priority) return [filter];
       const values = filter.values.filter((value) => value !== "priority");
       return values.length === filter.values.length ? [filter] : [];
     }),
@@ -66,7 +95,7 @@ async function labelled(rows: MessageSummary[], label: (rows: readonly MessageSu
  * comparing with what the store holds at each search.
  */
 export class MailSearch {
-  private readonly texts = new Map<string, { saved: number; text: string }>();
+  private readonly texts = new Map<string, { saved: number; text: string; code: boolean }>();
   private size = 0;
   private indexing: Promise<void> | null = null;
 
@@ -101,9 +130,11 @@ export class MailSearch {
       if (this.size >= TEXT_IN_ALL) break;
       const body = bodies.peek(entry.account, entry.folder, entry.native);
       if (body) {
-        const text = (body.text?.trim() ? body.text : htmlToText(body.html ?? "")).slice(0, TEXT_PER_MESSAGE).toLowerCase();
+        const shown = (body.text?.trim() ? body.text : htmlToText(body.html ?? "")).slice(0, TEXT_PER_MESSAGE);
+        const text = shown.toLowerCase();
         this.size += text.length - (held?.text.length ?? 0);
-        this.texts.set(key, { saved: entry.saved, text });
+        // Whether the text carries a sign-in code, so the CLI's search never matches on it (see `find`).
+        this.texts.set(key, { saved: entry.saved, text, code: extractVerificationCode({ subject: "", text: shown }) !== null });
       }
       if (++read % TEXT_BATCH === 0) await new Promise<void>((resolve) => setImmediate(resolve));
     }
@@ -111,7 +142,7 @@ export class MailSearch {
 
   async search({ query, folders, accounts, categories }: SearchScope): Promise<SearchResponse> {
     const parsed = withoutPageFilters(parseSearch(query), categories !== undefined);
-    if (isEmptySearch(parseSearch(query))) return { messages: [], related: [] };
+    if (isEmptySearch(parseSearch(query))) return { messages: [], related: [], capped: false };
     void this.indexText();
     const names = new Map(accounts.map((account) => [account.id, account.name]));
     const ids = accounts.map((account) => account.id);
@@ -123,8 +154,9 @@ export class MailSearch {
     let stored = await this.rows.all(ids, folders);
     if (categories && parsed.filters.some((filter) => filter.field === "category")) stored = await labelled(stored, categories.label);
     const matched = stored.filter((row) => matchesSearch(row, parsed, lookups)).sort(byNewest);
+    const capped = matched.length > MAX_RESULTS;
     let messages = matched.slice(0, MAX_RESULTS);
-    if (matched.length > MAX_RESULTS && parsed.words.length > 0) {
+    if (capped && parsed.words.length > 0) {
       const best = matched
         .slice(MAX_RESULTS)
         .map((row) => ({ row, score: scoreMessage(row, parsed.words) }))
@@ -138,6 +170,31 @@ export class MailSearch {
     const found = new Set(messages.map((row) => row.id));
     const others = await this.rows.all(ids, [...new Set<MailFolder>([...folders, "inbox", "archive", "sent"])]);
     const related = others.filter((row) => threads.has(conversation(row)) && !found.has(row.id));
-    return { messages, related };
+    return { messages, related, capped };
+  }
+
+  /**
+   * Every stored message that matches, newest first, with no cap, for the CLI. `is:priority` is answered from
+   * `priority`. The saved text of a message that carries a sign-in code is never matched on, so a search cannot find
+   * a code one digit at a time (the row's own fields are screened by the caller).
+   */
+  async find({ query, folders, accounts, categories, priority, showCodes }: FindScope): Promise<{ messages: MessageSummary[]; scope: StoredScope }> {
+    const asked = parseSearch(query);
+    if (isEmptySearch(asked)) return { messages: [], scope: { stored: 0, oldest: null } };
+    const parsed = withoutPageFilters(asked, categories !== undefined, priority !== undefined);
+    void this.indexText();
+    const names = new Map(accounts.map((account) => [account.id, account.name]));
+    const lookups = {
+      categoryName: categories?.name,
+      accountNames: (accountId: string) => names.get(accountId) ?? "",
+      isPriority: priority,
+      textOf: (message: MessageSummary) => {
+        const held = this.texts.get(textKey(message.accountId, message.folder, parseMessageId(message.id)?.nativeId ?? ""));
+        return held && (showCodes === true || !held.code) ? held.text : "";
+      },
+    };
+    let stored = await this.rows.all(accounts.map((account) => account.id), folders);
+    if (categories && parsed.filters.some((filter) => filter.field === "category")) stored = await labelled(stored, categories.label);
+    return { messages: stored.filter((row) => matchesSearch(row, parsed, lookups)).sort(byNewest), scope: scopeOf(stored) };
   }
 }

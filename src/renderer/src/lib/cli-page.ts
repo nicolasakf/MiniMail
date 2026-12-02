@@ -2,6 +2,7 @@ import { isBlockedEntry, type BlockKind } from "@shared/blocklist";
 import type { ConfirmCard, ConfirmDecision, DraftChanges, DraftCompose, DraftInfo, PageRequest, PageResult, UnsubscribeOutcome } from "@shared/cli-page";
 import type { NotificationSettings } from "@shared/notifications";
 import type { PriorityKind } from "@shared/priority";
+import { shortcutsAfter } from "@shared/cli-settings";
 import { groupThreads } from "@shared/threads";
 import type { Account, DraftAttachment, MailAction, MessageSummary, SavedDraft } from "@shared/types";
 
@@ -11,7 +12,9 @@ import { buildReplySeed, loadForwardFiles, newMessageSeed, withForwardFiles } fr
 import { attachmentProblem } from "@/lib/composer-state";
 import { countedTargets, recordAction, recordInfo } from "@/lib/events";
 import { mutedCheck, withMute } from "@/lib/mute";
+import { applyColorMode, currentColorMode } from "@/lib/color-mode";
 import { setBlockedClearingPriority, setPriority } from "@/lib/priority";
+import { savedPref, savePref } from "@/lib/saved-prefs";
 import { mergeConversations, splitConversations, type LinkDeps } from "@/lib/thread-links";
 import { newUndoRef, undoStack } from "@/lib/undo-stack";
 
@@ -110,6 +113,72 @@ async function split(request: Extract<PageRequest, { kind: "split" }>, deps: Pag
   return outcome.status === "done" ? { outcome: "applied", count: outcome.count, ref: outcome.ref } : NOTHING;
 }
 
+/**
+ * Changes the settings of a patch the way the Settings pages do, each through the page's own setter, and records one
+ * Log row "via CLI" with one Undo that puts every one of them back. What is already as asked is left alone.
+ */
+async function applySettings(request: Extract<PageRequest, { kind: "settings" }>, deps: PageDeps): Promise<PageResult> {
+  const { patch } = request;
+  const undos: (() => void | Promise<void>)[] = [];
+  const touched: string[] = [];
+  const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+  if (patch.shortcuts) {
+    const before = savedPref("shortcuts");
+    const next = shortcutsAfter(before, patch.shortcuts);
+    if (!same(before, next)) {
+      savePref("shortcuts", next);
+      undos.push(() => savePref("shortcuts", before));
+      touched.push("shortcuts");
+    }
+  }
+  if (patch.view) {
+    for (const key of ["view", "unreadOnly", "shownFolders"] as const) {
+      const wanted = patch.view[key];
+      const before = savedPref(key);
+      if (wanted === undefined || same(before, wanted)) continue;
+      savePref(key, wanted as never);
+      undos.push(() => savePref(key, before as never));
+      touched.push(`view.${key}`);
+    }
+  }
+  if (patch.appearance?.colorMode !== undefined) {
+    const before = currentColorMode();
+    if (before !== patch.appearance.colorMode) {
+      applyColorMode(patch.appearance.colorMode);
+      undos.push(() => applyColorMode(before));
+      touched.push("appearance.colorMode");
+    }
+  }
+  if (patch.notifications) {
+    const current = deps.notifySettings();
+    if (!current) throw new Error("The notification settings have not loaded yet. Try again in a moment.");
+    const given = patch.notifications as Record<string, unknown>;
+    const keys = Object.keys(given).filter((key) => !same((current as unknown as Record<string, unknown>)[key], given[key]));
+    if (keys.length > 0) {
+      const before = Object.fromEntries(keys.map((key) => [key, (current as unknown as Record<string, unknown>)[key]]));
+      await deps.updateNotify((now) => ({ ...now, ...Object.fromEntries(keys.map((key) => [key, given[key]])) }));
+      undos.push(() => deps.updateNotify((now) => ({ ...now, ...before })));
+      touched.push(...keys.map((key) => `notifications.${key}`));
+    }
+  }
+
+  if (touched.length === 0) return NOTHING;
+  const title = `Changed ${touched.length === 1 ? "a setting" : `${touched.length} settings`} via ${VIA}`;
+  const ref = newUndoRef("settings");
+  const context = touched.join(", ");
+  recordAction("settings", title, "", { context, ref });
+  undoStack.push({
+    ref,
+    label: title,
+    context,
+    run: () => {
+      for (const undo of undos.slice().reverse()) void undo();
+    },
+  });
+  return { outcome: "applied", count: touched.length, ref };
+}
+
 function infoOf(draft: SavedDraft): DraftInfo {
   return {
     id: draft.id,
@@ -203,7 +272,7 @@ export async function handlePageRequest(request: PageRequest, deps: PageDeps): P
     case "mail": {
       const { batch, count, ref } = deps.perform(request.action, request.rows.map((row) => row.id), request.rows, { via: VIA });
       if (count === 0) return NOTHING;
-      return { outcome: await deps.settle(batch, SETTLE_MS), count, ref };
+      return { outcome: await deps.settle(batch, request.settleMs ?? SETTLE_MS), count, ref };
     }
     case "category": {
       const changed = request.threads.filter((thread) => thread.before !== request.categoryId);
@@ -222,6 +291,8 @@ export async function handlePageRequest(request: PageRequest, deps: PageDeps): P
       const { applied, ref } = setPriority(request.entry as PriorityKind, request.values, request.on, { via: VIA });
       return applied === 0 ? NOTHING : { outcome: "applied", count: applied, ref };
     }
+    case "settings":
+      return applySettings(request, deps);
     case "merge":
       return merge(request, deps);
     case "split":

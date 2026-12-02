@@ -114,6 +114,105 @@ describe("HistorySync", () => {
   });
 });
 
+describe("with older mail turned off", () => {
+  /** A provider that records what it is asked for; `onFill` runs inside a folder's download. */
+  function recording(onFill: (folder: MailFolder, control: HistoryControl) => void = () => undefined) {
+    const calls = { listed: [] as MailFolder[], filled: [] as MailFolder[], previewed: 0 };
+    const value = {
+      list: async (folder: MailFolder) => {
+        calls.listed.push(folder);
+        return [];
+      },
+      fillHistory: async (folder: MailFolder, control: HistoryControl) => {
+        calls.filled.push(folder);
+        onFill(folder, control);
+      },
+      previewsMissing: async () => ["1", "2", "3"],
+      fillPreviews: async (_folder: MailFolder, nativeIds: string[]) => {
+        calls.previewed += nativeIds.length;
+        return nativeIds.length;
+      },
+    } as unknown as MailProvider;
+    return { value, calls };
+  }
+
+  it("still lists the newest mail of every folder, but asks for no older mail and no previews", async () => {
+    const { value, calls } = recording();
+    const sync = new HistorySync(() => [{ id: "a", provider: value }], () => true, undefined, () => false);
+    await sync.run();
+    await sync.previewsSettled();
+    sync.stop();
+
+    expect(calls.listed).toEqual(HISTORY_FOLDERS);
+    expect(calls.filled).toEqual([]);
+    expect(calls.previewed).toBe(0);
+    expect(sync.state()).toEqual({ accounts: [] });
+  });
+
+  it("counts as complete, so a sort that reaches back ends with what is stored instead of waiting for mail that is not coming", async () => {
+    const { value } = recording();
+    const sync = new HistorySync(() => [{ id: "a", provider: value }], () => true, undefined, () => false);
+    await sync.run();
+    sync.stop();
+    expect(sync.complete("a")).toBe(true);
+  });
+
+  it("does not take a run that left older mail out for a download in full once it is turned on again", async () => {
+    let on = false;
+    const { value, calls } = recording();
+    const sync = new HistorySync(() => [{ id: "a", provider: value }], () => true, undefined, () => on);
+
+    await sync.run();
+    on = true;
+    expect(sync.complete("a")).toBe(false);
+
+    await sync.run();
+    expect(calls.filled).toEqual(HISTORY_FOLDERS);
+    expect(sync.complete("a")).toBe(true);
+    sync.stop();
+  });
+
+  it("stops where it is when turned off in the middle, without trying again later", async () => {
+    vi.useFakeTimers();
+    let on = true;
+    const { value, calls } = recording((folder, control) => {
+      if (folder !== "inbox") return;
+      on = false;
+      expect(control.keepGoing()).toBe(false);
+    });
+    const sync = new HistorySync(() => [{ id: "a", provider: value }], () => true, undefined, () => on);
+    await sync.run();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    sync.stop();
+    vi.useRealTimers();
+
+    // The inbox was cut short; the other folders were listed and left alone, and no retry was scheduled for the rest.
+    expect(calls.filled).toEqual(["inbox"]);
+    expect(calls.listed).toEqual(HISTORY_FOLDERS);
+    expect(sync.complete("a")).toBe(true);
+  });
+
+  it("stops downloading previews when turned off, and asks for no more", async () => {
+    let on = true;
+    const asked: number[] = [];
+    const value = {
+      list: async () => [],
+      fillHistory: async () => undefined,
+      previewsMissing: async (folder: MailFolder) => (folder === "inbox" ? Array.from({ length: PREVIEW_BATCH * 3 }, (_, index) => `${index + 1}`) : []),
+      fillPreviews: async (_folder: MailFolder, nativeIds: string[]) => {
+        asked.push(nativeIds.length);
+        on = false;
+        return nativeIds.length;
+      },
+    } as unknown as MailProvider;
+    const sync = new HistorySync(() => [{ id: "a", provider: value }], () => true, undefined, () => on);
+    await sync.run();
+    await sync.previewsSettled();
+    sync.stop();
+    expect(asked).toEqual([PREVIEW_BATCH]);
+  });
+});
+
 describe("previews of older mail", () => {
   /** A provider whose inbox has `count` messages saved without a preview; `fail` may refuse a batch. */
   function withMissing(count: number, fail: () => Error | undefined = () => undefined) {

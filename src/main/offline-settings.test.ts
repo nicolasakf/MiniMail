@@ -27,29 +27,29 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-const open = () => new OfflineSettingsStore(sectionAt(file, "offline"));
-const custom: OfflineSettings = { prefetch: false, folders: ["inbox", "archive"], limit: "size", lookbackDays: 90, maxMegabytes: 2048 };
+const open = (existingInstall = false) => new OfflineSettingsStore(sectionAt(file, "offline"), { existingInstall });
+const custom: OfflineSettings = { downloadOlder: true, prefetch: false, folders: ["inbox", "archive"], limit: "size", lookbackDays: 90, maxMegabytes: 2048 };
 
 describe("OfflineSettingsStore", () => {
-  it("starts with the Inbox downloaded ahead of time for the last 30 days", () => {
-    expect(open().get()).toEqual({ prefetch: true, folders: ["inbox"], limit: "days", lookbackDays: 30, maxMegabytes: 512 });
+  it("starts with the Inbox downloaded ahead of time for the last 30 days, and no older mail", () => {
+    expect(open().get()).toEqual({ downloadOlder: false, prefetch: true, folders: ["inbox"], limit: "days", lookbackDays: 30, maxMegabytes: 512 });
   });
 
   it("saves a change in its own section, with its version, and reads it back after a restart", () => {
     open().set(custom);
-    expect(savedSection(file, "offline")).toEqual({ version: 2, ...custom });
+    expect(savedSection(file, "offline")).toEqual({ version: 3, ...custom });
     expect(open().get()).toEqual(custom);
   });
 
-  it("upgrades a version 1 section, which had only the switch and the look-back, keeping what it had", () => {
+  it("upgrades a version 1 section, which had only the switch and the look-back, keeping what it had (older mail included)", () => {
     seedSection(file, "offline", { prefetch: false, lookbackDays: 90 });
-    expect(open().get()).toEqual({ prefetch: false, folders: ["inbox"], limit: "days", lookbackDays: 90, maxMegabytes: 512 });
+    expect(open().get()).toEqual({ downloadOlder: true, prefetch: false, folders: ["inbox"], limit: "days", lookbackDays: 90, maxMegabytes: 512 });
     expect(reported).toEqual([]);
   });
 
   it("upgrades a version 1 section that names its version too", () => {
     seedSection(file, "offline", { version: 1, prefetch: true, lookbackDays: 7 });
-    expect(open().get()).toMatchObject({ prefetch: true, folders: ["inbox"], limit: "days", lookbackDays: 7 });
+    expect(open().get()).toMatchObject({ downloadOlder: true, prefetch: true, folders: ["inbox"], limit: "days", lookbackDays: 7 });
   });
 
   it("writes the upgraded section the next time something is saved, never before", () => {
@@ -57,12 +57,53 @@ describe("OfflineSettingsStore", () => {
     const store = open();
     expect(savedSection(file, "offline")).toEqual({ prefetch: true, lookbackDays: 7 });
     store.set({ ...store.get(), folders: ["inbox", "spam"] });
-    expect(savedSection(file, "offline")).toMatchObject({ version: 2, lookbackDays: 7, folders: ["inbox", "spam"] });
+    expect(savedSection(file, "offline")).toMatchObject({ version: 3, downloadOlder: true, lookbackDays: 7, folders: ["inbox", "spam"] });
   });
 
   it("keeps the choices a section has and fills in the rest", () => {
-    seedSection(file, "offline", { version: 2, lookbackDays: 7 });
+    seedSection(file, "offline", { version: 3, lookbackDays: 7 });
     expect(open().get()).toEqual({ ...DEFAULT_OFFLINE_SETTINGS, lookbackDays: 7 });
+  });
+
+  describe("downloading older mail", () => {
+    it("keeps downloading it for a version 2 section, which had no way to turn it off", () => {
+      seedSection(file, "offline", { version: 2, prefetch: true, folders: ["inbox", "spam"], limit: "size", lookbackDays: 30, maxMegabytes: 100 });
+      expect(open().get()).toEqual({ downloadOlder: true, prefetch: true, folders: ["inbox", "spam"], limit: "size", lookbackDays: 30, maxMegabytes: 100 });
+      expect(reported).toEqual([]);
+    });
+
+    it("keeps a version 3 section's choice, on or off, whatever the install", () => {
+      seedSection(file, "offline", { version: 3, ...custom, downloadOlder: false });
+      expect(open(true).get().downloadOlder).toBe(false);
+      seedSection(file, "offline", { version: 3, ...custom, downloadOlder: true });
+      expect(open(false).get().downloadOlder).toBe(true);
+    });
+
+    it("is off on a fresh install and writes nothing until a choice is made", () => {
+      expect(open(false).get().downloadOlder).toBe(false);
+      expect(() => savedSection(file, "offline")).toThrow();
+    });
+
+    it("is on for an install that already has accounts and no saved section, and writes that down", () => {
+      expect(open(true).get()).toEqual({ ...DEFAULT_OFFLINE_SETTINGS, downloadOlder: true });
+      expect(savedSection(file, "offline")).toEqual({ version: 3, ...DEFAULT_OFFLINE_SETTINGS, downloadOlder: true });
+      // The account can go later: the choice stays what it was.
+      expect(open(false).get().downloadOlder).toBe(true);
+    });
+
+    it("stays on for an install with accounts whose section cannot be used", () => {
+      seedSection(file, "offline", { prefetch: true, lookbackDays: 100000 });
+      expect(open(true).get()).toEqual({ ...DEFAULT_OFFLINE_SETTINGS, downloadOlder: true });
+      expect(reported).toEqual(["The offline settings were invalid; using defaults"]);
+    });
+
+    it("turning it off only changes the choice: the other settings and the file stay as they were", () => {
+      const store = open(true);
+      const before = store.get();
+      store.set({ ...before, downloadOlder: false });
+      expect(store.get()).toEqual({ ...before, downloadOlder: false });
+      expect(savedSection(file, "offline")).toEqual({ version: 3, ...before, downloadOlder: false });
+    });
   });
 
   it("uses the defaults, and says so, when what is saved is out of range", () => {
@@ -72,7 +113,7 @@ describe("OfflineSettingsStore", () => {
   });
 
   it("leaves a section from a newer version alone: defaults, and a change is refused", () => {
-    const newer = { version: 3, prefetch: false, folders: ["inbox"], limit: "days", lookbackDays: 5, maxMegabytes: 512, somethingNew: true };
+    const newer = { version: 4, downloadOlder: true, prefetch: false, folders: ["inbox"], limit: "days", lookbackDays: 5, maxMegabytes: 512, somethingNew: true };
     seedSection(file, "offline", newer);
     const store = open();
     expect(store.get()).toEqual(DEFAULT_OFFLINE_SETTINGS);
@@ -89,6 +130,13 @@ describe("OfflineSettingsStore", () => {
 });
 
 describe("offlineSettingsSchema", () => {
+  it("needs the older-mail choice to be a yes or a no", () => {
+    expect(offlineSettingsSchema.safeParse({ ...DEFAULT_OFFLINE_SETTINGS, downloadOlder: true }).success).toBe(true);
+    for (const downloadOlder of [undefined, "yes", 1, null]) {
+      expect(offlineSettingsSchema.safeParse({ ...DEFAULT_OFFLINE_SETTINGS, downloadOlder }).success).toBe(false);
+    }
+  });
+
   it("refuses a look-back that is not a whole number of days in range", () => {
     for (const lookbackDays of [0, -3, 1.5, 366, Number.NaN]) {
       expect(offlineSettingsSchema.safeParse({ ...DEFAULT_OFFLINE_SETTINGS, lookbackDays }).success).toBe(false);

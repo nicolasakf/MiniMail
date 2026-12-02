@@ -1073,14 +1073,12 @@ function demoFile(messages: MessageDetail[], messageId: string, attachmentId: st
   };
 }
 
-/** The event journal without a main process: kept in memory, with a few sample rows to look at. */
+/** The event journal without a main process: kept in memory, with a sample row to look at (no errors, so the demo's Log button shows none). */
 function demoEvents(): MiniMailApi["events"] {
   const listeners = new Set<(events: AppEvent[]) => void>();
   const at = Date.now();
   let serial = at;
   const sample: AppEvent[] = [
-    { id: at - 3, at: at - 60_000, lastAt: at - 60_000, repeats: 1, level: "error", area: "sorting", title: "Could not sort an email", detail: "The Vercel AI Gateway is rate limiting requests; MiniMail will retry shortly.", context: "Open source night by Harbor Meetup" },
-    { id: at - 2, at: at - 120_000, lastAt: at - 30_000, repeats: 4, level: "error", area: "sync", title: "Could not sync Outlook", detail: "The operation was aborted due to timeout" },
     { id: at - 1, at: at - 180_000, lastAt: at - 180_000, repeats: 1, level: "action", area: "mail", title: "Archived a conversation", detail: "", context: "Your receipt from Acme" },
   ];
   let events = sample.sort((a, b) => b.id - a.id);
@@ -1388,7 +1386,7 @@ export function createDemoApi(): MiniMailApi {
       async search({ query, folders, accountIds = [] }) {
         await wait(60);
         const search = parseSearch(query);
-        if (isEmptySearch(search)) return { messages: [], related: [] };
+        if (isEmptySearch(search)) return { messages: [], related: [], capped: false };
         // `category:` and `is:priority` are the page's to apply, as with the real search.
         const filters = search.filters.filter((filter) => filter.field !== "category" && !(filter.field === "is" && filter.values.includes("priority")));
         const rows = messages
@@ -1401,7 +1399,7 @@ export function createDemoApi(): MiniMailApi {
           )
           .map((message) => ({ ...summarize(message), categoryId: demoCategoryId(message, categories) }))
           .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
-        return { messages: rows, related: [] };
+        return { messages: rows, related: [], capped: false };
       },
       async older({ folders, accountIds = [], reached, extend }) {
         await wait(150);

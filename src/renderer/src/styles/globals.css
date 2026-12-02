@@ -198,6 +198,8 @@ body,
     --raise-1: 2.83px 2.83px 3px rgb(var(--shade-rgb) / calc(.28 * var(--sa))), 0.85px 0.85px 1px rgb(var(--shade-rgb) / calc(.24 * var(--sa))), inset 0.71px 0.71px 0 rgb(var(--lite-rgb) / calc(.9 * var(--la))), inset -0.85px -0.85px 2px rgb(var(--shade-rgb) / calc(.14 * var(--sa)));
     --raise-2: 1.98px 1.98px 2.1px rgb(var(--shade-rgb) / calc(.28 * var(--sa))), 0.59px 0.59px 1px rgb(var(--shade-rgb) / calc(.24 * var(--sa))), inset 0.71px 0.71px 0 rgb(var(--lite-rgb) / calc(.9 * var(--la))), inset -0.85px -0.85px 2px rgb(var(--shade-rgb) / calc(.14 * var(--sa)));
     --raise-3: 1.41px 1.41px 1.5px rgb(var(--shade-rgb) / calc(.28 * var(--sa))), 0.42px 0.42px 1px rgb(var(--shade-rgb) / calc(.24 * var(--sa))), inset 0.71px 0.71px 0 rgb(var(--lite-rgb) / calc(.9 * var(--la))), inset -0.85px -0.85px 2px rgb(var(--shade-rgb) / calc(.14 * var(--sa)));
+    /* Level 3 without the inset edges: for a picture that fills its tile, where the inset highlight would show in its transparent corners. */
+    --raise-3-out: 1.41px 1.41px 1.5px rgb(var(--shade-rgb) / calc(.28 * var(--sa))), 0.42px 0.42px 1px rgb(var(--shade-rgb) / calc(.24 * var(--sa)));
     --pressed: inset 0.99px 0.99px 0.88px rgb(var(--shade-rgb) / calc(.42 * var(--sa))), inset -0.59px -0.59px 0.53px rgb(var(--lite-rgb) / calc(.9 * var(--la))), inset 0 0 1.22px rgb(var(--shade-rgb) / calc(.12 * var(--sa)));
     /* An icon raised on its own, with no plate under it (`icon-toggle`): it casts the shape of its strokes. */
     --raise-icon: drop-shadow(1.2px 1.2px 1px rgb(var(--shade-rgb) / calc(.5 * var(--sa)))) drop-shadow(-0.6px -0.6px 0 rgb(var(--lite-rgb) / calc(.9 * var(--la))));

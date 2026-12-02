@@ -1,7 +1,7 @@
 import { iconFor } from "./categories";
 import { logoRequestFor, type LogoRequest } from "./logos";
-import type { Thread } from "./threads";
-import type { Category } from "./types";
+import { conversationFolder, type Thread } from "./threads";
+import type { Category, MailFolder } from "./types";
 
 /** Key of the collapsible "Pinned" heading, between the category rows and the date sections. */
 export const PINNED_SECTION = "section:pinned";
@@ -26,6 +26,10 @@ export interface SenderChip {
   /** That conversation's latest message and its date, for what a card shows about it (a code). */
   messageId: string;
   date: string;
+  /** The folder that conversation is in (`conversationFolder`): Archive, Trash and Spam are marked on the chip. */
+  folder: MailFolder;
+  /** The account that conversation belongs to, to look up its muted senders. */
+  accountId: string;
 }
 
 /** A category row of the Focused List. */
@@ -181,6 +185,8 @@ function buildChips(threads: readonly Thread[]): SenderChip[] {
         threadId: thread.id,
         messageId: thread.latest.id,
         date: thread.latest.date,
+        folder: conversationFolder(thread),
+        accountId: thread.accountId,
       });
     }
   }

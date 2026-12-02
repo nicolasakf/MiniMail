@@ -277,6 +277,7 @@ export function MailApp() {
     actionVersion,
     actionChanged,
     foundRows,
+    searchCapped,
     related,
     older,
     reviseElsewhere,
@@ -2609,6 +2610,7 @@ export function MailApp() {
     shownFolders: inDrill ? drillShown : folder === "inbox" ? shownFolders : null,
     onToggleFolder: inDrill ? toggleDrillFolder : toggleShownFolder,
     hiddenMatches,
+    results: isEmptySearch(parseSearch(query)) ? null : { count: threads.length, capped: searchCapped },
     searchOpen,
     onSearchOpenChange: setSearchOpen,
     query,
@@ -2770,6 +2772,7 @@ export function MailApp() {
         onOpenDashboard={openDashboard}
         accounts={accounts}
         onNavigate={navigateFolder}
+        drafts={savedDrafts.length}
         onOpenSettings={() => setSettingsDialog({ open: true, tab: "appearance", adding: false })}
         aiOff={ai !== null && !ai.configured}
         sorting={ai?.pending ?? 0}

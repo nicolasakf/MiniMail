@@ -44,3 +44,9 @@ export function canContinue(step: OnboardingStepId, accountCount: number, keySav
   if (step === "ai") return keySaved;
   return true;
 }
+
+/** What a greyed-out "Continue" is waiting for, in words; null when it is available. */
+export function continueHint(step: OnboardingStepId, accountCount: number, keySaved: boolean): string | null {
+  if (canContinue(step, accountCount, keySaved)) return null;
+  return step === "account" ? "Add your account to continue." : "Save your AI key to continue.";
+}

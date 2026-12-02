@@ -1,5 +1,5 @@
 import { senderDomain } from "./categories";
-import { logoRequestFor, type LogoRequest } from "./logos";
+import { brandFallbackFor, logoRequestFor, type LogoRequest } from "./logos";
 import type { MessageSummary } from "./types";
 
 /**
@@ -58,7 +58,7 @@ export interface TimeBucket {
   categories: Map<string | null, number>;
 }
 
-export type TimeUnit = "hour" | "day" | "month";
+export type TimeUnit = "hour" | "day" | "week" | "month";
 
 export interface SenderStat {
   /** The address in lower case. */
@@ -131,8 +131,8 @@ export interface DashboardStats {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** The months of the "12 months" range, the current one included. */
-const LONG_RANGE_MONTHS = 12;
+/** The weekly bars of the "12 months" range (52 weeks, the current one included). */
+const YEAR_WEEKS = 52;
 
 /** Local midnight of the given time. */
 export function startOfDay(time: number): number {
@@ -152,6 +152,11 @@ export function weekdayOf(time: number): number {
   return (new Date(time).getDay() + 6) % 7;
 }
 
+/** Local midnight of the Monday of the week holding `time`. */
+export function startOfWeek(time: number): number {
+  return addDays(time, -weekdayOf(time));
+}
+
 /** The first moment included in a range, or -Infinity for "all". */
 export function rangeStart(range: DashboardRange, now: number): number {
   switch (range) {
@@ -161,10 +166,9 @@ export function rangeStart(range: DashboardRange, now: number): number {
       return addDays(now, -6);
     case "30d":
       return addDays(now, -29);
-    case "12m": {
-      const date = new Date(now);
-      return new Date(date.getFullYear(), date.getMonth() - (LONG_RANGE_MONTHS - 1), 1).getTime();
-    }
+    case "12m":
+      // Whole weeks, Monday first, so that the first bar is not a partial one.
+      return addDays(startOfWeek(now), -(YEAR_WEEKS - 1) * 7);
     case "all":
       return Number.NEGATIVE_INFINITY;
   }
@@ -292,12 +296,20 @@ export function timelineBuckets(
     }
     return { unit: "day", buckets };
   }
-  // 12 months and All: one bucket per month; All starts at the earliest message's month (six at least).
+  if (range === "12m") {
+    const first = rangeStart("12m", now);
+    const buckets: TimeBucket[] = [];
+    for (let week = 0; week < YEAR_WEEKS; week += 1) {
+      buckets.push({ start: addDays(first, week * 7), end: addDays(first, (week + 1) * 7), count: 0, unread: 0, people: 0, categories: new Map() });
+    }
+    return { unit: "week", buckets };
+  }
+  // All: one bucket per month, from the earliest message's month (six at least).
   const current = new Date(now);
   const first = earliest === null ? current : new Date(earliest);
   let months =
     current.getFullYear() * 12 + current.getMonth() - (first.getFullYear() * 12 + first.getMonth()) + 1;
-  months = range === "12m" ? LONG_RANGE_MONTHS : Math.max(6, months);
+  months = Math.max(6, months);
   const buckets: TimeBucket[] = [];
   for (let back = months - 1; back >= 0; back -= 1) {
     const start = new Date(current.getFullYear(), current.getMonth() - back, 1).getTime();
@@ -422,8 +434,10 @@ export function buildDashboardStats(
     if (message.unread) domain.unread += 1;
     domain.addresses.add(key);
     const logo = logoRequestFor(message);
-    if (logo?.kind === "brand" && (domain.logo === null || time > domain.latest)) {
-      domain.logo = logo;
+    // A person at a company stands for its logo too, as their own avatar does (`brandFallbackFor`).
+    const brand = logo?.kind === "brand" ? logo : brandFallbackFor(logo);
+    if (brand && (domain.logo === null || time > domain.latest)) {
+      domain.logo = brand;
       domain.latest = time;
     }
 

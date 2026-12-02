@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { Account } from "@shared/types";
 
+import { api } from "@/lib/api";
 import { toast } from "@/lib/toast";
 
 /**
@@ -23,12 +24,19 @@ export function useHistoryNotice(accounts: readonly Account[], loaded: boolean, 
   useEffect(() => {
     if (!owed || dialogOpen) return;
     setOwed(false);
-    toast("Downloading your mail history", {
-      id: "history-notice",
-      description:
-        "This runs in the background and can take a while. Until it finishes, some older mail may be missing. You can use MiniMail meanwhile.",
-      duration: Infinity,
-      action: { label: "OK", onClick: () => undefined },
-    });
+    // Only when older mail is downloading: with the switch off there is nothing to wait for.
+    api.offline
+      .settings()
+      .then((settings) => {
+        if (!settings.downloadOlder) return;
+        toast("Downloading your mail history", {
+          id: "history-notice",
+          description:
+            "This runs in the background and can take a while. Until it finishes, some older mail may be missing. You can use MiniMail meanwhile.",
+          duration: Infinity,
+          action: { label: "OK", onClick: () => undefined },
+        });
+      })
+      .catch(() => undefined); // expected: recorded by the main process
   }, [owed, dialogOpen]);
 }

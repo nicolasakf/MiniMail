@@ -60,6 +60,11 @@ export class HistorySync {
     private readonly accounts: () => HistoryAccount[],
     private readonly isOnline: () => boolean,
     private readonly onChange: (state: HistoryState) => void = () => undefined,
+    /**
+     * Whether older mail is downloaded (the person's choice, read before every step, so turning it off takes effect
+     * at once). Off, the newest messages of each folder are still listed; nothing older is asked for, and nothing stored is removed.
+     */
+    private readonly downloadsOlder: () => boolean = () => true,
   ) {}
 
   start(): void {
@@ -80,9 +85,12 @@ export class HistorySync {
     this.added = setTimeout(() => void this.run(), HISTORY_ADDED_MS);
   }
 
-  /** Everything this account's folders hold has been downloaded since MiniMail started. */
+  /**
+   * Nothing more of this account's older mail is coming: it has all been downloaded since MiniMail started, or older
+   * mail is not downloaded at all (a sort that reaches back then covers what is stored and ends).
+   */
   complete(accountId: string): boolean {
-    return this.whole.has(accountId);
+    return !this.downloadsOlder() || this.whole.has(accountId);
   }
 
   state(): HistoryState {
@@ -149,6 +157,8 @@ export class HistorySync {
     let before = 0;
     let interrupted = false;
     let failed = false;
+    /** Older mail was left out of this run because the person has it off: the account is not downloaded in full. */
+    let skipped = false;
     for (const folder of HISTORY_FOLDERS) {
       if (!keepGoing()) {
         interrupted = present();
@@ -157,13 +167,24 @@ export class HistorySync {
       let folderTotal = 0;
       try {
         await provider.list(folder, MAIL_WINDOW);
-        // The new mail above is listed all the same; the history waits for the limit to lift.
+        // The newest mail above is listed all the same; the older mail waits for the switch, or for the limit to lift.
+        if (!this.downloadsOlder()) {
+          skipped = true;
+          continue;
+        }
         if (this.limited(id)) {
           failed = true;
           continue;
         }
         await provider.fillHistory(folder, {
-          keepGoing,
+          keepGoing: () => {
+            // Turned off in the middle of a folder: it stops there, and what was downloaded stays.
+            if (!this.downloadsOlder()) {
+              skipped = true;
+              return false;
+            }
+            return keepGoing();
+          },
           progress: (done, total) => {
             if (total === 0) return;
             folderTotal = total;
@@ -178,7 +199,7 @@ export class HistorySync {
       before += folderTotal;
     }
     if (this.progress.delete(id)) this.onChange(this.state());
-    if (!failed && !halted) this.whole.add(id);
+    if (!failed && !halted && !skipped) this.whole.add(id);
     this.onRunEnd();
     if (interrupted && !this.stopped) this.retrySoon();
   }
@@ -190,14 +211,14 @@ export class HistorySync {
 
   private startPreviews(account: HistoryAccount): void {
     const { id, provider } = account;
-    if (this.stopped || this.previewing.has(id) || !provider.previewsMissing || !provider.fillPreviews) return;
+    if (this.stopped || !this.downloadsOlder() || this.previewing.has(id) || !provider.previewsMissing || !provider.fillPreviews) return;
     this.previewing.set(id, this.fillPreviews(account).finally(() => void this.previewing.delete(id)));
   }
 
   /** Downloads the preview of every message saved without one, folder by folder, newest first. */
   private async fillPreviews({ id, provider }: HistoryAccount): Promise<void> {
     const present = () => this.accounts().some((account) => account.id === id);
-    const keepGoing = () => !this.stopped && this.isOnline() && present() && !this.limited(id);
+    const keepGoing = () => !this.stopped && this.downloadsOlder() && this.isOnline() && present() && !this.limited(id);
     const key = (folder: MailFolder, nativeId: string) => `${id}|${folder}|${nativeId}`;
     try {
       const waiting: { folder: MailFolder; nativeIds: string[] }[] = [];
@@ -211,8 +232,8 @@ export class HistorySync {
       for (const { folder, nativeIds } of waiting) {
         for (let from = 0; from < nativeIds.length; from += PREVIEW_BATCH) {
           if (!keepGoing()) {
-            // The network or sleep: try again soon. A used-up limit waits for the run that follows it.
-            if (!this.stopped && present() && !this.limited(id)) this.retrySoon();
+            // The network or sleep: try again soon. A used-up limit waits for the run that follows it, and a switch turned off does not come back.
+            if (!this.stopped && this.downloadsOlder() && present() && !this.limited(id)) this.retrySoon();
             return;
           }
           this.previewProgress.set(id, { done, total });

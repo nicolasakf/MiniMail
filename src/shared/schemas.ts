@@ -23,7 +23,18 @@ import {
   type NotificationSettings,
 } from "./notifications";
 import { MAIL_WINDOW } from "./mail-window";
-import { ASK_MODES, CLI_COMMAND_IDS, MAX_ALLOWED_RECIPIENTS, normalizeAllowedRecipient, SKILL_TARGET_IDS, type CliSettings } from "./cli";
+import {
+  ASK_COMMANDS,
+  ASK_MODES,
+  ASK_OR_OFF,
+  CLI_COMMAND_IDS,
+  MAX_ALLOWED_RECIPIENTS,
+  MAX_TRUSTED_SENDERS,
+  normalizeAllowedRecipient,
+  normalizeTrustedSender,
+  SKILL_TARGET_IDS,
+  type CliSettings,
+} from "./cli";
 import type { PageReply } from "./cli-page";
 import { imapSettingsSchema } from "./imap-settings";
 import {
@@ -322,6 +333,7 @@ export const logoSettingsSchema: z.ZodType<LogoSettings> = z.object({
 
 /** The Advanced page's choices about downloading mail ahead of time; the whole object is replaced on each change. */
 export const offlineSettingsSchema: z.ZodType<OfflineSettings> = z.object({
+  downloadOlder: z.boolean(),
   prefetch: z.boolean(),
   folders: z
     .array(z.enum(OFFLINE_FOLDERS))
@@ -526,11 +538,10 @@ export const eventReportSchema = z.object({
 export const cliSettingsSchema: z.ZodType<CliSettings> = z.object({
   enabled: z.boolean(),
   disabled: z.array(z.enum(CLI_COMMAND_IDS)).max(CLI_COMMAND_IDS.length),
-  ask: z.object({
-    send: z.enum(ASK_MODES as unknown as [string, ...string[]]),
-    unsubscribe: z.enum(ASK_MODES as unknown as [string, ...string[]]),
-    invitation: z.enum(ASK_MODES as unknown as [string, ...string[]]),
-  }) as unknown as z.ZodType<CliSettings["ask"]>,
+  // Every ask-first command has a mode: one that is left out here is dropped from what the page saves. Some only ask or are off.
+  ask: z.object(
+    Object.fromEntries(ASK_COMMANDS.map((command) => [command, z.enum((ASK_OR_OFF.includes(command) ? ["off", "ask"] : ASK_MODES) as unknown as [string, ...string[]])])),
+  ) as unknown as z.ZodType<CliSettings["ask"]>,
   allowedRecipients: z
     .array(
       z.string().max(320).refine((value) => {
@@ -539,6 +550,14 @@ export const cliSettingsSchema: z.ZodType<CliSettings> = z.object({
       }, "Not an address or @domain that can be allowed."),
     )
     .max(MAX_ALLOWED_RECIPIENTS),
+  trustedSenders: z
+    .array(
+      z.string().max(320).refine((value) => {
+        const result = normalizeTrustedSender(value);
+        return "value" in result && result.value === value;
+      }, "Not an address that can be trusted."),
+    )
+    .max(MAX_TRUSTED_SENDERS),
   hideLinks: z.boolean(),
   pathLink: z.boolean(),
   skillTargets: z.array(z.enum(SKILL_TARGET_IDS)).max(SKILL_TARGET_IDS.length),

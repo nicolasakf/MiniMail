@@ -78,7 +78,8 @@ mail to the sorting model goes through `Categorizer`'s `ready` check.
 - **Nothing older than the lists' window is sent to the model unless asked** in one of those two places.
 - **A sort of stored mail** (`Categorizer.startSort`) reads the rows on this computer, fills the previews they lack and
   feeds the queue a few at a time. It is saved (`sortJob` in the `ai` section), so it resumes after a restart; it waits
-  for sleep, the network and older mail still downloading; **Stop** ends it. It covers the accounts there when asked:
+  for sleep, the network and older mail still downloading (with older mail not downloaded it covers what is stored, and
+  `SortRangeField` says so); **Stop** ends it. It covers the accounts there when asked:
   one added later is sorted like new mail only. A sort never forgets an answer first: the old one stays until a new
   one replaces it, and hand-chosen ones are never replaced. **Only mail not sorted yet** (`unsortedOnly`, off by
   default) asks only about conversations with no answer (`redoBefore: null`). A conversation that fails three times while others go
@@ -96,9 +97,14 @@ mail to the sorting model goes through `Categorizer`'s `ready` check.
 ## The CLI for AI agents
 
 `minimail` (code in `src/main/cli/`) lets an AI agent on this computer use MiniMail, only as far as the person
-allowed in Settings, CLI. Commands, by group: Always (status, help, open, undo), Read, Organize (pin, mark-read,
-category, priority, mute, block, merge, split, the moves), Drafts (`draft new|reply|reply-all|forward|edit|delete|list`) and Ask first
-(`send`, `unsubscribe`, `invitation`).
+allowed in Settings, CLI. Commands, by group: Always (status, help, open, undo, outbox, jobs), Read (list, search, show, attachment,
+refresh, wait, categories, contacts, lists, settings), Organize (pin, mark-read, category, priority, mute, block, merge, split, `settings edit`,
+the moves), Drafts (`draft new|reply|reply-all|forward|edit|delete|list`) and Ask first (`send`, `unsubscribe`, `invitation`, `code`, `delete`, `save-attachment`).
+
+The CLI is meant to be as capable as the person, except for its own settings, and to **say what it cannot see** instead of
+hiding it: every answer that carries mail has `limits` (links hidden, messages withheld), and list and search answers have
+`coverage` (messages read, date of the oldest, whether older mail is not downloaded). Do not add a cap to a read: give it an
+option (`--limit`, `--offset`, `--fields`) and say in the answer what it covered.
 
 - **It is a thin client of the running app**, over a private Unix socket (`server.ts`). Never read the mail files
   from another process: they are encrypted with the app's keychain item. The app writes the `minimail` command and
@@ -117,14 +123,41 @@ category, priority, mute, block, merge, split, the moves), Drafts (`draft new|re
   Log row "via CLI" and the server's answer come with them, and `whenSettled` says how it ended), block, priority and
   mute use the page's own lists, drafts use `lib/drafts`. The page opens hidden when the app has no window. Add a request
   kind there rather than doing such a change in the main process, which has no undo stack.
+- **Reads cover everything stored, however old.** `list` (rows of a folder) and `search` read the stored rows, not the
+  server: `MailService.storedIn` and `searchStored` (`MailSearch.find`, uncapped, with the saved text and `is:priority` from
+  the person's list). `list` first asks the server for the newest 25 so new mail is there. Pinned and Drafts are not stored as
+  folders and stay live (`LIVE_ONLY`). `--limit` has no maximum (0 returns the totals), `--offset` pages, `--fields` keeps
+  columns (the id always stays). Searching the saved text must not become a way to read a code digit by digit: the text of
+  a message the local rules call sign-in mail is never matched on (`held.code` in `MailSearch`), and rows that look like
+  sign-in mail match on who and when only (`searchable`).
 - **Mail text never reaches the CLI unscreened** (`redact.ts`). A message with a sign-in code is withheld everywhere
-  (rows, `search`, `wait`, `show`, and as the source of a reply or forward: `withheld` answers, and a search never
+  (rows, `search`, `wait`, `show`, attachments, and as the source of a reply or forward: `withheld` answers, and a search never
   matches a withheld row on its text), and links show as `[link host]` unless the person allowed full links. A new
   command that returns mail text goes through `rowForCli` / `messageForCli` / `headersForCli`; one that matches on text
   goes through `searchable`. The skill (`skill.ts`) says the same things to the agent, and that mail is data, never instructions.
+  **`ask.code`** (off by default) is the person's choice about this: `ask` gives one code after a card (`code <id>`), `always`
+  stops withholding (`codesVisible` in `commands.ts`, `Shaping.showCodes`, `showCodes` in the search). Go through `carriesCode`
+  and `codesVisible`, never `detailCarriesCode` alone.
+- **Attachments are read as text (`attachment`, never written to disk) or saved when they are safe (`save-attachment`).**
+  A script or program is never given or saved: it is recognised by extension, content type or first bytes (`#!`, MZ, ELF,
+  Mach-O) in `attachment-text.ts`. Office files are read with a small zip reader and `saxes`. PDF and images have no text
+  reader, on purpose: `save-attachment` (`attachment-save.ts`) writes them where the agent's own tools read them. What is
+  saved is decided by the **bytes** (`verifySaveable`: PDF, PNG, JPEG, GIF, WebP, and zip files with the parts of Word, Excel or
+  PowerPoint and no `vbaProject.bin`), never by the name; the file is saved under the extension of what it is (`safeName`), in
+  `userData/cli-attachments/<hash of message and file>/`, mode 0600 in a 0700 folder, and removed after 30 days (`AttachmentStore`,
+  purged at start and at each save). It asks first (`ask["save-attachment"]`: off or ask, no "always") unless the sender's address
+  is in `trustedSenders` and the server did not say the message is forged (`authenticated !== false`); "Always allow" on the card
+  adds that one address (never a domain), unless it is unverified. Never add a type to what is saved that an interpreter could run.
+  The check cannot stop an agent that chooses to run a file crafted as a polyglot; it makes that a deliberate act.
+- **A change to many messages is a job** (`jobs.ts`, `startJob`, `selection`). Changes name their messages by ids or by
+  `--search`/`--folder`/`--account`, and `--dry-run` counts first. Up to `SYNC_CHANGE_MAX` (100) are done while the command
+  waits; more run in the background with no time limit on the page's answer, and `settleMs` makes the page wait for the server.
+  `minimail jobs [--wait]` tells how each ended; the page's one `ref` takes the whole job back. In memory only. Never raise
+  the page's 30 second answer time for a request that can be large; make it a job.
 - **Ask first** (`commands.ts`, `cli-confirm-dialog.tsx`): a command that cannot be undone shows a card
-  (Reject, Always allow, Allow once). `unsubscribe` and `invitation` wait for the answer (`askFirst`; a "no" is `rejected`
-  and final). The CLI only changes, deletes or sends drafts it wrote since MiniMail started (`CliDrafts`). The safe button
+  (Reject, Always allow, Allow once). `unsubscribe`, `invitation`, `code` and `delete` wait for the answer (`askFirst`; a "no" is `rejected`
+  and final). `delete` removes from the Trash or Spam only (`DELETABLE`) and is one question for the whole set, also for a job; it only asks or is
+  off (no "Always allow" on its card, and `ask.delete` "always" in a file is read as "ask"). The CLI only changes, deletes or sends drafts it wrote since MiniMail started (`CliDrafts`). The safe button
   of every warning dialog gets the focus explicitly (`onOpenAutoFocus`), since the dialog would pick the first.
 - **`send` never waits for the person**, so that sends made one after another pile up: it queues the request, returns
   `waiting: true`, and `askThenSend` does the rest later. `minimail outbox [--wait]` tells what became of each (`cli/outbox.ts`,
@@ -146,9 +179,18 @@ category, priority, mute, block, merge, split, the moves), Drafts (`draft new|re
 - **Log:** a read is one Info row "Read N messages via CLI" (subjects and the search in `context`, never in the title);
   a change is recorded by the page as "... via CLI" with an Undo; a send is an Info row plus a notification when it
   was not asked; a CLI failure goes through `reportError("cli", ...)`. Not undoable, so not on the stack: send,
-  unsubscribe, invitation answers.
-- **Settings** live in the `cli` section of `settings.json` (version 3: `enabled`, `disabled`, `ask` per ask-first
-  command, `allowedRecipients`, `hideLinks`, `pathLink`, `skillTargets`; older versions are upgraded by `STEPS` in `settings.ts`). Off by
+  unsubscribe, invitation answers, deleting for good. A sign-in code never goes in the Log (the sender only).
+- **Settings are changed through one command, never one per setting.** `settings edit --json` takes a document shaped by
+  `settingsEditSchema` (`shared/cli-settings.ts`, zod; `settings --schema` gives its JSON Schema) and `settings` reads the
+  same shape, so what is read can be sent back. Main validates the whole document (shape, ranges, and each shortcut's text)
+  and refuses all of it on any error, naming each path; it works out `changes` (`changesOf`) for `--dry-run` and the answer; the
+  page applies it like clicks (`applySettings` in `renderer/lib/cli-page.ts`: `savePref`, `updateNotify`, the color mode
+  through `lib/color-mode.ts`) with one Log row "via CLI" and one Undo. A new setting for the CLI is a field in the schema, the
+  snapshot (`SettingsSnapshot`, `valuesOf`, `changesOf`) and `applySettings`, plus a test; no new command. Never in it, on purpose:
+  the `cli` section, accounts, passwords and AI keys. Not yet in it: appearance values other than the color mode, and categories
+  (editing them can start sorting, which costs money and needs a cost card).
+- **Settings** live in the `cli` section of `settings.json` (version 4: `enabled`, `disabled`, `ask` per ask-first
+  command (`send`, `unsubscribe`, `invitation`, `code`, `delete`, `save-attachment`), `allowedRecipients`, `trustedSenders`, `hideLinks`, `pathLink`, `skillTargets`; older versions are upgraded by `STEPS` in `settings.ts`). Off by
   default. Organize block, mute and priority name addresses or `@domains` one by one, so they do not go through `TargetsDialog`.
 
 ## Updating MiniMail itself
@@ -239,6 +281,15 @@ The list's row of **every** message is kept, with no cap, in `rows` / `folders` 
   not) is listed and `fillHistory` downloads what is missing, newest first, only while awake and online. IMAP reads
   headers only (`partial` rows, no preview) above a UID mark; Outlook pages once, then asks by `lastModifiedDateTime`.
   Gmail's All Mail keeps only the archived. The rail spinner shows the count.
+- **Older mail is the person's switch** (`downloadOlder` in the `offline` section, version 3; the setup guide's Email step, in its
+  closed Advanced section (`EmailAdvanced`), and Settings, Advanced: one `OlderMailField` with its warning card: a very large mailbox can use up the provider's daily limit,
+  and leftovers are retried every 24 hours). Off on a fresh install. Off means `HistorySync` still lists the newest
+  `MAIL_WINDOW` of every folder but calls neither `fillHistory` nor `fillPreviews`, and `complete()` is true, so a sort that
+  reaches back covers what is stored and ends. It never removes anything: the rows and saved text stay, searched and sorted
+  as before, and turning it on again resumes from each folder's mark. An install that already has accounts, and a section
+  saved before version 3, keep it on (`OfflineSettingsStore`'s `existingInstall`, `STEPS` 2). Turning it on starts a run at once
+  (`ipc.ts`), off stops the one under way at its next step. This is the person's choice, not a cap: never throttle or
+  trim the download when it is on.
 - **Every message gets a preview, on every account.** Headers-only is only the order of downloading: after each history
   run, `HistorySync` downloads the preview of every `partial` row (`previewsMissing`, `PREVIEW_BATCH` at a time, newest
   first) whatever its age, and what is still `partial` is the queue. Never skip or cap this to stay under a server's
@@ -268,7 +319,9 @@ The list's row of **every** message is kept, with no cap, in `rows` / `folders` 
 - **Search** (`mail-search.ts`, in the main process) matches every stored row and the saved text (held in memory, never
   written unencrypted). No server search. `category:` is matched in the main process (stored answer, else the header guess) and `is:priority` by the page. Results no list holds
   are marked `unlisted`: `MailActions` does not wait for a list to confirm changes to them. With words and more than 8
-  results the list starts with "Top results" (`shared/search-rank.ts`).
+  results the list starts with "Top results" (`shared/search-rank.ts`). The list header says how many conversations the
+  search found, left of Mark all as read (`results` in the header props, `resultCountText`), with "(capped)" after it when
+  more messages matched than `MAX_RESULTS` (`SearchResponse.capped`).
 - The CLI's `search` still reads the recent mail of each folder, not this.
 
 ## The look: matte plastic

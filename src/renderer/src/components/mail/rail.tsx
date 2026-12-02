@@ -59,9 +59,11 @@ interface RailButtonProps {
   /** Its shortcut (⌘1…⌘4 by default): named in the tooltip, and over the icon while the command key is held. */
   shortcut?: string;
   showHint?: boolean;
+  /** A count shown on the corner of the icon; nothing shows at 0. */
+  badge?: number;
 }
 
-function RailButton({ icon: Icon, label, active = false, onClick, shortcut, showHint = false }: RailButtonProps) {
+function RailButton({ icon: Icon, label, active = false, onClick, shortcut, showHint = false, badge = 0 }: RailButtonProps) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -86,10 +88,23 @@ function RailButton({ icon: Icon, label, active = false, onClick, shortcut, show
               {shortcut}
             </span>
           )}
+          {badge > 0 && (
+            <span
+              aria-hidden
+              className={cn(
+                "absolute -right-1 -top-1 min-w-4 rounded-full px-1 text-center text-[10px] font-semibold leading-4 tabular-nums shadow-raise-3",
+                // On the highlighted (current) folder the badge flips so it still stands out.
+                active ? "bg-background text-sidebar-primary" : "bg-sidebar-primary text-sidebar-primary-foreground",
+              )}
+            >
+              {badge}
+            </span>
+          )}
         </button>
       </TooltipTrigger>
       <TooltipContent side="right">
         {label}
+        {badge > 0 && ` (${badge})`}
         {shortcut && <ShortcutHint hint={shortcut} />}
       </TooltipContent>
     </Tooltip>
@@ -108,6 +123,8 @@ interface RailProps {
   onOpenDashboard: () => void;
   accounts: readonly Account[];
   onNavigate: (folder: MailFolder) => void;
+  /** Drafts saved on this computer, across every account; shown as a badge on the Drafts button. */
+  drafts?: number;
   /** The settings dialog opens from the button at the bottom. */
   onOpenSettings: () => void;
   /** AI sorting is off (no key); flagged on the settings button. */
@@ -210,6 +227,7 @@ export function Rail({
   dashboard,
   onOpenDashboard,
   onNavigate,
+  drafts = 0,
   onOpenSettings,
   aiOff,
   sorting = 0,
@@ -259,6 +277,7 @@ export function Rail({
               label={FOLDER_TITLES[target]}
               active={!dashboard && folder === target}
               onClick={() => onNavigate(target)}
+              badge={target === "drafts" ? drafts : 0}
               {...shortcut(target === "drafts" ? "draftsFolder" : "sentFolder")}
             />
           ))}

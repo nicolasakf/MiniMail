@@ -62,7 +62,7 @@ import type { Completer } from "./completion";
 import type { CliController } from "./cli/controller";
 import type { PageBridge } from "./cli/page-bridge";
 import type { EventJournal } from "./event-journal";
-import { recordAction, reportError } from "./events";
+import { recordAction, recordInfo, reportError } from "./events";
 import { doneTitle, ipcArea, reportIpcFailure } from "./ipc-events";
 import { sortEstimate } from "./sort-estimate";
 import { SortPrices } from "./sort-price";
@@ -120,7 +120,7 @@ export function registerIpc(options: {
   updater: Updater;
   history: HistorySync;
 }): void {
-  const { service, attachmentFiles, notifier, notificationSettings, offlineSettings, categorizer, completer, aiSettings, codes, logos, logoSettings, trusted, delivery, composeLibrary, drafts, prefs, journal, oauthConfig, rendererUrl, openExternal, openLog, openNotificationSettings, cli, pageBridge, updater } = options;
+  const { service, attachmentFiles, notifier, notificationSettings, offlineSettings, categorizer, completer, aiSettings, codes, logos, logoSettings, trusted, delivery, composeLibrary, drafts, prefs, journal, oauthConfig, rendererUrl, openExternal, openLog, openNotificationSettings, cli, pageBridge, updater, history } = options;
   const sortPrices = new SortPrices();
 
   /**
@@ -367,8 +367,16 @@ export function registerIpc(options: {
   handle(IPC.notificationsOpenSystemSettings, () => openNotificationSettings());
   handle(IPC.offlineGet, () => offlineSettings.get());
   handle(IPC.offlineSet, (settings: unknown) => {
+    const before = offlineSettings.get();
     const saved = offlineSettings.set(offlineSettingsSchema.parse(settings));
     service.offlineChanged(saved); // A new limit applies, and more folders or a longer look-back start downloading at once.
+    if (saved.downloadOlder !== before.downloadOlder) {
+      // On: the older mail starts downloading now. Off: a download under way stops at its next step, and nothing stored is removed.
+      if (saved.downloadOlder) void history.run();
+      // A sort that reaches back looks again: it can end now, or has older mail to wait for.
+      categorizer.resume(true);
+      recordInfo("sync", saved.downloadOlder ? "Started downloading older mail" : "Stopped downloading older mail", saved.downloadOlder ? "" : "The mail already downloaded stays on this computer.");
+    }
     return saved;
   });
   handle(IPC.updatesState, () => updater.state());

@@ -2,9 +2,10 @@ import { useState } from "react";
 
 import { format, startOfMonth, startOfToday, startOfWeek, startOfYear, parseISO, isValid } from "date-fns";
 
-import { DEFAULT_SORT_COUNT, type SortRange } from "@shared/sort-range";
+import { DEFAULT_SORT_COUNT, reachesBack, type SortRange } from "@shared/sort-range";
 
 import { DatePicker } from "@/components/ui/date-picker";
+import { useOfflineSettings } from "@/hooks/use-offline-settings";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
@@ -59,6 +60,9 @@ export function SortRangeField({
   /** On one row, where there is width to spare and little height. */
   inline?: boolean;
 }) {
+  const { settings } = useOfflineSettings();
+  /** A sort that reaches past the newest mail covers what is stored, which is all there is while older mail is not downloaded. */
+  const reachesStored = settings !== null && !settings.downloadOlder && choice.range !== null && reachesBack(choice.range);
   return (
     <div className={cn(inline ? "flex flex-wrap items-center gap-x-3 gap-y-1.5" : "space-y-1.5")}>
       <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
@@ -96,6 +100,11 @@ export function SortRangeField({
           max={format(startOfToday(), DAY)}
           presets={PRESETS.map((preset) => ({ label: preset.label, value: format(preset.start(), DAY) }))}
         />
+      )}
+      {reachesStored && (
+        <p className={cn("text-xs text-muted-foreground", inline && "basis-full")}>
+          Older mail is not downloaded, so only the mail already on this computer is sorted.
+        </p>
       )}
     </div>
   );

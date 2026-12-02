@@ -45,7 +45,9 @@ export function SenderAvatar({ contact, size = 36, className, logo }: SenderAvat
     return (
       <span
         className={cn("corner-squircle inline-flex shrink-0 overflow-hidden", className)}
-        style={{ ...shape, background: photo ? undefined : (edge ?? "#fff"), boxShadow: "var(--raise-3)" }}
+        // Only the drop shadow: the raised level's inset highlight is painted under the picture, so it would
+        // show along the top and left wherever the picture is transparent (a round or rounded-tile icon).
+        style={{ ...shape, background: photo ? undefined : (edge ?? "#fff"), boxShadow: "var(--raise-3-out)" }}
       >
         <img
           src={image}
