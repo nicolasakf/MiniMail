@@ -17,8 +17,13 @@ export interface OpenConversationRequest {
   accountId: string;
   /** The provider's thread id (`MessageSummary.threadId`), not the page's `${accountId}:${threadId}`. */
   threadId: string;
-  /** The folder the message arrived in. */
-  folder: NotifyFolder;
+  /** The folder the message arrived in, or (from the CLI) the one it is in: Sent too. */
+  folder: NotifyFolder | "sent";
+  /**
+   * From the CLI: the message asked for. The folder lists hold only the newest mail, so when the
+   * conversation is not among their rows the page reads it from the stored mail by this id.
+   */
+  messageId?: string;
 }
 
 /**

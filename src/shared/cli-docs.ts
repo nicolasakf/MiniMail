@@ -54,7 +54,27 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     args: { "<message-id>": "One message id. The whole conversation opens." },
     examples: [["minimail open '3f2|inbox|1042'", "Bring that conversation up on screen."]],
     answer: "{ opened: true, id }.",
-    notes: ["Works for mail in the Inbox, Archive, Trash and Spam.", "Always available. It is recorded in the Log as \"via CLI\"."],
+    notes: ["Works for mail in the Inbox, Archive, Trash, Spam and Sent (not Drafts).", "Always available. It is recorded in the Log as \"via CLI\"."],
+  },
+  view: {
+    about: "Shows several conversations in the MiniMail window as one temporary list, so the person can click through them one by one, instead of `open` showing one after another. It is a search in the app (`view:\"<title>\"`): it lists whole conversations, old mail included, and the person can act on them as on any search result. It ends when they clear the search. Nothing is returned to you but how many were put in the list.",
+    args: { "<message-id>...": "The messages whose conversations go in the list. Or use --search." },
+    options: {
+      "--search <query>": "Put in every stored message that matches this search (the search box's syntax), instead of naming ids. Not together with ids.",
+      "--folder <list>": "With --search: the folders to look in, comma separated. Default: Inbox and Archive. A message in Pinned or Drafts cannot be searched; name it by id.",
+      "--account <email>": "With --search: only this account.",
+      "--title <text>": "What the list is called in the search box. Default: \"From the CLI\". A title already in use gets a number after it.",
+    },
+    examples: [
+      ["minimail view '3f2|archive|41929' '3f2|archive|34197' --title 'Subscriptions to check'", "A list of these two conversations."],
+      ["minimail view --search 'from:stripe.com subject:receipt' --title 'Stripe receipts'", "A list of everything that search finds."],
+    ],
+    answer: "{ opened: true, title, conversations, messages }, with `missing` for ids that are gone and `skipped` for messages that cannot be listed (Sent and Drafts).",
+    notes: [
+      "The list holds conversations, not messages: mail moved to another folder stays in it, and the conversation's other messages show with it.",
+      "It is kept in memory only, so it is gone when MiniMail quits. There is no limit on how many conversations it holds or how many lists there are.",
+      "Always available. It is recorded in the Log as \"via CLI\".",
+    ],
   },
   undo: {
     about: "Takes back a change the CLI made: a move, a flag, a category, a block, mute or priority entry, or a draft. Without a ref it takes back the latest one.",

@@ -40,6 +40,7 @@ import type { ContactEntry } from "./contacts";
 import type { AppEvent, EventReport } from "./events";
 import type { LogoRequest, LogoSettings } from "./logos";
 import type { NotificationSettings, NotificationTestResult, NotificationToast, OpenConversationRequest } from "./notifications";
+import type { OpenViewRequest } from "./search-views";
 import type { OfflineSettings } from "./offline";
 import type { UpdateSettings, UpdateState } from "./updates";
 import type { LegacyPrefs } from "./prefs";
@@ -112,6 +113,8 @@ export interface MiniMailApi {
     onChanged(listener: () => void): () => void;
     /** Fires when the user clicks a notification about one message: the page should open that conversation. */
     onOpenConversation(listener: (request: OpenConversationRequest) => void): () => void;
+    /** The CLI opened a temporary list (`minimail view`): the page shows it as a search. */
+    onOpenView(listener: (request: OpenViewRequest) => void): () => void;
   };
   categories: {
     /** Categories plus the state of the AI classifier. */

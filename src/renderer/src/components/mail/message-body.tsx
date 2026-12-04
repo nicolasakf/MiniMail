@@ -11,14 +11,29 @@ import { useThemePalette, type ThemePalette } from "@/hooks/use-theme-palette";
 import { useAppearance } from "@/lib/appearance";
 import { api } from "@/lib/api";
 import { chooseEmailRender, hasDarkModeRules, pinLightColorScheme, preFlipRgb, sanitizeEmailHtml, type EmailRender } from "@/lib/email-html";
+import { foldQuotedHtml, QUOTE_CLASS, splitQuotedText } from "@/lib/quoted-history";
 import { trustSender, untrustSender, useTrustedSenders } from "@/lib/trusted-senders";
 import { cn } from "@/lib/utils";
+
+import { QuoteToggle } from "./quote-toggle";
 
 const REMOTE_CONTENT = /(?:src|background)\s*=\s*["']?\s*https?:|url\(\s*["']?\s*https?:/i;
 const EXTERNAL_LINK = /^(https?:|mailto:)/i;
 const URL_PATTERN = /(https?:\/\/[^\s<>"')]+)/g;
 
 const FLIP = "invert(1) hue-rotate(180deg)";
+
+/** The height a message frame starts with, before its content is measured. */
+const FRAME_HEIGHT = 160;
+
+/** The class of a message's body while its quoted history is folded away. */
+const FOLDED = "minimail-folded";
+
+/** What a conversation passes to fold the quoted history of a message under an ellipsis; the composer's own copy of a message shows it whole. */
+export interface QuoteFold {
+  shown: boolean;
+  onToggle: () => void;
+}
 
 /** The frame's own styles for each way of painting a message (see `EmailRender`). */
 function frameStyles(render: EmailRender, palette: ThemePalette): string {
@@ -59,15 +74,21 @@ function buildDocument(body: string, allowRemote: boolean, render: EmailRender, 
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${images}; style-src 'unsafe-inline'; font-src data:;">
 <style>
 ${frameStyles(render, palette)}
-</style></head><body>${content}</body></html>`;
+.${FOLDED} .${QUOTE_CLASS}{display:none!important}
+</style></head><body class="${FOLDED}">${content}</body></html>`;
 }
 
 type Sender = Pick<MessageDetail, "from" | "authenticated">;
 
-function HtmlBody({ html, from, authenticated }: { html: string } & Sender) {
+function HtmlBody({ html, from, authenticated, quotes }: { html: string; quotes?: QuoteFold } & Sender) {
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(160);
+  const [height, setHeight] = useState(FRAME_HEIGHT);
+  const resizeRef = useRef<(() => void) | null>(null);
   const [clicked, setClicked] = useState(false);
+  /** How many pieces of quoted history the frame holds (set when it loads). */
+  const [quoteCount, setQuoteCount] = useState(0);
+  const quotesRef = useRef(quotes);
+  quotesRef.current = quotes;
   const trusted = useTrustedSenders();
 
   const isTrusted = trusted !== null && trusted.has(trustKey(from.email));
@@ -97,8 +118,24 @@ function HtmlBody({ html, from, authenticated }: { html: string } & Sender) {
     const doc = frameRef.current?.contentDocument;
     if (!doc) return;
 
-    const resize = () =>
-      setHeight(Math.ceil(Math.max(doc.documentElement.scrollHeight, doc.body.scrollHeight)));
+    // The quoted history stays in the page, hidden by a class, so showing it again reloads nothing.
+    const fold = quotesRef.current;
+    const pieces = fold ? foldQuotedHtml(doc.body).length : 0;
+    setQuoteCount(pieces);
+    doc.body.classList.toggle(FOLDED, fold !== undefined && !fold.shown);
+
+    const resize = () => {
+      const frame = frameRef.current;
+      // A page never measures less than the frame it is in, so one that can fold is measured from nothing:
+      // folding the history away again must shrink the frame back.
+      const shrinkable = frame !== null && pieces > 0;
+      const previous = frame?.style.height ?? "";
+      if (shrinkable) frame.style.height = "0px";
+      const needed = Math.ceil(Math.max(doc.documentElement.scrollHeight, doc.body.scrollHeight));
+      if (shrinkable) frame.style.height = previous;
+      setHeight(needed);
+    };
+    resizeRef.current = resize;
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(doc.documentElement);
@@ -134,8 +171,16 @@ function HtmlBody({ html, from, authenticated }: { html: string } & Sender) {
   }, []);
 
   useEffect(() => {
-    setHeight(160);
+    setHeight(FRAME_HEIGHT);
   }, [document_]);
+
+  const folded = quotes !== undefined && !quotes.shown;
+  useEffect(() => {
+    const body = frameRef.current?.contentDocument?.body;
+    if (!body) return;
+    body.classList.toggle(FOLDED, folded);
+    resizeRef.current?.();
+  }, [folded]);
 
   return (
     <div className="space-y-2">
@@ -184,11 +229,16 @@ function HtmlBody({ html, from, authenticated }: { html: string } & Sender) {
         className={cn("w-full overflow-hidden rounded-lg border-0", render === "white" ? "bg-white" : "bg-transparent")}
         style={{ height }}
       />
+      {quotes && quoteCount > 0 && (
+        <div className="pl-4">
+          <QuoteToggle shown={quotes.shown} onToggle={quotes.onToggle} />
+        </div>
+      )}
     </div>
   );
 }
 
-function PlainBody({ text }: { text: string }) {
+function PlainText({ text }: { text: string }) {
   const parts = text.split(URL_PATTERN);
   return (
     <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">
@@ -213,8 +263,37 @@ function PlainBody({ text }: { text: string }) {
   );
 }
 
-/** Renders a message as sandboxed HTML when it has any, otherwise as plain text. */
-export function MessageBody({ message }: { message: Pick<MessageDetail, "html" | "text" | "from" | "authenticated"> }) {
-  if (message.html) return <HtmlBody html={message.html} from={message.from} authenticated={message.authenticated} />;
-  return <PlainBody text={message.text ?? ""} />;
+function PlainBody({ text, quotes }: { text: string; quotes?: QuoteFold }) {
+  const folds = quotes !== undefined;
+  const split = useMemo(() => (folds ? splitQuotedText(text) : null), [text, folds]);
+  if (!quotes || !split) return <PlainText text={text} />;
+  return (
+    <div className="space-y-2">
+      <PlainText text={split.text} />
+      <QuoteToggle shown={quotes.shown} onToggle={quotes.onToggle} />
+      {quotes.shown && (
+        <div className="flex gap-3">
+          <span aria-hidden className="groove-v shrink-0 self-stretch" />
+          <div className="min-w-0 flex-1 text-muted-foreground">
+            <PlainText text={split.quoted} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Renders a message as sandboxed HTML when it has any, otherwise as plain text. With `quotes` the history it
+ * replies to is folded under an ellipsis; without, the message is shown whole.
+ */
+export function MessageBody({
+  message,
+  quotes,
+}: {
+  message: Pick<MessageDetail, "html" | "text" | "from" | "authenticated">;
+  quotes?: QuoteFold;
+}) {
+  if (message.html) return <HtmlBody html={message.html} from={message.from} authenticated={message.authenticated} quotes={quotes} />;
+  return <PlainBody text={message.text ?? ""} quotes={quotes} />;
 }

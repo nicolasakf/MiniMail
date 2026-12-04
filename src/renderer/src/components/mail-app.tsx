@@ -20,7 +20,7 @@ import { isBlockedEntry, mailToTrash, type BlockKind } from "@shared/blocklist";
 import { planUnsubscribe, unsubscribeCommand } from "@shared/unsubscribe";
 import { dropFolderDuplicates, matchesDrill, receivedMail, type DashboardRange } from "@shared/dashboard";
 import { isPriorityEntry, isPriorityMessage, isPriorityThread, priorityInbox, PRIORITY_GROUP, PRIORITY_GROUP_DEF } from "@shared/priority";
-import { isEmptySearch, matchesSearch, parseSearch } from "@shared/search-query";
+import { filterText, isEmptySearch, matchesSearch, parseSearch } from "@shared/search-query";
 import { commandForPress, DEFAULT_SHORTCUTS, matchesShortcut, shortcutHint, shortcutOfPress, type ShortcutId } from "@shared/shortcuts";
 import { topThreads } from "@shared/search-rank";
 import { buildSenders, threadsFromDomain, threadsFromSender } from "@shared/sender-list";
@@ -30,6 +30,7 @@ import { canMerge, isMerged, MAX_MERGE_AT_ONCE, mergeLabel, originalConversation
 import type { Contact, MailAction, MailFolder, MessageSummary, ShownFolder, UiPrefs } from "@shared/types";
 
 import { Composer } from "@/components/mail/composer";
+import { pageViews } from "@/lib/search-views";
 import { Dashboard, type DashboardSelection, type VolumeGrouping } from "@/components/mail/dashboard";
 import { FocusedList } from "@/components/mail/focused-list";
 import type { DragFiling } from "@/hooks/use-drag-select";
@@ -679,7 +680,15 @@ export function MailApp() {
   /** The Dashboard's lists are made from its own mail, which is not paged. */
   const olderSince = inDrill ? undefined : older.since;
   /** More of the list to read from this computer, for the list on screen. */
-  const olderList = olderSince === undefined ? undefined : { loading: older.loading, onLoad: older.loadMore };
+  const olderList =
+    olderSince === undefined
+      ? undefined
+      : {
+          loading: older.loading,
+          onLoad: older.loadMore,
+          // Only the plain list fills the window by itself; a filtered one is short for good.
+          fill: !searching && !unreadOnly && !activeSender && !activeDomain && !openGroup && !senderView,
+        };
   /** With words in the box and a long list of results, the likeliest few are put on top of the dated list. */
   const searchWords = useMemo(() => parseSearch(query).words, [query]);
   const best = useMemo(
@@ -884,6 +893,24 @@ export function MailApp() {
     [refresh, setFolder, setQuery, setScope],
   );
   useEffect(() => api.mail.onOpenConversation(openRequested), [openRequested]);
+  // The CLI's temporary list (`minimail view`) is a search over the conversations it named: leave what is on screen
+  // and search them, in every account and in the folders the search box covers.
+  useEffect(
+    () =>
+      api.mail.onOpenView(({ name, conversations }) => {
+        pageViews.set(name, conversations);
+        setScreen("mail");
+        setDrill(null);
+        setOpenGroupKind(null);
+        setChecked(new Set());
+        setSearchOpen(true);
+        setScope("all");
+        setFolder("inbox");
+        setOpenThreadId(null);
+        setQuery(filterText("view", name, true));
+      }),
+    [setFolder, setQuery, setScope],
+  );
   // New mail while the window is in front, for an account that asked for a toast instead of a system notification.
   useEffect(
     () =>
@@ -906,9 +933,30 @@ export function MailApp() {
       setPendingOpen(null);
       return;
     }
+    // An old message is in no folder list (they hold only the newest mail): read its conversation from the
+    // stored mail and show it as it is, the way a search result is. A list that later holds it takes over.
+    let cancelled = false;
+    const { messageId } = pendingOpen;
+    if (messageId && folder === pendingOpen.folder && !inDrill) {
+      api.mail
+        .conversation(messageId)
+        .then((messages) => {
+          if (cancelled) return;
+          const thread = groupThreads(messages).find((candidate) => candidate.messages.some((message) => message.id === messageId));
+          if (!thread) return;
+          setHeld({ thread, folder: pendingOpen.folder });
+          showInPane(thread.id);
+          setPendingOpen(null);
+        })
+        // expected: recorded by the main process; the request then waits for the list like a notification's.
+        .catch(() => undefined);
+    }
     // The conversation may be gone (moved or deleted since the notification): stop waiting for it.
     const giveUp = setTimeout(() => setPendingOpen(null), 15_000);
-    return () => clearTimeout(giveUp);
+    return () => {
+      cancelled = true;
+      clearTimeout(giveUp);
+    };
   }, [pendingOpen, folder, inDrill, allThreads, navigable, showInPane]);
   const selectedThread = selectedItem?.type === "thread" ? selectedItem.thread : undefined;
 
@@ -1291,10 +1339,13 @@ export function MailApp() {
     [act, threads],
   );
 
-  /** Every unread message of the conversations the list shows (its filters applied) goes to read. */
+  /**
+   * Every unread message of the conversations on screen goes to read: the open category card, sender or
+   * domain, a Dashboard card's list, or the whole folder when none is open (the toolbar's filters applied).
+   */
   const unreadInList = useMemo(
-    () => threads.flatMap((thread) => thread.messages).filter((message) => message.unread),
-    [threads],
+    () => listThreads.flatMap((thread) => thread.messages).filter((message) => message.unread),
+    [listThreads],
   );
   const markAllRead = useCallback(() => {
     if (unreadInList.length === 0) return;

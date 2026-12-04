@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.web.json",
+  "compilerOptions": {
+    "composite": false,
+    "types": ["node", "vite/client"]
+  },
+  "include": ["src/integration/**/*.test.ts"]
+}

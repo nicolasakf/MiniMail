@@ -13,7 +13,7 @@
     "dev:web": "vite --config vite.web.config.ts",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
-    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.integration.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "build:release": "electron-vite build --mode release",

@@ -68,6 +68,7 @@ import { BodyStore } from "./body-store";
 import { importMailCache } from "./mail-cache";
 import { HistorySync } from "./history-sync";
 import { MailSearch } from "./mail-search";
+import { SearchViews, type OpenViewRequest } from "@shared/search-views";
 import { RowStore } from "./row-store";
 import { OfflineSettingsStore } from "./offline-settings";
 import { MailService } from "./service";
@@ -352,15 +353,30 @@ function showToast({ title, body, open }: { title: string; body: string; open?: 
   return true;
 }
 
-/** Opens a conversation in the window, waiting for the page when it is still loading (a hidden start). */
-function openConversation(request: OpenConversationRequest): void {
+/** Brings the window to the front and sends the page a request, waiting for the page when it is still loading (a hidden start). */
+function showInPage(channel: string, request: unknown): void {
   showMainWindow();
   const window = mainWindow;
   if (!window) return;
   if (window.webContents.isLoading()) {
     // The page has to be listening first; a moment after it finished loading is enough.
-    window.webContents.once("did-finish-load", () => setTimeout(() => window.webContents.send(IPC.mailOpenConversation, request), 600));
-  } else window.webContents.send(IPC.mailOpenConversation, request);
+    window.webContents.once("did-finish-load", () => setTimeout(() => window.webContents.send(channel, request), 600));
+  } else window.webContents.send(channel, request);
+}
+
+/** Opens a conversation in the window. */
+function openConversation(request: OpenConversationRequest): void {
+  showInPage(IPC.mailOpenConversation, request);
+}
+
+/** The temporary lists the CLI opened; the stored mail's search reads them for `view:`. */
+const searchViews = new SearchViews();
+
+/** Opens a temporary list of conversations in the window as a search, and says which name it is searched by. */
+function openView(title: string, conversations: string[]): string {
+  const name = searchViews.add(title, conversations);
+  showInPage(IPC.mailOpenView, { name, conversations } satisfies OpenViewRequest);
+  return name;
 }
 
 function startPolling(): void {
@@ -454,7 +470,7 @@ if (!app.requestSingleInstanceLock()) {
     const rows = new RowStore(savedText.database(), safeStorage);
     rowStore = rows;
     importMailCache(join(userData, "mail-cache.json"), safeStorage, rows);
-    const searcher = new MailSearch(rows, savedText, threadLinks);
+    const searcher = new MailSearch(rows, savedText, threadLinks, searchViews);
     const prefetcher = new BodyPrefetcher(() => offlineSettings.get(), isNetworkOnline, Date.now, (date) => savedText.hasRoomFor(date));
     perfLog("stores loaded", `${store.list().length} accounts`);
     service = new MailService(
@@ -626,7 +642,8 @@ if (!app.requestSingleInstanceLock()) {
       contacts: () => service!.contacts(),
       carriesCode: (detail) => codes.carriesCode(detail),
       openConversation,
-      rows: (ids) => resolveRows((query) => service!.list(query), ids),
+      openView,
+      rows: (ids) => resolveRows((query) => service!.list(query), ids, (missing) => service!.stored(missing)),
       conversation: (id) => service!.conversation(id),
       // Downloading a forwarded message's files can take longer than any other request.
       page: (request, answerTimeoutMs) => bridge.request(request, answerTimeoutMs ?? (request.kind === "draft" && request.op === "create" && request.compose.withAttachments ? 3 * 60_000 : undefined)),

@@ -97,7 +97,7 @@ mail to the sorting model goes through `Categorizer`'s `ready` check.
 ## The CLI for AI agents
 
 `minimail` (code in `src/main/cli/`) lets an AI agent on this computer use MiniMail, only as far as the person
-allowed in Settings, CLI. Commands, by group: Always (status, help, open, undo, outbox, jobs), Read (list, search, show, attachment,
+allowed in Settings, CLI. Commands, by group: Always (status, help, open, view, undo, outbox, jobs), Read (list, search, show, attachment,
 refresh, wait, categories, contacts, lists, settings), Organize (pin, mark-read, category, priority, mute, block, merge, split, `settings edit`,
 the moves), Drafts (`draft new|reply|reply-all|forward|edit|delete|list`) and Ask first (`send`, `unsubscribe`, `invitation`, `code`, `delete`, `save-attachment`).
 
@@ -118,6 +118,14 @@ option (`--limit`, `--offset`, `--fields`) and say in the answer what it covered
   (also `-h` and `minimail help <command>`), with each option described, examples and notes. The type and a test fail
   when a command has no entry or the options drift. `client.cjs` only turns `-h`/`--help` into a `help` flag; main answers it.
 - **Main enforces the permissions** (`handleCliRequest`), never the client or the page. Unknown options are refused.
+- **`view` shows many conversations as one temporary list** instead of `open` one after another. It is a search, not a
+  screen: `view:"<title>"` (`SearchViews` in `shared/search-views.ts`, the `view` field of `shared/search-query.ts`, hidden
+  from the "/" list). The list holds conversations (`accountId:threadId`, as the page sees them), so mail moved out of a
+  folder stays in it and old mail is found like any search result. Main keeps the list in memory (`searchViews` in
+  `index.ts`, read by `MailSearch` through `ThreadLinks.key`) and tells the page (`mail:open-view`, `onOpenView`), which keeps
+  its own copy (`lib/search-views.ts`) for the rows it lists. A title already used gets a number, so a list on screen never
+  changes; there is no cap on lists or their size, and they are gone at quit. It answers with counts, never mail text. Sent
+  and Drafts are not searched by the box, so they are left out and reported as `skipped`.
 - **Anything that must behave like a click goes through the page** (`PageBridge` in `page-bridge.ts`, requests in
   `shared/cli-page.ts`, handler in `renderer/lib/cli-page.ts`): mail moves and flags use `MailActions` (so Undo, the
   Log row "via CLI" and the server's answer come with them, and `whenSettled` says how it ended), block, priority and
@@ -301,8 +309,12 @@ The list's row of **every** message is kept, with no cap, in `rows` / `folders` 
 - **Every list reaches all of it.** Past the window, `useOlderMail` reads the stored rows as the list is scrolled
   (`mail:older`, no network; `shared/older-mail.ts`, `OLDER_PAGE` at a time). Lists mix folders that reach back to
   different dates, so thread rows show only down to the date reached (`since` in `focus-list.ts`), while category and
-  sender counts cover what has been read. Reading happens on a scroll or the "Load older mail" button, never just
-  because a list is short. Not paged: Pinned, Drafts and search results. An empty list with more to read offers the same button. Older rows,
+  sender counts cover what has been read, so a category's counts show a "+" (`more` on the group, `countText` / `groupDetail` in
+  `shared/focus-list.ts`) while older mail is unread. Reading happens on a scroll or a wheel turn near the end of the list (there is no button under a list of rows), and
+  the plain list also reads on until its rows reach the bottom of the window (`fill` in `FocusedList`'s `older`, so no blank
+  space shows even in full screen). A filtered list (search, unread only, a sender, domain or open category) never reads just
+  because it is short: a sender with two conversations must not pull in the whole mailbox. Reading everything at once for the
+  main list was tried and dropped (decided: paging stays). Not paged: Pinned, Drafts and search results. Only an empty list with more to read offers a "Load older mail" button, since it has nothing to scroll. Older rows,
   and those a search brings from further back, are `unlisted`: listing them sends nothing to the model (stored
   answer, else the header guess; see "What is sorted"), previews they lack are downloaded as they come into sight, and
   block rules never move them on their own (`mailToTrash`). Opening a conversation reads all of its stored messages
@@ -391,6 +403,23 @@ dropped the headers can arrive under another one, so the person can **merge** co
   `MAX_MERGE_AT_ONCE` conversations per request (a sanity limit on one request, not on how many a conversation holds).
 - **The links follow the server's thread id.** If a server hands out other ids, the link stops applying and the
   conversations show apart again; mail is never lost.
+
+## Quoted history is folded under an ellipsis
+
+A message in a conversation shows what its sender wrote; the history it replies to is folded under the same ellipsis
+key as the composer's (`QuoteToggle` in `components/mail/quote-toggle.tsx`, used by both). Code: `lib/quoted-history.ts`;
+state is `quotesShown` in `ThreadView` (per message id, reset when the conversation changes).
+
+- **Only history that ends the message is folded.** A reply written under the quote or between its parts stays in view,
+  a message that is only history (or a forward) is shown whole, and nothing is removed or rewritten: HTML is wrapped in
+  `.minimail-quote` inside the frame and hidden by a class on its body (`minimail-folded`), so showing it reloads nothing;
+  plain text is split by `splitQuotedText`. A frame with a fold is measured from zero so folding shrinks it again.
+- **Opt-in.** `MessageBody` folds only when given `quotes`; the composer's forwarded original and anything else that
+  must show a message as it will be sent passes none.
+- **Find opens it.** The conversation's ⌘F unfolds the history of a message when the word is only (or also) there
+  (`quotedText`, same detection as the fold), so every counted match can be reached.
+- **The composer's quoted box** (`QuotedText`) takes the room its text needs (`field-sizing: content`, no maximum
+  height); the composer's page scrolls.
 
 ## Undo
 

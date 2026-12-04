@@ -40,10 +40,24 @@ export type GroupListItem = GroupDef & {
   hasUnread: boolean;
   /** How many of the group's conversations are unread. */
   unreadCount: number;
+  /** Older stored mail has not been read yet, so the counts can still grow: they show a "+". */
+  more: boolean;
   chips: SenderChip[];
   /** A minimized category listed under its heading: a slim row without sender chips. */
   slim?: boolean;
 };
+
+/** "12" or "12+": a count that older mail not read yet can still raise. */
+export function countText(count: number, more: boolean): string {
+  return more ? `${count}+` : String(count);
+}
+
+/** "12 conversations · 3 unread", for a tooltip or a label. */
+export function groupDetail(group: Pick<GroupListItem, "count" | "unreadCount" | "more">): string {
+  const noun = group.count === 1 && !group.more ? "conversation" : "conversations";
+  const unread = group.unreadCount > 0 ? ` · ${countText(group.unreadCount, group.more)} unread` : "";
+  return `${countText(group.count, group.more)} ${noun}${unread}`;
+}
 
 export type ListItem =
   | {
@@ -293,6 +307,7 @@ export function buildFocusedList(
       count: members.length,
       hasUnread: members.some((t) => t.unread),
       unreadCount: members.filter((t) => t.unread).length,
+      more: since !== undefined,
       chips: buildChips(members),
     });
   }

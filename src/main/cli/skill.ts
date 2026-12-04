@@ -59,7 +59,7 @@ Run it as \`minimail <command>\`. If the shell says \`minimail\` is not found (t
 - Change many at once: \`minimail archive --search "from:news@example.com before:2025-01-01" --dry-run\` counts first; without \`--dry-run\`, more than 100 run in the background (\`minimail jobs --wait\`) and one \`minimail undo <ref>\` takes it all back
 - Write a reply for the user to review: \`minimail draft reply <message-id> --body "..."\`, then send it with \`minimail send <draft-id>\` only when the user asked, and check \`minimail outbox --wait\` before saying it went
 - Change a setting (shortcuts, color mode, what the lists show, notifications): \`minimail settings\` shows the values as JSON, \`minimail settings --schema\` says what is accepted, and \`minimail settings edit --json '{"view": {"unreadOnly": true}}' --dry-run\` checks a change before it is made
-- Show something to the user: \`minimail open <message-id>\`
+- Show something to the user: \`minimail open <message-id>\`. To show several messages, use one list the user can click through instead of opening them one after another: \`minimail view <message-id>... --title "Subscriptions to check"\` (or \`minimail view --search "from:stripe.com" --title "Stripe"\`)
 `;
 }
 

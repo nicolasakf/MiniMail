@@ -6,7 +6,7 @@ import { blockIndexByKey, blockKey, listBlocks } from "./list-blocks";
 
 const section = (key: string): ListItem => ({ type: "section", key, label: key });
 const group = (key: string): ListItem =>
-  ({ type: "group", key, kind: key, label: key, hue: null, icon: null, count: 0, hasUnread: false, unreadCount: 0, chips: [] }) as ListItem;
+  ({ type: "group", key, kind: key, label: key, hue: null, icon: null, count: 0, hasUnread: false, unreadCount: 0, more: false, chips: [] }) as ListItem;
 const thread = (key: string): ListItem => ({ type: "thread", key, thread: {} as never });
 
 const items = [group("g1"), group("g2"), section("s"), thread("t1"), group("g3"), thread("t2")];

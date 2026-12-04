@@ -1,4 +1,4 @@
-import type { GroupKind, ListItem } from "@shared/focus-list";
+import { groupDetail, type GroupKind, type ListItem } from "@shared/focus-list";
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -32,9 +32,7 @@ export function CategoryDock({ groups, selectedKey, onSelect, onOpen, onMenu }: 
       className="flex shrink-0 flex-col items-center gap-2 py-2 pl-1 pr-3"
     >
       {groups.map((group) => {
-        const detail = `${group.count} conversation${group.count === 1 ? "" : "s"}${
-          group.unreadCount > 0 ? ` · ${group.unreadCount} unread` : ""
-        }`;
+        const detail = groupDetail(group);
         return (
           <Tooltip key={group.key}>
             <TooltipTrigger asChild>

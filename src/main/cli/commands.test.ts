@@ -139,6 +139,7 @@ function setup(options: Setup = {}) {
     contacts: async () => options.contacts ?? [],
     carriesCode: async (detail) => options.carriesCode?.(detail) ?? false,
     openConversation: vi.fn(),
+    openView: vi.fn((title: string, _conversations: string[]) => title),
     rows: vi.fn(async (ids: string[]) => ids.flatMap((id) => (options.known ?? []).filter((candidate) => candidate.id === id))),
     conversation: vi.fn(async (id: string) => options.conversations?.[id] ?? []),
     page: vi.fn(async (_request: PageRequest) => options.pageResult ?? { outcome: "applied" as const, count: 1, ref: "undo-test-1" }),
@@ -610,7 +611,7 @@ describe("open", () => {
     const { run, backend } = setup({ details: [detailOf(row("1"), "secret body")] });
     const answer = data(await run("open", ["a|inbox|1"]));
     expect(answer).toEqual({ opened: true, id: "a|inbox|1" });
-    expect(backend.openConversation).toHaveBeenCalledWith({ accountId: "a", threadId: "t1", folder: "inbox" });
+    expect(backend.openConversation).toHaveBeenCalledWith({ accountId: "a", threadId: "t1", folder: "inbox", messageId: "a|inbox|1" });
   });
 
   it("is allowed for a message with a sign-in code: the person reads it, not the agent", async () => {
@@ -619,11 +620,71 @@ describe("open", () => {
     expect(backend.openConversation).toHaveBeenCalled();
   });
 
+  it("opens a message in Sent", async () => {
+    const { run, backend } = setup({ details: [detailOf(row("1", { folder: "sent", id: "a|sent|1" }), "x")] });
+    expect(data(await run("open", ["a|sent|1"])).opened).toBe(true);
+    expect(backend.openConversation).toHaveBeenCalledWith(expect.objectContaining({ folder: "sent" }));
+  });
+
   it("explains when the message is gone or is in a folder it cannot show", async () => {
-    const { run } = setup({ details: [detailOf(row("1", { folder: "sent", id: "a|sent|1" }), "x")] });
+    const { run } = setup({ details: [detailOf(row("1", { folder: "drafts", id: "a|drafts|1" }), "x")] });
     expect(await run("open", ["a|inbox|7"])).toMatchObject({ ok: false, error: { code: "not-found" } });
-    expect(await run("open", ["a|sent|1"])).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await run("open", ["a|drafts|1"])).toMatchObject({ ok: false, error: { code: "usage" } });
     expect(await run("open")).toMatchObject({ ok: false, error: { code: "usage" } });
+  });
+});
+
+describe("view", () => {
+  const known = [row("1"), row("2", { folder: "archive", id: "a|archive|2" }), row("3", { folder: "sent", id: "a|sent|3" })];
+
+  it("opens the conversations of the messages named as one list and returns only the counts", async () => {
+    const { run, backend, records } = setup({ known });
+    const answer = data(await run("view", ["a|inbox|1", "a|archive|2"], { title: "To check" }));
+    expect(answer).toEqual({ opened: true, title: "To check", conversations: 2, messages: 2 });
+    expect(backend.openView).toHaveBeenCalledWith("To check", ["a:t1", "a:t2"]);
+    expect(records).toEqual([{ title: "Opened a list via CLI", detail: "view", context: "To check: 2 conversations" }]);
+  });
+
+  it("counts a conversation once however many of its messages are named", async () => {
+    const { run, backend } = setup({ known: [row("1"), row("1", { id: "a|inbox|9" })] });
+    expect(data(await run("view", ["a|inbox|1", "a|inbox|9"])).conversations).toBe(1);
+    expect(backend.openView).toHaveBeenCalledWith("From the CLI", ["a:t1"]);
+  });
+
+  it("says what the list is called when the title was taken", async () => {
+    const { run, backend } = setup({ known });
+    vi.mocked(backend.openView).mockReturnValueOnce("To check 2");
+    expect(data(await run("view", ["a|inbox|1"], { title: "To check" })).title).toBe("To check 2");
+  });
+
+  it("leaves out Sent and Drafts and says so, and refuses when nothing can be listed", async () => {
+    const { run, backend } = setup({ known });
+    expect(data(await run("view", ["a|inbox|1", "a|sent|3"]))).toMatchObject({ conversations: 1, skipped: 1 });
+    expect(backend.openView).toHaveBeenCalledWith("From the CLI", ["a:t1"]);
+    expect(await run("view", ["a|sent|3"])).toMatchObject({ ok: false, error: { code: "usage" } });
+  });
+
+  it("names ids that are gone, and fails when none is there", async () => {
+    const { run } = setup({ known });
+    expect(data(await run("view", ["a|inbox|1", "a|inbox|77"])).missing).toEqual(["a|inbox|77"]);
+    expect(await run("view", ["a|inbox|77"])).toMatchObject({ ok: false, error: { code: "not-found" } });
+    expect(await run("view")).toMatchObject({ ok: false });
+  });
+
+  it("takes a search instead of ids, in the folders asked for", async () => {
+    const { run, backend } = setup({ folders: { inbox: [row("1")], archive: [row("2", { folder: "archive", id: "a|archive|2", subject: "Receipt" })] } });
+    const answer = data(await run("view", [], { search: "subject:receipt", title: "Receipts" }));
+    expect(answer).toMatchObject({ opened: true, conversations: 1, messages: 1 });
+    expect(backend.openView).toHaveBeenCalledWith("Receipts", ["a:t2"]);
+    expect(await run("view", ["a|inbox|1"], { search: "x" })).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await run("view", ["a|inbox|1"], { folder: "archive" })).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await run("view", [], { search: "nothing-matches-this" })).toMatchObject({ ok: false, error: { code: "usage" } });
+  });
+
+  it("is always available and refuses an unknown option", async () => {
+    const { run } = setup({ known, settings: { ...ON, disabled: ["view"] } });
+    expect(data(await run("view", ["a|inbox|1"])).opened).toBe(true);
+    expect(await run("view", ["a|inbox|1"], { limit: "3" })).toMatchObject({ ok: false, error: { code: "usage" } });
   });
 });
 

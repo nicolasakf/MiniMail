@@ -369,7 +369,13 @@ function seedMessages(): MessageDetail[] {
       to: [person("Noor Haddad", "noor.haddad@gmail.com")],
       subject: "Re: Kitchen renovation quote",
       date: at(7, 18, 40),
-      text: "Thanks Noor. The oak option looks right. Could you also price the island with a sink?",
+      // A plain-text reply: the conversation folds the quoted history under an ellipsis.
+      text: [
+        "Thanks Noor. The oak option looks right. Could you also price the island with a sink?",
+        "",
+        "On Mon, Nov 23, 2026 at 10:05 AM Noor Haddad <noor.haddad@gmail.com> wrote:",
+        "> Hi Alex, here is the first quote for the kitchen. Let me know what you think of the cabinet options.",
+      ].join("\n"),
     },
     {
       key: "quote-3",
@@ -380,6 +386,8 @@ function seedMessages(): MessageDetail[] {
       date: at(5, 15, 12),
       pinned: true,
       text: "Good afternoon, thanks for the quick reply. Attached is the revised quote with the island, and we have updated the timeline to start in January.",
+      // An HTML reply in the shape Gmail writes it, with the whole history under the new text.
+      html: `<div dir="ltr">Good afternoon, thanks for the quick reply. Attached is the revised quote with the island, and we have updated the timeline to start in January.</div><br><div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">On Tue, Nov 24, 2026 at 6:40 PM ${ME_GMAIL.displayName} &lt;${ME_GMAIL.email}&gt; wrote:<br></div><blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><div dir="ltr">Thanks Noor. The oak option looks right. Could you also price the island with a sink?</div><br><div class="gmail_quote"><div dir="ltr" class="gmail_attr">On Mon, Nov 23, 2026 at 10:05 AM Noor Haddad &lt;noor.haddad@gmail.com&gt; wrote:<br></div><blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">Hi Alex, here is the first quote for the kitchen. Let me know what you think of the cabinet options.</blockquote></div></blockquote></div>`,
     },
     ...refundThread(),
     // The one message the demo "server" no longer has: opening it shows what happens to mail deleted elsewhere.
@@ -1599,6 +1607,7 @@ export function createDemoApi(): MiniMailApi {
         return () => listeners.delete(listener);
       },
       onOpenConversation() { return () => {}; },
+      onOpenView() { return () => {}; },
     },
     completion: {
       // A canned answer after a short wait, so the dimmed text can be tried without a key.

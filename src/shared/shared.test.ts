@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { defaultCategories } from "./categories";
 import { classifyMessage } from "./classify";
-import { buildFocusedList, sectionFor, threadsInGroup } from "./focus-list";
+import { buildFocusedList, countText, groupDetail, sectionFor, threadsInGroup } from "./focus-list";
 import { makeMessageId, parseMessageId } from "./ids";
 import { groupThreads, withRelatedMessages } from "./threads";
 import type { MessageSummary, SmartCategory } from "./types";
@@ -324,6 +324,17 @@ describe("buildFocusedList", () => {
     expect(items[0]).toMatchObject({ type: "group", kind: "newsletters" });
     expect(items.some((i) => i.type === "section" && i.label === "Today")).toBe(false);
     expect(items.some((i) => i.type === "section" && i.label === "October")).toBe(true);
+  });
+
+  it("marks a group's counts as still growing while older mail is unread", () => {
+    const options = { now: NOW, categories: defaultCategories() };
+    const group = (items: ReturnType<typeof buildFocusedList>) => items.find((i) => i.type === "group" && i.kind === "notifications");
+    expect(group(buildFocusedList(threads, options))).toMatchObject({ more: false });
+    expect(group(buildFocusedList(threads, { ...options, since: 0 }))).toMatchObject({ more: true });
+    expect(countText(12, true)).toBe("12+");
+    expect(countText(12, false)).toBe("12");
+    expect(groupDetail({ count: 1, unreadCount: 0, more: false })).toBe("1 conversation");
+    expect(groupDetail({ count: 12, unreadCount: 3, more: true })).toBe("12+ conversations · 3+ unread");
   });
 
   it("aggregates sender chips and unread state on a group", () => {

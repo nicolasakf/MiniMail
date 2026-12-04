@@ -66,6 +66,11 @@ const api: MiniMailApi = {
       ipcRenderer.on(IPC.mailOpenConversation, handler);
       return () => ipcRenderer.removeListener(IPC.mailOpenConversation, handler);
     },
+    onOpenView: (listener) => {
+      const handler = (_event: unknown, request: Parameters<typeof listener>[0]) => listener(request);
+      ipcRenderer.on(IPC.mailOpenView, handler);
+      return () => ipcRenderer.removeListener(IPC.mailOpenView, handler);
+    },
   },
   categories: {
     get: () => invoke(IPC.categoriesGet),

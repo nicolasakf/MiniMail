@@ -5,6 +5,7 @@ import { BellOff, Check, ChevronRight, Mail, ShieldBan, Zap } from "lucide-react
 import { isBlockedAddress } from "@shared/blocklist";
 import { isSenderMuted, settingsForAccount } from "@shared/notifications";
 import {
+  countText,
   type GroupDef,
   type GroupKind,
   type ListItem,
@@ -63,11 +64,11 @@ export function GroupTile({
 function GroupCount({ group }: { group: GroupItem }) {
   return (
     <>
-      {group.count}
+      {countText(group.count, group.more)}
       {group.unreadCount > 0 && (
         <>
           {" · "}
-          <span className="text-unread">{group.unreadCount}</span>
+          <span className="text-unread">{countText(group.unreadCount, group.more)}</span>
         </>
       )}
     </>

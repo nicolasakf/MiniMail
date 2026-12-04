@@ -44,6 +44,7 @@ import { useShortcuts } from "@/hooks/use-shortcuts";
 import { useThreadFind } from "@/hooks/use-thread-find";
 import { containsText } from "@shared/find-text";
 import { messageText } from "@/lib/thread-find";
+import { quotedText } from "@/lib/quoted-history";
 import { blockSections, muteMenuLabel, muteSections, priorityChoiceSections, useBlockList, type BlockChoice, type BlockSection, type MuteKind } from "@/lib/blocklist";
 import { mutedCheck } from "@/lib/mute";
 import { useNotificationSettings } from "@/hooks/use-notification-settings";
@@ -622,6 +623,17 @@ export function ThreadView({
   /** Bumped by "Try again" to run the download again. */
   const [attempt, setAttempt] = useState(0);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  /** The messages whose quoted history is unfolded; every other one shows only what its sender wrote. */
+  const [quotesShown, setQuotesShown] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleQuotes = useCallback(
+    (id: string) =>
+      setQuotesShown((previous) => {
+        const next = new Set(previous);
+        if (!next.delete(id)) next.add(id);
+        return next;
+      }),
+    [],
+  );
   /** Whether the messages before the last `FOLD_KEEP` are listed, or folded into one row. */
   const [showEarlier, setShowEarlier] = useState(false);
   const markedRead = useRef(false);
@@ -647,6 +659,7 @@ export function ThreadView({
     setFinished(false);
     setError(null);
     setGone(new Set());
+    setQuotesShown(new Set());
     // Open the newest message and anything unread; keep the rest collapsed.
     setExpanded(
       new Set(mailMessages.filter((message, index, all) => index === all.length - 1 || message.unread).map((message) => message.id)),
@@ -750,7 +763,7 @@ export function ThreadView({
     query: findQuery,
     listRef,
     scrollRef,
-    contentKey: `${loaded.size}:${[...expanded].join(",")}:${showEarlier}`,
+    contentKey: `${loaded.size}:${[...expanded].join(",")}:${showEarlier}:${[...quotesShown].join(",")}`,
     onReveal: stopCentering,
   });
 
@@ -787,6 +800,9 @@ export function ThreadView({
     if (!findOpen || findQuery.trim() === "") return;
     const holding = [...loaded.values()].filter((message) => containsText(messageText(message), findQuery)).map((message) => message.id);
     setExpanded((previous) => (holding.every((id) => previous.has(id)) ? previous : new Set([...previous, ...holding])));
+    // So does a word that is only in the quoted history of a message: its history is unfolded.
+    const inHistory = [...loaded.values()].filter((message) => containsText(quotedText(message), findQuery)).map((message) => message.id);
+    setQuotesShown((previous) => (inHistory.every((id) => previous.has(id)) ? previous : new Set([...previous, ...inHistory])));
     // Folded-away older messages are shown too when one of them holds the word.
     if (holding.some((id) => mailMessages.findIndex((message) => message.id === id) < foldedCountFor(mailMessages.length, showEarlier))) {
       setShowEarlier(true);
@@ -1211,7 +1227,7 @@ export function ThreadView({
                     ) : open &&
                       (message ? (
                         <div className="space-y-4 px-4 pb-4">
-                          <MessageBody message={message} />
+                          <MessageBody message={message} quotes={{ shown: quotesShown.has(message.id), onToggle: () => toggleQuotes(message.id) }} />
                         </div>
                       ) : (
                         !finished && !error && <BodySkeleton />

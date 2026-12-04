@@ -26,6 +26,7 @@ import { changesOf, resolveEdit, settingsEditJsonSchema, settingsEditSchema, val
 import { SHORTCUT_COMMANDS, shortcutHint } from "@shared/shortcuts";
 import { MAX_MERGE_AT_ONCE } from "@shared/thread-links";
 import { isEmptySearch, matchesSearch, parseSearch, type SearchLookups } from "@shared/search-query";
+import { viewTitle } from "@shared/search-views";
 import { listKey, messageUnsubscribe, unsubscribeAllowedIn } from "@shared/unsubscribe";
 import type { BlockList } from "@shared/blocklist";
 import type { PriorityList } from "@shared/priority";
@@ -103,6 +104,11 @@ export interface CliBackend {
   carriesCode(detail: MessageDetail): Promise<boolean>;
   /** Brings the window to the front on this conversation. */
   openConversation(request: OpenConversationRequest): void;
+  /**
+   * Brings the window to the front on a temporary list of conversations (`accountId:threadId`), shown as a search. The
+   * title may be taken; the name it was given is returned.
+   */
+  openView(title: string, conversations: string[]): string;
   /** The list rows for these message ids (from this computer's copy, else from the server). Ids that are gone are left out. */
   rows(ids: string[]): Promise<MessageSummary[]>;
   /** Every stored message of the conversation a message belongs to, merged ones included, however old. */
@@ -251,7 +257,7 @@ const JOB_SETTLE_MS = 24 * 3_600_000;
 const FOLDERS: readonly MailFolder[] = ["inbox", "pinned", "drafts", "sent", "archive", "spam", "trash"];
 /** What a search covers when it names no folder. */
 const SEARCH_FOLDERS: readonly MailFolder[] = ["inbox", "archive"];
-const OPENABLE: readonly string[] = ["inbox", "archive", "trash", "spam"];
+const OPENABLE: readonly string[] = ["inbox", "archive", "trash", "spam", "sent"];
 
 interface Args {
   positional: string[];
@@ -926,14 +932,43 @@ async function open(ctx: CliContext, args: Args) {
   if (!id || !parseMessageId(id)) usage("Say which message: minimail open <message-id>");
   const [detail] = await ctx.backend.get([id]);
   if (!detail) throw new CliError("not-found", `No message ${id}. It may have been moved or deleted.`);
-  if (!OPENABLE.includes(detail.folder)) usage("open works for mail in the Inbox, Archive, Trash and Spam");
+  if (!OPENABLE.includes(detail.folder)) usage("open works for mail in the Inbox, Archive, Trash, Spam and Sent");
   ctx.backend.openConversation({
     accountId: detail.accountId,
     threadId: detail.threadId,
     folder: detail.folder as OpenConversationRequest["folder"],
+    messageId: id,
   });
   ctx.record("Opened a conversation via CLI", "open", detail.subject);
   return { opened: true, id };
+}
+
+/** The folders a temporary list can show: the ones the search box covers. */
+const VIEWABLE: readonly string[] = ["inbox", "archive", "trash", "spam"];
+
+/** Shows conversations in the window as a list to click through. Reads nothing, changes nothing. */
+async function view(ctx: CliContext, args: Args) {
+  const picked = await selection(ctx, args, args.positional, "view");
+  const shown = picked.rows.filter((row) => VIEWABLE.includes(row.folder));
+  const skipped = picked.rows.length - shown.length;
+  if (shown.length === 0) {
+    usage(
+      picked.rows.length > 0
+        ? "None of those messages can be listed: a list shows mail in the Inbox, Archive, Trash and Spam, not Sent or Drafts."
+        : "Nothing matched, so there is nothing to show.",
+    );
+  }
+  const conversations = [...new Set(shown.map((row) => `${row.accountId}:${row.threadId}`))];
+  const name = ctx.backend.openView(viewTitle(flagText(args, "title")), conversations);
+  ctx.record("Opened a list via CLI", "view", `${name}: ${conversations.length} conversations`);
+  return {
+    opened: true,
+    title: name,
+    conversations: conversations.length,
+    messages: shown.length,
+    ...(picked.missing.length > 0 ? { missing: picked.missing } : {}),
+    ...(skipped > 0 ? { skipped, note: `${skipped} messages in Sent or Drafts are not in the list.` } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1683,6 +1718,8 @@ export async function handleCliRequest(raw: unknown, ctx: CliContext, signal: Ab
         return { ok: true, data: await status(ctx) };
       case "open":
         return { ok: true, data: await open(ctx, args) };
+      case "view":
+        return { ok: true, data: await view(ctx, args) };
       case "accounts":
         return { ok: true, data: await accounts(ctx) };
       case "list":

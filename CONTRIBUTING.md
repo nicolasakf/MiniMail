@@ -13,6 +13,26 @@ npm run dev:web
 
 Open the URL printed by Vite. Use `npm run dev` for changes that need Electron, such as account sign-in, system notifications, or on-disk mail storage. The [MiniMail guide](docs/guide.md) covers account setup and the demo’s slow-load and error modes.
 
+## Test the CLI with synthetic mail
+
+From the repository root, run the CLI workflow tests with:
+
+```sh
+npm test -- src/integration/cli-workflows.test.ts
+```
+
+Each test starts with a fresh fictional mailbox and runs the repository's CLI from a temporary directory. It uses a private Unix socket and keeps mailbox changes in memory. It never starts the installed app, connects to a provider, or uses your account.
+
+The suite checks help for every registered command. Its mailbox workflows cover read and pin flags, Archive previews and undo, moving to Trash and Spam, restoring to Inbox, and permanent deletion. The deletion tests verify that an Inbox message is ineligible, a preview leaves mail alone, rejection preserves the message, and approval removes it without an Undo. The bulk Archive test uses one message above the existing background-job threshold and verifies that one undo restores the batch.
+
+The `open` cases check that the CLI dispatches requests for an old archived message and a sent message. A desktop check is still needed to verify that a conversation older than the loaded folder list actually appears on screen. Use a disposable mailbox for manual tests of any destructive action.
+
+For the existing command, permission, transport and renderer tests, run:
+
+```sh
+npm test -- src/main/cli src/shared/cli-docs.test.ts src/renderer/src/lib/cli-page.test.ts
+```
+
 ## Report a bug
 
 Check the [existing issues](https://github.com/nicolasakf/MiniMail/issues) first. Include the MiniMail version or commit, where you ran it, and the shortest steps that show the problem. If you can reproduce it in the browser demo, use those steps so others can follow along without a mail account.

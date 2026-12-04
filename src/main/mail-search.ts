@@ -1,5 +1,6 @@
 import { parseSearch, isEmptySearch, matchesSearch, type SearchQuery } from "@shared/search-query";
 import { scoreMessage } from "@shared/search-rank";
+import type { SearchViews } from "@shared/search-views";
 import { parseMessageId } from "@shared/ids";
 import { extractVerificationCode, htmlToText } from "@shared/verification-code";
 import type { MailFolder, MessageSummary, SearchResponse } from "@shared/types";
@@ -104,7 +105,13 @@ export class MailSearch {
     private readonly bodies?: Pick<BodyStore, "entries" | "peek">,
     /** The conversations merged by hand: a result brings the rest of its merged conversation along. */
     private readonly links?: Pick<ThreadLinks, "key">,
+    /** The lists the CLI opened (`minimail view`): `view:` matches the conversations in one. */
+    private readonly views?: Pick<SearchViews, "has">,
   ) {}
+
+  /** Whether a stored row is in a view, by its conversation as the page sees it (a merged one under the main id). */
+  private inView = (name: string, row: MessageSummary): boolean =>
+    this.views?.has(name, this.links?.key(row) ?? `${row.accountId}:${row.threadId}`) ?? false;
 
   /** Reads the saved text that is new since the last time. Callers need not wait: a search uses what is ready. */
   indexText(): Promise<void> {
@@ -149,6 +156,7 @@ export class MailSearch {
     const lookups = {
       categoryName: categories?.name,
       accountNames: (accountId: string) => names.get(accountId) ?? "",
+      inView: this.inView,
       textOf: (message: MessageSummary) => this.texts.get(textKey(message.accountId, message.folder, parseMessageId(message.id)?.nativeId ?? ""))?.text ?? "",
     };
     let stored = await this.rows.all(ids, folders);
@@ -188,6 +196,7 @@ export class MailSearch {
       categoryName: categories?.name,
       accountNames: (accountId: string) => names.get(accountId) ?? "",
       isPriority: priority,
+      inView: this.inView,
       textOf: (message: MessageSummary) => {
         const held = this.texts.get(textKey(message.accountId, message.folder, parseMessageId(message.id)?.nativeId ?? ""));
         return held && (showCodes === true || !held.code) ? held.text : "";

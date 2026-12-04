@@ -40,6 +40,29 @@ describe("scopeOf", () => {
   });
 });
 
+describe("MailSearch view:", () => {
+  const rows = [message(1, "A"), message(2, "B"), message(3, "C", { id: "a|archive|3", folder: "archive" })];
+  const views = { has: (name: string, key: string) => name === "to check" && ["a:t1", "a:t3"].includes(key) };
+
+  it("finds the stored mail of the conversations in the view, wherever it is filed now", async () => {
+    const found = await new MailSearch(rowsOf(rows), undefined, undefined, views).find({ ...scope, query: 'view:"To check"' });
+    expect(found.messages.map((row) => row.id)).toEqual(["a|archive|3", "a|inbox|1"]);
+  });
+
+  it("asks a merged conversation by its main id, as the page sees it", async () => {
+    const links = { key: (row: MessageSummary) => (row.threadId === "t2" ? "a:t1" : `${row.accountId}:${row.threadId}`) };
+    const found = await new MailSearch(rowsOf(rows), undefined, links, views).find({ ...scope, query: 'view:"to check"' });
+    expect(found.messages.map((row) => row.id).sort()).toEqual(["a|archive|3", "a|inbox|1", "a|inbox|2"]);
+  });
+
+  it("finds nothing for a view that does not exist or when no views are kept, and answers the search box the same way", async () => {
+    expect((await new MailSearch(rowsOf(rows), undefined, undefined, views).find({ ...scope, query: "view:other" })).messages).toEqual([]);
+    expect((await new MailSearch(rowsOf(rows)).find({ ...scope, query: 'view:"to check"' })).messages).toEqual([]);
+    const response = await new MailSearch(rowsOf(rows), undefined, undefined, views).search({ query: 'view:"to check"', folders: ["inbox"], accounts });
+    expect(response.messages.map((row) => row.id)).toEqual(["a|archive|3", "a|inbox|1"]);
+  });
+});
+
 describe("MailSearch find", () => {
   it("returns every match, newest first, with no cap, and what it searched", async () => {
     const rows = Array.from({ length: MAX_RESULTS + 500 }, (_, n) => message(n, "Invoice"));

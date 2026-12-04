@@ -17,7 +17,7 @@ import type { MailFolder, MessageSummary } from "./types";
  * text into chips and back, so the text stays the one source of truth.
  */
 
-export type SearchField = "from" | "to" | "subject" | "has" | "is" | "in" | "category" | "account" | "after" | "before";
+export type SearchField = "from" | "to" | "subject" | "has" | "is" | "in" | "category" | "account" | "after" | "before" | "view";
 
 export interface SearchFieldDef {
   name: SearchField;
@@ -78,6 +78,8 @@ export const SEARCH_FIELDS: readonly SearchFieldDef[] = [
   { name: "account", hint: "Which account" },
   { name: "after", hint: "On or after a date", values: DATES },
   { name: "before", hint: "Before a date", values: DATES },
+  // Made by `minimail view`; it has no values to pick, so the "/" list leaves it out.
+  { name: "view", hint: "A list the CLI opened" },
 ];
 
 const FIELD_NAMES = new Set<string>(SEARCH_FIELDS.map((field) => field.name));
@@ -195,6 +197,8 @@ export interface SearchLookups {
   isPriority?: (message: MessageSummary) => boolean;
   /** More text of a message that plain words may match, lower case: its saved text. */
   textOf?: (message: MessageSummary) => string;
+  /** Whether a message is in a view the CLI opened, for `view:`. The name is lower case. Without it `view:` matches nothing. */
+  inView?: (name: string, message: MessageSummary) => boolean;
   /** The clock, for `after:today` and the like. */
   now?: Date;
 }
@@ -282,6 +286,8 @@ function passesValue(message: MessageSummary, field: SearchField, value: string,
       const sent = Date.parse(message.date);
       return field === "after" ? sent >= limit : sent < limit;
     }
+    case "view":
+      return lookups.inView?.(value, message) ?? false;
   }
 }
 
@@ -356,7 +362,7 @@ export function suggestSearch(
   if (raw.startsWith("/")) {
     const typed = raw.slice(1).toLowerCase();
     const fields = SEARCH_FIELDS.filter((field) => {
-      const dependent = field.name === "category" || field.name === "account";
+      const dependent = field.name === "category" || field.name === "account" || field.name === "view";
       return (!dependent || (extra[field.name]?.length ?? 0) > 0) && field.name.startsWith(typed);
     });
     return fields.length > 0 ? { kind: "fields", token, fields } : null;

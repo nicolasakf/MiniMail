@@ -2,13 +2,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { createPortal } from "react-dom";
-import { ChevronDown, Loader2 } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 
 import type { GroupKind, ListItem } from "@shared/focus-list";
 import type { Thread } from "@shared/threads";
 import type { Account, MailAction, MailFolder } from "@shared/types";
 
-import { Button } from "@/components/ui/button";
 import { effectiveCategoryLayout, useAppearance } from "@/lib/appearance";
 import {
   blockIndexByKey,
@@ -57,8 +56,11 @@ interface FocusedListProps {
   onToggleSection: (key: string) => void;
   /** Categories the user minimized: stacked at the right edge instead of listed. */
   minimized?: readonly Extract<ListItem, { type: "group" }>[];
-  /** Older mail is stored and not yet listed: scrolling to the end reads the next page of it. */
-  older?: { loading: boolean; onLoad: () => void };
+  /**
+   * Older mail is stored and not yet listed: scrolling to the end reads the next page of it. With `fill`, pages are
+   * also read until the rows reach the bottom of the window (not for a filtered list, which may be short for good).
+   */
+  older?: { loading: boolean; onLoad: () => void; fill?: boolean };
   /** Told which messages on screen were saved from headers alone, to fetch their preview. */
   onPartialRows?: (ids: readonly string[]) => void;
 }
@@ -168,14 +170,30 @@ export function FocusedList({
       virtualizer.scrollToIndex(position, { align: "auto" });
   }, [selectedKey, virtualizer]);
 
-  // Older mail is read only on a scroll, never just because the list is short: a sender with two
-  // conversations must not pull in the whole mailbox. A wheel turn counts too, for a list with
-  // nothing to scroll.
+  // Older mail is read on a scroll or a wheel turn near the end (a list with nothing to scroll has only the wheel).
   const loadIfNearEnd = () => {
     const element = containerRef.current;
     if (!older || older.loading || !element) return;
     if (element.scrollHeight - element.scrollTop - element.clientHeight < LOAD_AHEAD) older.onLoad();
   };
+
+  // A list that does not reach the bottom of the window reads on by itself, so there is no blank space under it.
+  // Only for the plain list: a sender with two conversations is short for good and must not pull in the mailbox.
+  const fillRef = useRef(() => {});
+  fillRef.current = () => {
+    const element = containerRef.current;
+    if (!older?.fill || older.loading || !element) return;
+    if (element.scrollHeight <= element.clientHeight) older.onLoad();
+  };
+  // After every render (rows measured, a page arrived) and when the window is resized (full screen).
+  useEffect(() => fillRef.current());
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element) return;
+    const watch = new ResizeObserver(() => fillRef.current());
+    watch.observe(element);
+    return () => watch.disconnect();
+  }, []);
 
   const virtualRows = virtualizer.getVirtualItems();
   const partial = onPartialRows
@@ -353,14 +371,6 @@ export function FocusedList({
             className="pointer-events-none absolute z-10 hidden rounded-sm border border-sidebar-primary/70 bg-sidebar-primary/10"
           />
         </div>
-        {older && (
-          <div className="flex justify-center py-3">
-            <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={older.loading} onClick={older.onLoad}>
-              {older.loading && <Loader2 className="size-3.5 animate-spin" />}
-              {older.loading ? "Loading older mail…" : "Load older mail"}
-            </Button>
-          </div>
-        )}
       </div>
       <CategoryDock
         groups={minimized}

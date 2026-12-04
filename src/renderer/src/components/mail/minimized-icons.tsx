@@ -1,4 +1,4 @@
-import type { GroupKind, GroupListItem } from "@shared/focus-list";
+import { groupDetail, type GroupKind, type GroupListItem } from "@shared/focus-list";
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -23,9 +23,7 @@ export function MinimizedIcons({ groups, selectedKey, onSelect, onOpen, onMenu }
   return (
     <div role="toolbar" aria-label="Minimized categories" className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
       {groups.map((group) => {
-        const detail = `${group.count} conversation${group.count === 1 ? "" : "s"}${
-          group.unreadCount > 0 ? ` · ${group.unreadCount} unread` : ""
-        }`;
+        const detail = groupDetail(group);
         return (
           <Tooltip key={group.key}>
             <TooltipTrigger asChild>

@@ -29,6 +29,7 @@ export const IPC = {
   mailVerificationCodes: "mail:verification-codes",
   mailChanged: "mail:changed",
   mailOpenConversation: "mail:open-conversation",
+  mailOpenView: "mail:open-view",
   categoriesGet: "categories:get",
   categoriesSave: "categories:save",
   categoriesSetKey: "categories:set-key",

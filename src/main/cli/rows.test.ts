@@ -57,4 +57,19 @@ describe("resolveRows", () => {
     const list = lists({ "a|inbox": [row("a", "inbox", "1")] });
     expect((await resolveRows(list, ["nonsense", "a|inbox|9", "a|inbox|1"])).map((found) => found.id)).toEqual(["a|inbox|1"]);
   });
+
+  it("looks up what the lists no longer hold among the stored rows, however old, and only for what is missing", async () => {
+    const list = lists({ "a|archive": [row("a", "archive", "9")] });
+    const stored = vi.fn(async (ids: string[]) => ids.filter((id) => id === "a|archive|1").map((id) => row("a", "archive", id.split("|")[2]!)));
+    const found = await resolveRows(list, ["a|archive|1", "a|archive|9", "a|archive|404", "nonsense"], stored);
+    expect(found.map((item) => item.id)).toEqual(["a|archive|1", "a|archive|9"]);
+    expect(stored).toHaveBeenCalledTimes(1);
+    expect(stored).toHaveBeenCalledWith(["a|archive|1", "a|archive|404"]);
+  });
+
+  it("does not ask the stored rows when the lists had everything", async () => {
+    const stored = vi.fn(async () => []);
+    await resolveRows(lists({ "a|inbox": [row("a", "inbox", "1")] }), ["a|inbox|1"], stored);
+    expect(stored).not.toHaveBeenCalled();
+  });
 });

@@ -4,11 +4,13 @@ import type { ListQuery, ListResult, MailFolder, MessageSummary } from "@shared/
 /**
  * The list rows for message ids, in the order asked, with an id that is gone left out. Each folder of
  * each account is read once: from the copy on this computer first, and from the server only for ids
- * that copy does not have (a folder never opened here, or mail that has just arrived).
+ * that copy does not have (a folder never opened here, or mail that has just arrived). A folder's list holds only
+ * its newest mail, so what is still missing is looked up among the stored rows, however old (`stored`).
  */
 export async function resolveRows(
   list: (query: ListQuery) => Promise<ListResult>,
   ids: readonly string[],
+  stored?: (ids: string[]) => Promise<MessageSummary[]>,
 ): Promise<MessageSummary[]> {
   const groups = new Map<string, { accountId: string; folder: MailFolder; wanted: Set<string> }>();
   for (const id of ids) {
@@ -30,6 +32,8 @@ export async function resolveRows(
       take((await list({ folder, accountIds: [accountId] })).messages);
     }),
   );
+  const absent = [...new Set(ids)].filter((id) => !found.has(id) && parseMessageId(id));
+  if (stored && absent.length > 0) for (const row of await stored(absent)) found.set(row.id, row);
   return ids.flatMap((id) => {
     const row = found.get(id);
     return row ? [row] : [];

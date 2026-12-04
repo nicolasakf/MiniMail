@@ -22,6 +22,7 @@ import type {
 import { api } from "@/lib/api";
 import { recordInfo } from "@/lib/events";
 import { groupByAccount, keepUnchanged, mergeAccountRows, mergeErrors } from "@/lib/merge";
+import { pageViews } from "@/lib/search-views";
 import { mapRows } from "@/lib/stored-rows";
 import { applyCategory } from "@/lib/optimistic";
 import { ACTION_LABEL, MailActions, undoRef } from "@/lib/mail-actions";
@@ -73,6 +74,7 @@ export function searchLookupsFor(
 ): SearchLookups {
   return {
     ...given,
+    inView: (name, message) => pageViews.has(name, `${message.accountId}:${message.threadId}`),
     accountNames: (accountId) => {
       const account = accounts.find((item) => item.id === accountId);
       return account ? `${account.alias ?? ""} ${account.email}` : "";

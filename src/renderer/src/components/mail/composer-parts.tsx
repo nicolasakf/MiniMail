@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 
-import { AlertCircle, CalendarClock, ChevronDown, Clock3, Ellipsis, Loader2, Paperclip, Send, X } from "lucide-react";
+import { AlertCircle, CalendarClock, ChevronDown, Clock3, Loader2, Paperclip, Send, X } from "lucide-react";
 
 import type { DraftAttachment, ForwardedMessage } from "@shared/types";
 
@@ -18,10 +18,11 @@ import { FileIcon } from "@/components/ui/file-icon";
 import { attachmentBytes, formatBytes } from "@/lib/composer-state";
 import { composeTimeLabel, joinMoment, sendLaterOptions, sendTimeHint, splitMoment } from "@/lib/send-later";
 import { cn } from "@/lib/utils";
-import { CHIP_KEY, FLAT_KEY, FLAT_KEY_IN } from "@/components/ui/keys";
+import { CHIP_KEY, FLAT_KEY_IN } from "@/components/ui/keys";
 
 import { ToolButton } from "./composer-ui";
 import { MessageBody } from "./message-body";
+import { QuoteToggle } from "./quote-toggle";
 
 /** The times Send Later offers, worked out when the menu opens so "in one hour" is never stale. */
 function SendLaterItems({ sendAt, onSchedule, onClear, onPick }: {
@@ -228,28 +229,22 @@ export function AttachmentList({ files, onRemove }: { files: readonly DraftAttac
   );
 }
 
-/** The quoted original of a reply, folded under an ellipsis and still editable. */
+/**
+ * The quoted original of a reply, folded under an ellipsis and still editable. Opened, it takes the
+ * room its text needs (the composer's page scrolls), instead of a small box with a scroll of its own.
+ */
 export function QuotedText({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const [shown, setShown] = useState(false);
   return (
     <div className="px-5 pb-4">
-      <button
-        type="button"
-        aria-expanded={shown}
-        aria-label={shown ? "Hide the quoted message" : "Show the quoted message"}
-        title={shown ? "Hide the quoted message" : "Show the quoted message"}
-        className={cn("inline-flex h-5 items-center rounded-md px-2 text-muted-foreground outline-none hover:text-foreground aria-expanded:key-on aria-expanded:text-sidebar-primary", FLAT_KEY)}
-        onClick={() => setShown((previous) => !previous)}
-      >
-        <Ellipsis className="size-4" />
-      </button>
+      <QuoteToggle shown={shown} onToggle={() => setShown((previous) => !previous)} />
       {shown && (
         <div className="mt-2 flex gap-3">
           <span aria-hidden className="groove-v shrink-0 self-stretch" />
           <textarea
             value={value}
             aria-label="Quoted message"
-            className="block max-h-72 min-h-[72px] w-full resize-none border-0 bg-transparent py-1 text-sm text-muted-foreground outline-none"
+            className="block min-h-[160px] w-full resize-none border-0 bg-transparent py-1 text-sm text-muted-foreground outline-none [field-sizing:content]"
             onChange={(event) => onChange(event.target.value)}
           />
         </div>
