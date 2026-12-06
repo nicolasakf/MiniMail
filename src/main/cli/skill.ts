@@ -54,6 +54,7 @@ Run it as \`minimail <command>\`. If the shell says \`minimail\` is not found (t
 - Find mail: \`minimail search from:anna after:week\` (the same syntax as MiniMail's search box). It covers all the mail stored on this computer, however old. For many rows use \`--limit\`, \`--offset\` and \`--fields from,date,subject\`; \`--limit 0\` gives only the count.
 - Read a file attached to a message: \`minimail attachment <message-id> <attachment-id>\` (the ids of the files are in \`minimail show\`). For a PDF or an image: \`minimail save-attachment <message-id> <attachment-id>\` gives a path to read
 - Read a message: \`minimail show <message-id>\` (ids come from \`list\` and \`search\`)
+- Read a whole conversation: \`minimail thread <message-id>\` lists every stored message of it, oldest first (each row has a \`threadId\`), then \`minimail show\` reads their text
 - Wait for a message to arrive: \`minimail wait from:github.com --timeout 5m\`
 - Tidy up when asked: \`minimail archive <message-id>...\`, \`minimail mark-read <message-id>...\`, \`minimail category Receipts <message-id>...\`
 - Change many at once: \`minimail archive --search "from:news@example.com before:2025-01-01" --dry-run\` counts first; without \`--dry-run\`, more than 100 run in the background (\`minimail jobs --wait\`) and one \`minimail undo <ref>\` takes it all back

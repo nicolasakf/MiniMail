@@ -163,6 +163,7 @@ function syntheticMailbox() {
       page: (request, timeoutMs) => bridge.request(request, timeoutMs),
       confirm: askThroughPage({ page: bridge, announce: noop, expired: noop }),
       carriesCode: async () => false,
+      codeOf: async () => null,
       isPriority: () => false,
       categories: () => [],
       contacts: async () => [],

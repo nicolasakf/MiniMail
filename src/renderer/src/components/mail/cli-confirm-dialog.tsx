@@ -107,6 +107,8 @@ function alwaysNote(card: ConfirmCard): string | null {
     case "send":
       return null;
     case "save-attachment":
+      // A sender the server could not verify is never added to the trusted list, so nothing is offered.
+      if (card.unverified) return null;
       return `"Always allow" lets the agent save attachments from ${card.email} without asking.`;
     case "delete":
       return null;
@@ -148,7 +150,10 @@ function Message({ card }: { card: SendCard }) {
       {card.preview && (
         <>
           <div className="groove-h mx-4 shrink-0" />
-          <div className="max-h-56 min-h-16 overflow-y-auto whitespace-pre-wrap break-words px-4 py-3 text-sm leading-relaxed">{card.preview}</div>
+          <div className="max-h-56 min-h-16 overflow-y-auto whitespace-pre-wrap break-words px-4 py-3 text-sm leading-relaxed">
+            {card.preview}
+            {card.previewHidden > 0 && <span className="mt-2 block text-xs text-amber">… and {card.previewHidden.toLocaleString()} more characters not shown. Open the draft to read all of it.</span>}
+          </div>
         </>
       )}
       {card.files.length > 0 && (
@@ -262,6 +267,7 @@ function Summary({ card }: { card: ConfirmCard }) {
         </span>
         {card.sendAt && <span className={line}>Scheduled for {new Date(card.sendAt).toLocaleString()}</span>}
         {card.preview && <span className="line-clamp-2 break-words text-[13px]">{card.preview}</span>}
+        {card.previewHidden > 0 && <span className="block text-xs text-amber">{card.previewHidden.toLocaleString()} more characters not shown.</span>}
         {card.files.length > 0 && <span className={line}>Files: {card.files.map((file) => file.filename).join(", ")}</span>}
         {card.filesFromCli && <span className="block text-xs text-amber">The agent attached files.</span>}
       </>
@@ -397,7 +403,7 @@ function Actions({ request, inList, safe, onOpenDraft }: { request: ConfirmReque
   const lift = inList ? FLAT_KEY_IN : "";
   const answer = (decision: ConfirmDecision) => answerRequest(request.id, decision);
   const note = alwaysNote(card);
-  const always = card.action !== "send" && card.action !== "delete" && (
+  const always = card.action !== "send" && card.action !== "delete" && !(card.action === "save-attachment" && card.unverified) && (
     <Button type="button" variant="outline" size="sm" className={lift} onClick={onFirstClick(() => answer("always"))}>
       Always allow
     </Button>

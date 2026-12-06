@@ -97,7 +97,7 @@ mail to the sorting model goes through `Categorizer`'s `ready` check.
 ## The CLI for AI agents
 
 `minimail` (code in `src/main/cli/`) lets an AI agent on this computer use MiniMail, only as far as the person
-allowed in Settings, CLI. Commands, by group: Always (status, help, open, view, undo, outbox, jobs), Read (list, search, show, attachment,
+allowed in Settings, CLI. Commands, by group: Always (status, help, open, view, undo, outbox, jobs), Read (list, search, show, thread, attachment,
 refresh, wait, categories, contacts, lists, settings), Organize (pin, mark-read, category, priority, mute, block, merge, split, `settings edit`,
 the moves), Drafts (`draft new|reply|reply-all|forward|edit|delete|list`) and Ask first (`send`, `unsubscribe`, `invitation`, `code`, `delete`, `save-attachment`).
 

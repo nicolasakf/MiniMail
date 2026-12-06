@@ -300,7 +300,8 @@ export class MailService {
   private storedRows(ids: readonly string[]): MessageSummary[] {
     return ids.flatMap((id) => {
       const ref = parseMessageId(id);
-      return (ref && this.rows?.row(ref.accountId, ref.folder, ref.nativeId)) || [];
+      // Pinned mail is the Inbox's, which is where its row is stored.
+      return (ref && this.rows?.row(ref.accountId, ref.folder === "pinned" ? "inbox" : ref.folder, ref.nativeId)) || [];
     });
   }
 
@@ -691,11 +692,14 @@ export class MailService {
         for (const detail of details) fetched.set(detail.id, this.withAnswer(detail));
       }),
     );
-    return this.links.relink(
-      ids.flatMap((id) => {
-        const detail = fetched.get(id);
-        return detail ? [detail] : [];
-      }),
+    // A provider cannot know the category, so it comes from the stored answer: the CLI withholds sign-in mail by it.
+    return this.categorizer.label(
+      this.links.relink(
+        ids.flatMap((id) => {
+          const detail = fetched.get(id);
+          return detail ? [detail] : [];
+        }),
+      ),
     );
   }
 

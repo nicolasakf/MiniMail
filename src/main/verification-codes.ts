@@ -76,18 +76,23 @@ export class VerificationCodes {
   }
 
   /**
-   * Whether the message carries a one-time code, at any age: the CLI withholds such mail, and a reset
-   * code can stay valid for days. Local rules first, then the model when one is set up. A lookup that
-   * fails counts as "no code found here" (the rules already answered, and the failure is reported).
+   * The one-time code of a message, at any age: the CLI withholds such mail, and a reset code can stay valid for
+   * days. Local rules first, then the model when one is set up. A lookup that fails gives null ("no code found
+   * here": the rules already answered, and the failure is reported).
    */
-  async carriesCode(detail: MessageDetail): Promise<boolean> {
+  async codeFor(detail: MessageDetail): Promise<string | null> {
     const key = `any:${detail.id}`;
     const cached = this.cache.get(key);
-    if (cached && (cached.code !== null || cached.settled)) return cached.code !== null;
+    if (cached && (cached.code !== null || cached.settled)) return cached.code;
     const entry = await this.resolve(detail, true);
-    if (!entry) return false;
+    if (!entry) return null;
     this.remember(key, entry);
-    return entry.code !== null;
+    return entry.code;
+  }
+
+  /** Whether the message carries a one-time code (see `codeFor`). */
+  async carriesCode(detail: MessageDetail): Promise<boolean> {
+    return (await this.codeFor(detail)) !== null;
   }
 
   private async resolve(detail: MessageDetail, anyAge = false): Promise<Entry | null> {

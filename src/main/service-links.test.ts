@@ -85,6 +85,12 @@ describe("merged conversations in the service", () => {
     expect(threads(fromJoined).sort()).toEqual(expected);
   });
 
+  it("opens the conversation of a message listed as pinned, which is stored in the Inbox", async () => {
+    const { service } = setup();
+    const pinnedId = makeMessageId({ accountId: "a", folder: "pinned", nativeId: "4" });
+    expect(threads(await service.conversation(pinnedId))).toEqual([["4", "t9", undefined]]);
+  });
+
   it("opens the two conversations apart again after a split, and after taking the merge back", async () => {
     const { service } = setup();
     const merged = service.mergeThreads({ accountId: "a", main: "t1", joining: ["t2"] })!;

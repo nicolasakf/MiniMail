@@ -513,6 +513,19 @@ describe("drafts", () => {
     expect(stored[0]).toMatchObject({ subject: "Keep", body: "changed", to: [{ name: "", email: "anna@example.com" }] });
   });
 
+  it("keeps the forwarded original when the body of a plain-text forward is edited", async () => {
+    const made = await page.handlePageRequest(
+      { kind: "draft", op: "create", compose: { mode: "forward", accountId: "a", original: original(), to: [{ name: "", email: "dee@example.com" }], body: "FYI" } },
+      deps(),
+    );
+    expect(stored[0]!.forwarded).toBeUndefined();
+    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, changes: { body: "Please read" } }, deps());
+    expect(stored[0]!.body.startsWith("Please read")).toBe(true);
+    expect(stored[0]!.body).not.toContain("FYI");
+    expect(stored[0]!.body).toContain("---------- Forwarded message ----------");
+    expect(stored[0]!.body).toContain("Lunch on Friday?");
+  });
+
   it("deletes a draft and can bring it back", async () => {
     const made = await page.handlePageRequest({ kind: "draft", op: "create", compose: { mode: "new", accountId: "a", subject: "Bye" } }, deps());
     const deleted = await page.handlePageRequest({ kind: "draft", op: "delete", id: made.draft!.id }, deps());

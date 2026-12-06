@@ -507,7 +507,7 @@ export class Categorizer {
   }
 
   /** The category each message has now, without asking for any to be sorted: for search results, however old. */
-  label(messages: readonly MessageSummary[]): MessageSummary[] {
+  label<T extends MessageSummary>(messages: readonly T[]): T[] {
     const categories = this.deps.store.categories();
     const known = new Set(categories.map((category) => category.id));
     return messages.map((message) => {

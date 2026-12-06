@@ -57,6 +57,8 @@ interface Setup {
   settings?: CliSettings;
   contacts?: ContactEntry[];
   carriesCode?: (detail: MessageDetail) => boolean;
+  /** What the AI model fallback reads out of a message the local rules cannot. */
+  codeOf?: (detail: MessageDetail) => string | null;
   /** Rows `rows()` knows, by id. */
   known?: MessageSummary[];
   /** The stored messages of a conversation, by the id of one of its messages. */
@@ -138,6 +140,7 @@ function setup(options: Setup = {}) {
     categories: () => CATEGORIES,
     contacts: async () => options.contacts ?? [],
     carriesCode: async (detail) => options.carriesCode?.(detail) ?? false,
+    codeOf: async (detail) => options.codeOf?.(detail) ?? null,
     openConversation: vi.fn(),
     openView: vi.fn((title: string, _conversations: string[]) => title),
     rows: vi.fn(async (ids: string[]) => ids.flatMap((id) => (options.known ?? []).filter((candidate) => candidate.id === id))),
@@ -538,6 +541,56 @@ describe("show", () => {
   });
 });
 
+describe("thread", () => {
+  const first = row("1", { threadId: "t" });
+  const reply = row("3", { id: "a|sent|3", folder: "sent", threadId: "t", subject: "Re: Subject 1" });
+  const later = row("5", { threadId: "t", subject: "Re: Subject 1" });
+  const conversation = [later, first, reply];
+  const conversations = { [first.id]: conversation, [reply.id]: conversation, [later.id]: conversation };
+
+  it("returns every stored message of the conversation, oldest first, with its thread id", async () => {
+    const { run, records } = setup({ conversations });
+    const answer = data(await run("thread", [first.id]));
+    expect(answer.count).toBe(3);
+    expect(answer.messages.map((message: { id: string }) => message.id)).toEqual([first.id, reply.id, later.id]);
+    expect(answer.messages.every((message: { threadId: string }) => message.threadId === "t")).toBe(true);
+    expect(answer.missing).toEqual([]);
+    expect(records[0].title).toBe("Read 3 messages via CLI");
+    expect(records[0].detail).not.toContain("Subject");
+  });
+
+  it("returns a conversation once however many of its messages are named, and names what is not stored", async () => {
+    const { run } = setup({ conversations });
+    const answer = data(await run("thread", [first.id, later.id, "a|inbox|9"]));
+    expect(answer.count).toBe(3);
+    expect(answer.missing).toEqual(["a|inbox|9"]);
+  });
+
+  it("keeps only the columns asked for, and the id", async () => {
+    const { run } = setup({ conversations });
+    const answer = data(await run("thread", [first.id], { fields: "threadId,date" }));
+    expect(Object.keys(answer.messages[0]).sort()).toEqual(["date", "id", "threadId"]);
+  });
+
+  it("withholds a message that looks like sign-in mail, and says so", async () => {
+    const code = row("4", { threadId: "t", subject: "Your verification code is 482913" });
+    const { run } = setup({ conversations: { [first.id]: [first, code] } });
+    const answer = data(await run("thread", [first.id]));
+    expect(answer.messages[1]).toMatchObject({ id: code.id, withheld: "sign-in-code" });
+    expect(JSON.stringify(answer)).not.toContain("482913");
+    expect(answer.limits.join(" ")).toContain("withheld");
+  });
+
+  it("asks for ids, rejects what is not an id and limits how many at once", async () => {
+    const { run } = setup();
+    expect(await run("thread")).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await run("thread", ["not-an-id"])).toMatchObject({ ok: false, error: { code: "usage" } });
+    const many = Array.from({ length: 101 }, (_, index) => `a|inbox|${index}`);
+    expect(await run("thread", many)).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await run("thread", [first.id], { fields: "nope" })).toMatchObject({ ok: false, error: { code: "usage" } });
+  });
+});
+
 describe("refresh", () => {
   it("returns only mail that was not on this computer before", async () => {
     const { run, backend } = setup();
@@ -888,6 +941,18 @@ describe("sign-in codes", () => {
     expect(data(await run("show", ["a|inbox|1"])).messages[0].body).toContain("482913");
     expect(data(await run("search", ["482913"])).count).toBe(1);
     expect(vi.mocked(backend.searchStored).mock.calls.length).toBeGreaterThan(0);
+  });
+
+  it("are read by the AI model when the local rules cannot find one, and `code` gives what it found", async () => {
+    const hard = detailOf(row("1", { subject: "Your login" }), "Use the number we just texted you to continue.");
+    const { run } = setup({ details: [hard], settings: { ...ON, ask: { ...ON.ask, code: "always" } }, carriesCode: () => true, codeOf: () => "771203" });
+    expect(data(await run("code", ["a|inbox|1"]))).toMatchObject({ code: "771203" });
+  });
+
+  it("say so when the model finds nothing in a message filed as sign-in mail", async () => {
+    const filed = detailOf(row("1", { categoryId: "verification-codes" }), "Click the button to sign in.");
+    const { run } = setup({ details: [filed], settings: { ...ON, ask: { ...ON.ask, code: "always" } } });
+    expect(data(await run("code", ["a|inbox|1"]))).toMatchObject({ code: null, note: expect.stringContaining("could not pick the code") });
   });
 
   it("say when a message has no code in it, without asking", async () => {
@@ -1910,6 +1975,26 @@ describe("send", () => {
     expect(backend.send).toHaveBeenCalledWith(expect.objectContaining({ id: "draft-1" }), 2 * 3_600_000);
     expect(cardOf(backend).sendAt).toBe(2 * 3_600_000);
     expect(answer).toMatchObject({ sent: false, scheduledFor: new Date(2 * 3_600_000).toISOString() });
+  });
+
+  it("sends at once when the time passed while the card waited, since the person said yes", async () => {
+    const { run, backend, settled, statusOf, advance } = withDraft({ settings: askMode("ask") });
+    vi.mocked(backend.confirm).mockImplementation(async () => {
+      advance(10 * 60_000);
+      return "once";
+    });
+    await run("send", ["draft-1"], { at: "5m" });
+    await settled();
+    expect(statusOf()).toBe("sent");
+    expect(backend.send).toHaveBeenCalledWith(expect.objectContaining({ id: "draft-1" }), null);
+  });
+
+  it("tells the card how much of a long message is not shown", async () => {
+    const { run, backend, settled } = withDraft({ settings: askMode("ask") }, savedDraft({ body: "x".repeat(700) }));
+    await run("send", ["draft-1"]);
+    await settled();
+    expect(cardOf(backend).preview).toHaveLength(600);
+    expect(cardOf(backend)).toMatchObject({ previewHidden: 100 });
   });
 
   it("refuses a time that is not one before asking anyone", async () => {

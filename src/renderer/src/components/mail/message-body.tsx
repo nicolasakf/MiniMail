@@ -84,6 +84,8 @@ function HtmlBody({ html, from, authenticated, quotes }: { html: string; quotes?
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(FRAME_HEIGHT);
   const resizeRef = useRef<(() => void) | null>(null);
+  /** The document the frame's measuring and listeners are attached to, so each one is set up once. */
+  const attachedRef = useRef<Document | null>(null);
   const [clicked, setClicked] = useState(false);
   /** How many pieces of quoted history the frame holds (set when it loads). */
   const [quoteCount, setQuoteCount] = useState(0);
@@ -113,10 +115,14 @@ function HtmlBody({ html, from, authenticated, quotes }: { html: string; quotes?
     [clean, allowRemote, render, palette],
   );
 
-  /** Sizes the frame to its content and routes link clicks to the system browser. */
-  const handleLoad = useCallback(() => {
+  /**
+   * Sizes the frame to its content and routes link clicks to the system browser. It runs once per document,
+   * as soon as the page is parsed (see the effect below) and again, harmlessly, on the frame's `load`.
+   */
+  const attach = useCallback(() => {
     const doc = frameRef.current?.contentDocument;
-    if (!doc) return;
+    if (!doc || attachedRef.current === doc) return;
+    attachedRef.current = doc;
 
     // The quoted history stays in the page, hidden by a class, so showing it again reloads nothing.
     const fold = quotesRef.current;
@@ -172,7 +178,22 @@ function HtmlBody({ html, from, authenticated, quotes }: { html: string; quotes?
 
   useEffect(() => {
     setHeight(FRAME_HEIGHT);
-  }, [document_]);
+    // The frame's `load` waits for every image, and a slow one would leave the frame at its starting height
+    // with the page already painted (as when "Load images" is clicked). So the new page is picked up as soon
+    // as it is parsed, and `load` only covers whatever this misses.
+    const previous = attachedRef.current;
+    let raf = 0;
+    const watch = () => {
+      const doc = frameRef.current?.contentDocument;
+      if (doc && doc !== previous && doc.location.href === "about:srcdoc" && doc.readyState !== "loading" && doc.body) {
+        attach();
+        return;
+      }
+      raf = requestAnimationFrame(watch);
+    };
+    watch();
+    return () => cancelAnimationFrame(raf);
+  }, [document_, attach]);
 
   const folded = quotes !== undefined && !quotes.shown;
   useEffect(() => {
@@ -225,7 +246,7 @@ function HtmlBody({ html, from, authenticated, quotes }: { html: string; quotes?
         sandbox="allow-same-origin"
         scrolling="no"
         srcDoc={document_}
-        onLoad={handleLoad}
+        onLoad={attach}
         className={cn("w-full overflow-hidden rounded-lg border-0", render === "white" ? "bg-white" : "bg-transparent")}
         style={{ height }}
       />

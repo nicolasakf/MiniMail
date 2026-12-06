@@ -641,6 +641,7 @@ if (!app.requestSingleInstanceLock()) {
       categories: () => categorizer.state().categories,
       contacts: () => service!.contacts(),
       carriesCode: (detail) => codes.carriesCode(detail),
+      codeOf: (detail) => codes.codeFor(detail),
       openConversation,
       openView,
       rows: (ids) => resolveRows((query) => service!.list(query), ids, (missing) => service!.stored(missing)),

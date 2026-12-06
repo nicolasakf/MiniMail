@@ -225,6 +225,18 @@ async function draftFromCompose(compose: DraftCompose, deps: PageDeps): Promise<
   };
 }
 
+const FORWARD_MARKER = "---------- Forwarded message ----------";
+
+/**
+ * The body after `draft edit --body`. A plain-text forward carries the original inside its body, below the
+ * marker line, so what the agent wrote replaces only what is above it.
+ */
+function editedBody(previous: SavedDraft, written: string): string {
+  if (previous.mode !== "forward" || previous.forwarded) return written;
+  const at = previous.body.indexOf(FORWARD_MARKER);
+  return at < 0 ? written : `${written}\n\n${previous.body.slice(at)}`;
+}
+
 function changedDraft(previous: SavedDraft, changes: DraftChanges): SavedDraft {
   return {
     ...previous,
@@ -233,7 +245,7 @@ function changedDraft(previous: SavedDraft, changes: DraftChanges): SavedDraft {
     ...(changes.cc ? { cc: changes.cc } : {}),
     ...(changes.bcc ? { bcc: changes.bcc } : {}),
     ...(changes.subject !== undefined ? { subject: changes.subject } : {}),
-    ...(changes.body !== undefined ? { body: changes.body, bodyHtml: undefined } : {}),
+    ...(changes.body !== undefined ? { body: editedBody(previous, changes.body), bodyHtml: undefined } : {}),
     ...(changes.attachments && changes.attachments.length > 0 ? { attachments: [...(previous.attachments ?? []), ...changes.attachments] } : {}),
   };
 }

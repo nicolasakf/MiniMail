@@ -47,6 +47,8 @@ export type ConfirmCard =
       subject: string;
       /** The start of the message, so the person sees what is going out. */
       preview: string;
+      /** How many characters of the message come after the preview and are not shown. */
+      previewHidden: number;
       files: { filename: string; size: number }[];
       /** The agent attached files to this draft: it always asks, and "always allow" is not offered. */
       filesFromCli: boolean;

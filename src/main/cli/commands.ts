@@ -102,6 +102,8 @@ export interface CliBackend {
   contacts(): Promise<ContactEntry[]>;
   /** Whether the opened message carries a sign-in code (local rules, then the AI model when set up). */
   carriesCode(detail: MessageDetail): Promise<boolean>;
+  /** The sign-in code of an opened message: the local rules first, then the AI model when set up. */
+  codeOf(detail: MessageDetail): Promise<string | null>;
   /** Brings the window to the front on this conversation. */
   openConversation(request: OpenConversationRequest): void;
   /**
@@ -251,13 +253,17 @@ const WAIT_MAX_MS = 30 * 60_000;
 const MAX_SHOW = 100;
 /** Senders and domains one block, mute or priority command names: the lists of the app itself hold up to 1,000 of each kind. */
 const MAX_TARGETS = 1000;
+/** A scheduled send whose time is this close or past when the person answers goes out at once, since the composer refuses a past time. */
+const LATE_SEND_MS = 2_000;
+/** How much of a message the send card shows; the card says how much more there is. */
+const SEND_PREVIEW_CHARS = 600;
 /** How long the page may take to have the server accept every message of a large change (the answer is not waited for). */
 const JOB_SETTLE_MS = 24 * 3_600_000;
 
 const FOLDERS: readonly MailFolder[] = ["inbox", "pinned", "drafts", "sent", "archive", "spam", "trash"];
 /** What a search covers when it names no folder. */
 const SEARCH_FOLDERS: readonly MailFolder[] = ["inbox", "archive"];
-const OPENABLE: readonly string[] = ["inbox", "archive", "trash", "spam", "sent"];
+const OPENABLE: readonly string[] = ["inbox", "pinned", "archive", "trash", "spam", "sent"];
 
 interface Args {
   positional: string[];
@@ -752,6 +758,26 @@ async function show(ctx: CliContext, args: Args) {
   return { untrusted: UNTRUSTED_NOTE, messages: shown, missing, ...limitsOf(ctx, shown) };
 }
 
+/** Every stored message of the conversations the named messages belong to, oldest first. Their text is read with `show`. */
+async function thread(ctx: CliContext, args: Args) {
+  const ids = [...new Set(args.positional)];
+  if (ids.length === 0) usage("Say which message: minimail thread <message-id> (ids come from list and search)");
+  if (ids.length > MAX_SHOW) usage(`Name up to ${MAX_SHOW} messages at a time`);
+  for (const id of ids) if (!parseMessageId(id)) usage(`"${id}" is not a message id. Ids look like the ones list and search return`);
+  const fields = fieldList(args);
+  const found = new Map<string, MessageSummary>();
+  const missing: string[] = [];
+  for (const id of ids) {
+    const rows = await ctx.backend.conversation(id);
+    if (rows.length === 0) missing.push(id);
+    for (const row of rows) found.set(row.id, row);
+  }
+  const shaping = shapingOf(ctx);
+  const shown = [...found.values()].sort((a, b) => -byNewest(a, b)).map((row) => pickFields(rowForCli(row, shaping), fields));
+  recordRead(ctx, "thread", shown);
+  return { untrusted: UNTRUSTED_NOTE, count: shown.length, messages: shown, missing, ...limitsOf(ctx, shown) };
+}
+
 async function attachment(ctx: CliContext, args: Args) {
   const [id, attachmentId] = args.positional;
   if (!id || !parseMessageId(id) || !attachmentId) usage("Say which file: minimail attachment <message-id> <attachment-id> (the attachment id is in the files of `show`)");
@@ -789,9 +815,10 @@ async function code(ctx: CliContext, args: Args) {
   if (!id || !parseMessageId(id)) usage("Say which message: minimail code <message-id>");
   const [detail] = await ctx.backend.get([id]);
   if (!detail) throw new CliError("not-found", `No message ${id}. It may have been moved or deleted.`);
-  const value = codeOf(detail);
+  const value = codeOf(detail) ?? (await ctx.backend.codeOf(detail));
   if (value === null) {
-    const isCode = detailCarriesCode(detail) || (await ctx.backend.carriesCode(detail));
+    // Filed as sign-in mail (by the sorter or by hand) even though no code could be read out of it.
+    const isCode = detailCarriesCode(detail);
     return {
       id,
       code: null,
@@ -936,7 +963,8 @@ async function open(ctx: CliContext, args: Args) {
   ctx.backend.openConversation({
     accountId: detail.accountId,
     threadId: detail.threadId,
-    folder: detail.folder as OpenConversationRequest["folder"],
+    // Pinned mail is in the Inbox: the conversation opens there.
+    folder: (detail.folder === "pinned" ? "inbox" : detail.folder) as OpenConversationRequest["folder"],
     messageId: id,
   });
   ctx.record("Opened a conversation via CLI", "open", detail.subject);
@@ -944,7 +972,7 @@ async function open(ctx: CliContext, args: Args) {
 }
 
 /** The folders a temporary list can show: the ones the search box covers. */
-const VIEWABLE: readonly string[] = ["inbox", "archive", "trash", "spam"];
+const VIEWABLE: readonly string[] = ["inbox", "pinned", "archive", "trash", "spam"];
 
 /** Shows conversations in the window as a list to click through. Reads nothing, changes nothing. */
 async function view(ctx: CliContext, args: Args) {
@@ -1474,6 +1502,7 @@ async function send(ctx: CliContext, args: Args) {
   }
 
   const canAlways = !filesFromCli && settings.ask.send === "ask";
+  const whole = [saved.body, saved.quoted ?? "", saved.forwarded ? `${saved.forwarded.header}\n\n${saved.forwarded.text}` : ""].filter((part) => part.trim()).join("\n\n");
   const card: ConfirmCard = {
     action: "send",
     draftId: id,
@@ -1482,7 +1511,8 @@ async function send(ctx: CliContext, args: Args) {
     cc: names(saved.cc),
     bcc: names(saved.bcc),
     subject,
-    preview: [saved.body, saved.quoted ?? "", saved.forwarded ? `${saved.forwarded.header}\n\n${saved.forwarded.text}` : ""].filter((part) => part.trim()).join("\n\n").slice(0, 600),
+    preview: whole.slice(0, SEND_PREVIEW_CHARS),
+    previewHidden: Math.max(0, whole.length - SEND_PREVIEW_CHARS),
     files: (saved.attachments ?? []).map((file) => ({ filename: file.filename, size: Buffer.byteLength(file.contentBase64, "base64") })),
     filesFromCli,
     sendAt: at,
@@ -1546,7 +1576,8 @@ async function askThenSend(
           allowedRecipients: [...new Set([...current.allowedRecipients, ...forGood])].slice(0, MAX_ALLOWED_RECIPIENTS),
         }));
       }
-      await deliver(ctx, now, at, everyone);
+      // The time chosen can pass while the card waits for an answer; the person said yes, so it goes out now.
+      await deliver(ctx, now, at !== null && at <= ctx.now() + LATE_SEND_MS ? null : at, everyone);
     });
   } catch (error) {
     failed(error instanceof Error ? error.message : String(error));
@@ -1728,6 +1759,8 @@ export async function handleCliRequest(raw: unknown, ctx: CliContext, signal: Ab
         return { ok: true, data: await search(ctx, args) };
       case "show":
         return { ok: true, data: await show(ctx, args) };
+      case "thread":
+        return { ok: true, data: await thread(ctx, args) };
       case "attachment":
         return { ok: true, data: await attachment(ctx, args) };
       case "refresh":

@@ -43,8 +43,12 @@ let queue: Promise<void> = Promise.resolve();
 
 function update(change: (settings: CliSettings) => CliSettings): Promise<void> {
   queue = queue.then(async () => {
-    const before = current;
-    if (!before) return;
+    if (!current) return;
+    // The main process also changes these settings (an "Always allow" on a card adds an address), so the change
+    // starts from what is saved now, never from this page's older copy, which would put those answers back.
+    const saved = await api.cli.get().catch(() => null); // expected: recorded by the main process
+    const before = saved ?? current;
+    if (saved) publish(saved);
     const next = change(before.settings);
     publish({ ...before, settings: next });
     try {
@@ -57,9 +61,23 @@ function update(change: (settings: CliSettings) => CliSettings): Promise<void> {
   return queue;
 }
 
+/** Reads the saved state again, so a change made from a card in the meantime shows. */
+function refresh(): void {
+  api.cli
+    .get()
+    .then(publish)
+    .catch(() => undefined); // expected: recorded by the main process
+}
+
 export function useCli() {
   const state = useSyncExternalStore(subscribe, () => current);
   useEffect(load, []);
+  useEffect(() => {
+    // Answers given on a card change the lists below while the page is open; coming back to it shows them.
+    window.addEventListener("focus", refresh);
+    refresh();
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
   const change = useCallback(update, []);
   return { state, update: change };
 }

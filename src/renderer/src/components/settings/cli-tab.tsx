@@ -273,6 +273,38 @@ function AnyoneDialog({ open, onChosen, onAnyone }: { open: boolean; onChosen: (
   );
 }
 
+/** Asked before sign-in codes are given to the CLI without asking: the safer answer is the one that has the focus. */
+function CodesDialog({ open, onKeep, onAlways }: { open: boolean; onKeep: () => void; onAlways: () => void }) {
+  const safe = useRef<HTMLButtonElement>(null);
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onKeep()}>
+      {/* The dialog would focus the first button, which is the risky one: the safe one gets the focus. */}
+      <DialogContent
+        className="max-w-md"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          safe.current?.focus();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>Give sign-in codes to the CLI without asking?</DialogTitle>
+          <DialogDescription>
+            Sign-in and reset codes let anyone who has them into your accounts. With this on, mail that carries a code is no longer withheld from your agent, and an email written to trick it can make it pass the code on.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter className="gap-2 sm:gap-2">
+          <Button type="button" variant="outline" onClick={onAlways}>
+            Always give codes
+          </Button>
+          <Button ref={safe} type="button" onClick={onKeep}>
+            Keep asking
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 const ASK_OPTIONS: Record<AskCommand, readonly { value: AskMode; label: string }[]> = {
   send: [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }, { value: "always", label: "Anyone" }],
   unsubscribe: [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }, { value: "always", label: "Always" }],
@@ -285,6 +317,7 @@ const ASK_OPTIONS: Record<AskCommand, readonly { value: AskMode; label: string }
 /** The commands that cannot be undone: each is off, asks first (the default), or goes ahead. Sending also has the list of people it may go to. */
 function AskGroup({ group, settings, update }: { group: CliGroupDef; settings: CliSettings; update: Change }) {
   const [askAnyone, setAskAnyone] = useState(false);
+  const [askCodes, setAskCodes] = useState(false);
   const commands = (CLI_COMMANDS as readonly CliCommandDef[]).filter((command) => command.group === group.id);
   const set = (command: AskCommand, mode: AskMode) => update((current) => ({ ...current, ask: { ...current.ask, [command]: mode } }));
   return (
@@ -311,7 +344,11 @@ function AskGroup({ group, settings, update }: { group: CliGroupDef; settings: C
                     ariaLabel={`When the CLI uses ${command}`}
                     value={settings.ask[command]}
                     options={ASK_OPTIONS[command]}
-                    onValueChange={(mode) => (command === "send" && mode === "always" ? setAskAnyone(true) : void set(command, mode))}
+                    onValueChange={(mode) => {
+                      if (mode === "always" && command === "send") setAskAnyone(true);
+                      else if (mode === "always" && command === "code") setAskCodes(true);
+                      else void set(command, mode);
+                    }}
                   />
                 </div>
               </div>
@@ -330,6 +367,17 @@ function AskGroup({ group, settings, update }: { group: CliGroupDef; settings: C
         onAnyone={() => {
           setAskAnyone(false);
           void set("send", "always");
+        }}
+      />
+      <CodesDialog
+        open={askCodes}
+        onKeep={() => {
+          setAskCodes(false);
+          if (settings.ask.code === "always") void set("code", "ask");
+        }}
+        onAlways={() => {
+          setAskCodes(false);
+          void set("code", "always");
         }}
       />
     </section>
@@ -422,7 +470,7 @@ export function CliTab() {
     <div className="space-y-6">
       <SettingsPageHeader title="CLI" />
       <p className="max-w-2xl text-sm text-muted-foreground">
-        AI agents on this computer, such as Claude Code or Codex, can use the <code className="font-mono text-xs">minimail</code> command. They can only do what is switched on here. Messages with sign-in codes are withheld.
+        AI agents on this computer, such as Claude Code or Codex, can use the <code className="font-mono text-xs">minimail</code> command. They can only do what is switched on here. {settings.ask.code === "always" ? "Messages with sign-in codes are given without asking." : "Messages with sign-in codes are withheld."}
       </p>
 
       <div className="max-w-2xl space-y-3">

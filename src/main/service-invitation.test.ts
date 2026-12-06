@@ -49,7 +49,7 @@ function setup(found: MessageDetail) {
   const respondToInvitation = vi.fn(async () => undefined);
   const get = vi.fn(async () => [found]);
   const answers = new InvitationAnswers(join(dir, "answers.json"));
-  const service = new MailService(new AccountStore(join(dir, "accounts.json")), {}, async () => undefined, {} as Categorizer, undefined, answers);
+  const service = new MailService(new AccountStore(join(dir, "accounts.json")), {}, async () => undefined, { label: (rows: unknown[]) => rows } as unknown as Categorizer, undefined, answers);
   vi.spyOn(service as unknown as { providerForId: () => unknown }, "providerForId").mockReturnValue({ get, respondToInvitation });
   return { service, respondToInvitation, answers };
 }

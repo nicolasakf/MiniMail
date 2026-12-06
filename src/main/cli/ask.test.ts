@@ -25,7 +25,7 @@ function setup() {
   return { ask: askThroughPage({ page, announce, expired }), sent, announce, expired, readyAgain };
 }
 
-const message: ConfirmCard = { action: "send", draftId: "d", from: "me@x.test", to: ["a@x.test"], cc: [], bcc: [], subject: "Hi", preview: "", files: [], filesFromCli: false, sendAt: null, newRecipients: ["a@x.test"], canAlways: true };
+const message: ConfirmCard = { action: "send", draftId: "d", from: "me@x.test", to: ["a@x.test"], cc: [], bcc: [], subject: "Hi", preview: "", previewHidden: 0, files: [], filesFromCli: false, sendAt: null, newRecipients: ["a@x.test"], canAlways: true };
 
 const answered = (decision: PageResult["decision"]): PageResult => ({ outcome: "applied", count: 0, decision });
 
