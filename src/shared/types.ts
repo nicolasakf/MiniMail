@@ -574,8 +574,11 @@ export interface SearchResponse {
 
 /** The download of older mail's rows now under way: what each account has done of what it has to do. */
 export interface HistoryState {
-  /** The accounts whose older mail is downloading; `previews` once the mail itself is in and its previews follow. */
-  accounts: { accountId: string; done: number; total: number; previews?: boolean }[];
+  /**
+   * The accounts whose older mail is downloading; `previews` once the mail itself is in and its previews follow,
+   * `folders` for the first download of IMAP folders shown inside another one.
+   */
+  accounts: { accountId: string; done: number; total: number; previews?: boolean; folders?: boolean }[];
 }
 
 export interface ListResult {

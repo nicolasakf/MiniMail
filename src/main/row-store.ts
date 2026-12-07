@@ -7,7 +7,7 @@ import type { MailFolder, MessageSummary } from "@shared/types";
 import { createPreviewFailureTable } from "./body-store";
 import type { Cipher } from "./category-store";
 import { reportError } from "./events";
-import type { CachedFolder, DeltaState, HistoryMark, RowRef, SummaryStore } from "./providers/summary-cache";
+import type { CachedFolder, DeltaState, HistoryMark, MailboxState, RowRef, SummaryStore } from "./providers/summary-cache";
 
 /** How many of a folder's newest rows `load` answers with: the list window and a little headroom. */
 const LOADED = MAIL_WINDOW + 100;
@@ -113,6 +113,9 @@ export class RowStore {
       partial: (folder) => this.partial(accountId, folder),
       mark: (folder) => this.mark(accountId, folder),
       setMark: (folder, mark) => this.setMark(accountId, folder, mark),
+      mailbox: (folder, key) => this.mailbox(accountId, folder, key),
+      setMailbox: (folder, key, state) => this.setMailbox(accountId, folder, key, state),
+      mailboxes: (folder) => this.mailboxes(accountId, folder),
     };
   }
 
@@ -279,6 +282,39 @@ export class RowStore {
         .prepare("UPDATE folders SET complete = ?, top = ? WHERE account = ? AND folder = ?")
         .run(mark?.complete ? 1 : 0, mark?.top ?? "", account, folder);
     });
+  }
+
+  // An extra mailbox has a row of its own in `folders`, named `<folder>/<key>`; its messages are rows of the folder.
+  mailbox(account: string, folder: MailFolder, key: string): MailboxState | undefined {
+    return this.guard("Could not read the saved mail list", account, undefined, () => {
+      const found = this.db.prepare("SELECT validity, complete, top FROM folders WHERE account = ? AND folder = ?").get(account, `${folder}/${key}`) as
+        | { validity: string; complete: number; top: string }
+        | undefined;
+      return found ? { uidValidity: found.validity, complete: found.complete === 1, top: found.top } : undefined;
+    });
+  }
+
+  setMailbox(account: string, folder: MailFolder, key: string, state: MailboxState | null): void {
+    if (this.dropped.has(account)) return;
+    this.guard("Could not save the mail list", account, undefined, () => {
+      if (!state) {
+        this.db.prepare("DELETE FROM folders WHERE account = ? AND folder = ?").run(account, `${folder}/${key}`);
+        return;
+      }
+      this.db
+        .prepare(
+          "INSERT INTO folders (account, folder, validity, complete, top) VALUES (?, ?, ?, ?, ?) ON CONFLICT (account, folder) DO UPDATE SET validity = excluded.validity, complete = excluded.complete, top = excluded.top",
+        )
+        .run(account, `${folder}/${key}`, state.uidValidity, state.complete ? 1 : 0, state.top);
+    });
+  }
+
+  mailboxes(account: string, folder: MailFolder): string[] {
+    return this.guard("Could not read the saved mail list", account, [], () =>
+      (this.db.prepare("SELECT folder FROM folders WHERE account = ? AND folder LIKE ?").all(account, `${folder}/%`) as { folder: string }[]).map(
+        (row) => row.folder.slice(folder.length + 1),
+      ),
+    );
   }
 
   /** Every stored row of these folders, opened in small batches that yield, so a long history never freezes the app. */

@@ -17,3 +17,11 @@ declare module "*?raw" {
   const content: string;
   export default content;
 }
+
+/** imapflow's table of the names mail folders go by, in many languages (it ships no types for it). */
+declare module "imapflow/lib/special-use.js" {
+  const names: {
+    specialUse(hasExtension: boolean, folder: { flags: Set<string>; name: string }): { flag?: string | null } | undefined;
+  };
+  export default names;
+}

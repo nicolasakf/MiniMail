@@ -379,6 +379,21 @@ textures are made by `scripts/generate-grain.mjs` (`assets/grain-light.png`, `gr
 - The primitives in `components/ui` already carry all of this; a new part should use them or the classes above rather
   than its own border, fill and shadow.
 
+## IMAP folders that are not one of MiniMail's
+
+Servers keep mail in folders MiniMail has no place for (Zoho files it under `Notification` and `Newsletter`). Every
+selectable mailbox of an IMAP account is read (`providers/imap-folders.ts`): the ones that are not a folder's own are shown
+in the **Inbox**, subfolders included, except a second Sent, Drafts, Trash, Spam or Archive mailbox, which joins that
+folder. Left out: views of other mail (`\All`, `\Flagged`, `\Important`) and everything of Gmail, whose mailboxes are labels.
+Reading never moves anything on the server; actions run in the mailbox the message is in, and moving it back in the same
+session (Undo) returns it there.
+
+- **Ids** of extra mailboxes are `<key>.<UIDVALIDITY>.<UID>`; anything new in the IMAP provider goes through
+  `placesOf` / `parseNativeId`, never `Number(nativeId)`.
+- **A first download never holds up a list** (`importExtra`); the rail counts it. Afterwards a mailbox is only opened when
+  `STATUS` says it changed.
+- **IDLE only hears the Inbox**, so an account with extra Inbox mailboxes is polled like one that cannot be pushed to.
+
 ## Merged conversations
 
 A conversation is the messages with one `accountId:threadId`, and the server gives the id. A reply from a client that

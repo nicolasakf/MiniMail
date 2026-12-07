@@ -198,7 +198,8 @@ function historyLabel(history: HistoryState["accounts"]): string {
     return [`${what}: ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`];
   };
   return [
-    ...count("Downloading older mail", history.filter((account) => !account.previews)),
+    ...count("Downloading mail from other folders", history.filter((account) => account.folders)),
+    ...count("Downloading older mail", history.filter((account) => !account.previews && !account.folders)),
     ...count("Downloading previews of older mail", history.filter((account) => account.previews)),
   ].join(". ");
 }

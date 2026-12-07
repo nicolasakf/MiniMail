@@ -85,9 +85,20 @@ All tables are `WITHOUT ROWID`. Times are milliseconds since 1970.
 | --- | --- |
 | `account` | MiniMail's id for the account. A removed and re-added account gets a new one. |
 | `folder` | `inbox`, `sent`, `drafts`, `archive`, `trash`, `spam` or `pinned`. |
-| `native` | The server's id of the message in that folder: the IMAP UID, or the Outlook (Graph) id. It changes when the message moves. |
+| `native` | The server's id of the message in that folder: the IMAP UID, or the Outlook (Graph) id. It changes when the message moves. For mail of an extra IMAP mailbox: `<key>.<UIDVALIDITY>.<UID>` (see below). |
 
 `pinned` is a view of the Inbox. `rows` and `folders` list it as its own folder; `bodies` saves its text under `inbox`.
+
+### Extra IMAP mailboxes
+
+Each folder has one IMAP mailbox of its own. The server's other mailboxes are shown inside the Inbox (a second Sent,
+Drafts, Trash, Spam or Archive mailbox inside that folder), and their messages are rows of that folder. A UID is only
+unique inside its mailbox, so `native` is `<key>.<UIDVALIDITY>.<UID>`, where `key` is the first 16 characters of the
+SHA-256 of the mailbox's path. The folder's own mailbox keeps the plain UID, as files written before this did.
+
+Each extra mailbox also has a row in `folders`, with `folder` = `<folder>/<key>`: `validity`, `complete` and `top` mean
+what they do for a folder. It appears once the mailbox has been downloaded the first time. When the server no longer has
+the mailbox, its rows, text and `folders` row are removed.
 
 ## `rows`: one per message listed
 
@@ -129,7 +140,7 @@ pinned are current for the newest 500, and may be out of date on older rows.
 
 | Column | Meaning |
 | --- | --- |
-| `account`, `folder`, `native`, `scope` | Primary key. `scope` is the IMAP UIDVALIDITY the text was saved under, empty for Outlook. |
+| `account`, `folder`, `native`, `scope` | Primary key. `scope` is the IMAP UIDVALIDITY the text was saved under, empty for Outlook, and `id` for mail of an extra IMAP mailbox (its `native` already carries the UIDVALIDITY). |
 | `size` | Bytes of `data`. |
 | `saved` | When the text was written. |
 | `accessed` | The rank for eviction: when it was last opened, or the message's own date if it was downloaded ahead of time and never opened (pinned mail: when downloaded). |

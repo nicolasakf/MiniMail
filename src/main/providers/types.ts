@@ -65,6 +65,9 @@ export interface StoredBody {
   inline: InlineRef[];
 }
 
+/** The scope of saved text whose id already says which numbering it belongs to (mail of an extra IMAP mailbox). */
+export const OWN_SCOPE = "id";
+
 /**
  * One account's view of the saved message text. `scope` says which numbering the native ids belong to
  * (an IMAP UIDVALIDITY); text saved under another scope is never returned.
@@ -77,7 +80,7 @@ export interface BodyView {
   put(folder: MailFolder, nativeId: string, scope: string, body: StoredBody, rank?: number): void;
   /** Forgets the text of these messages (they moved or were deleted, so the ids mean nothing here any more). */
   remove(folder: MailFolder, nativeIds: readonly string[]): void;
-  /** Forgets the text of a folder saved under any scope but this one (the server renumbered it). */
+  /** Forgets the text of a folder saved under any scope but this one and `OWN_SCOPE` (the server renumbered it). */
   retire(folder: MailFolder, keepScope: string): void;
 }
 

@@ -49,6 +49,7 @@ export class HistorySync {
   private readonly whole = new Set<string>();
   private readonly previewing = new Map<string, Promise<void>>();
   private readonly previewProgress = new Map<string, { done: number; total: number }>();
+  private readonly folderProgress = new Map<string, { done: number; total: number }>();
   /** Previews asked for since start, so a message the server no longer has is not asked for over and over. */
   private readonly asked = new Set<string>();
   /** Until when each account that reached its server's download limit waits. */
@@ -98,8 +99,16 @@ export class HistorySync {
       accounts: [
         ...[...this.progress].map(([accountId, value]) => ({ accountId, ...value })),
         ...[...this.previewProgress].map(([accountId, value]) => ({ accountId, ...value, previews: true })),
+        ...[...this.folderProgress].map(([accountId, value]) => ({ accountId, ...value, folders: true })),
       ],
     };
+  }
+
+  /** A provider is downloading folders it found for the first time (`null` once it is done). */
+  importing(accountId: string, progress: { done: number; total: number } | null): void {
+    if (progress) this.folderProgress.set(accountId, progress);
+    else if (!this.folderProgress.delete(accountId)) return;
+    this.onChange(this.state());
   }
 
   /** The account's server said its download limit is used up less than a day ago. */

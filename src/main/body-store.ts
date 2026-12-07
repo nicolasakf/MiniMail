@@ -9,7 +9,7 @@ import type { Contact, MailFolder } from "@shared/types";
 import type { Cipher } from "./category-store";
 import { reportError } from "./events";
 import { NewerFileError } from "./migrate";
-import type { BodyView, StoredBody } from "./providers/types";
+import { OWN_SCOPE, type BodyView, type StoredBody } from "./providers/types";
 
 /**
  * Bump when a table changes, and add the step that upgrades the old version to `STEPS`: saved mail is
@@ -298,7 +298,7 @@ export class BodyStore {
     const db = this.db;
     if (!db) return;
     try {
-      db.prepare("DELETE FROM bodies WHERE account = ? AND folder = ? AND scope != ?").run(accountId, folder, keepScope);
+      db.prepare("DELETE FROM bodies WHERE account = ? AND folder = ? AND scope NOT IN (?, ?)").run(accountId, folder, keepScope, OWN_SCOPE);
     } catch (error) {
       reportError("storage", "Could not forget the saved messages of a renumbered folder", error, { accountId });
     }

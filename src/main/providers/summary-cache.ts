@@ -20,6 +20,11 @@ export interface HistoryMark {
   top: string;
 }
 
+/** An extra IMAP mailbox shown inside a folder: its own numbering and how far its history has been downloaded. */
+export interface MailboxState extends HistoryMark {
+  uidValidity: string;
+}
+
 /** One stored row's identity and date, read without opening the row. */
 export interface RowRef {
   nativeId: string;
@@ -57,6 +62,11 @@ export interface SummaryStore {
   remove?(folder: MailFolder, nativeIds: readonly string[]): void;
   mark?(folder: MailFolder): HistoryMark | undefined;
   setMark?(folder: MailFolder, mark: HistoryMark | null): void;
+  /** IMAP: an extra mailbox shown inside the folder; absent until it has been downloaded once. */
+  mailbox?(folder: MailFolder, key: string): MailboxState | undefined;
+  setMailbox?(folder: MailFolder, key: string, state: MailboxState | null): void;
+  /** The keys of the extra mailboxes downloaded into the folder. */
+  mailboxes?(folder: MailFolder): string[];
 }
 
 /** The provider-native id (IMAP UID) of a summary. */

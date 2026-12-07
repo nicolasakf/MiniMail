@@ -35,6 +35,7 @@ import type {
 
 import { withDeadline } from "../deadline";
 import { perfLog } from "../perf";
+import { extraMailboxes, extraNativeId, parseNativeId, type ExtraMailbox } from "./imap-folders";
 import { decodeBinary, decodeText, embedImages, MAX_TEXT_PART_BYTES, planBody, usesCidImages } from "./imap-parts";
 import { nativeIdOf, patchSummaries, type SummaryStore } from "./summary-cache";
 import {
@@ -42,6 +43,7 @@ import {
   detailFrom,
   junkVerdict,
   makeSnippet,
+  OWN_SCOPE,
   type AttachmentFile,
   type BodyView,
   type HistoryControl,
@@ -52,6 +54,8 @@ import {
 } from "./types";
 import { recordInfo, reportError, reportWarning } from "../events";
 import { isNetworkOnline } from "../network";
+import { SAFETY_POLL_MS } from "../polling";
+import { reportSyncFailure } from "../sync-failures";
 import { RequestGate, type Lane } from "./request-gate";
 
 /** Bytes of each message fetched for the list view (enough for headers + a preview). */
@@ -105,6 +109,27 @@ function calendarEventOf(parsed: ParsedMail): IcsEvent | null {
 const byNewest = (rows: Iterable<MessageSummary>): MessageSummary[] =>
   [...rows].sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
 const detailKey = (folder: MailFolder, nativeId: string): string => `${folder}|${nativeId}`;
+/** The mailbox a stored row came from: "" for the folder's own. */
+const keyOf = (row: MessageSummary): string => parseNativeId(nativeIdOf(row) ?? "")?.key ?? "";
+/** The id, within its folder, of a message of the folder's own mailbox (no `extra`) or of an extra one. */
+const idIn = (extra: ExtraMailbox | null, uidValidity: string, uid: number): string =>
+  extra ? extraNativeId(extra.key, uidValidity, uid) : String(uid);
+
+/** The messages asked about that are in one mailbox. */
+interface Place {
+  path: string;
+  /** "" for the folder's own mailbox. */
+  key: string;
+  /** Extra mailboxes only: the numbering these ids belong to. */
+  uidValidity?: string;
+  messages: { nativeId: string; uid: number }[];
+}
+
+/** How far a download of newly found folders has got. */
+export interface ImportProgress {
+  done: number;
+  total: number;
+}
 
 interface Endpoints {
   imapHost: string;
@@ -537,12 +562,31 @@ export class ImapProvider implements MailProvider {
   private folderPaths: FolderPaths | null = null;
   /** The Archive tab is Gmail's All Mail, which also holds Inbox, sent and draft mail. */
   private archiveIsAllMail = false;
-  /** folder -> uid -> summary, so polling only downloads new messages. */
-  private readonly cache = new Map<MailFolder, Map<number, MessageSummary>>();
+  /** The server's other mailboxes, each shown inside one of MiniMail's folders (see `imap-folders.ts`). */
+  private extras: ExtraMailbox[] = [];
+  private foldersReadAt = 0;
+  /** folder -> mailbox ("" is the folder's own) -> uid -> summary, so polling only downloads new messages. */
+  private readonly cache = new Map<MailFolder, Map<string, Map<number, MessageSummary>>>();
+  /** Each extra mailbox as it was last read, so one that has not changed is not opened again. */
+  private readonly seen = new Map<string, { signature: string; limit: number; uids: number[]; at: number }>();
+  /** Extra mailboxes being downloaded for the first time, which no list waits for. */
+  private readonly importing = new Map<string, Promise<void>>();
+  private imported: ImportProgress = { done: 0, total: 0 };
+  /** Extra mailboxes whose failure was recorded, so it is not recorded again at every refresh. */
+  private readonly failing = new Set<string>();
+  /** How many times the person changed mail of each extra mailbox, so a read that began before is not trusted after. */
+  private readonly touched = new Map<string, number>();
+  /** Ids that left an extra mailbox this session (never used again), so a download under way does not bring them back. */
+  private readonly left = new Set<string>();
+  /** Where mail moved out of an extra mailbox this session was, so moving it back (an Undo) returns it there. */
+  private readonly origins = new Map<string, ExtraMailbox>();
+  private closed = false;
+  /** Told how far the download of newly found folders has got, and `null` when it ends. */
+  onImport: (progress: ImportProgress | null) => void = () => undefined;
   /** UIDVALIDITY seen for each folder this session, saved next to the copy. */
   private readonly validity = new Map<MailFolder, string>();
-  /** Tail of the list currently running (or last run) for each folder. */
-  private readonly listQueue = new Map<MailFolder, Promise<undefined>>();
+  /** Tail of the list currently running (or last run) for each folder and extra mailbox. */
+  private readonly listQueue = new Map<string, Promise<undefined>>();
   /** Recently opened messages, oldest first. */
   private readonly details = new Map<string, MessageDetail>();
 
@@ -610,29 +654,52 @@ export class ImapProvider implements MailProvider {
 
   /** The last list for this folder: this session's, else the copy from a previous launch. */
   cached(folder: MailFolder): MessageSummary[] {
-    const rows = this.cache.get(folder)?.values() ?? this.persist?.load(folder)?.messages ?? [];
-    return [...rows].sort((a, b) => Date.parse(b.date) - Date.parse(a.date)).slice(0, MAIL_WINDOW);
+    const held = this.cache.get(folder);
+    const rows = [...(held?.values() ?? [])].flatMap((mailbox) => [...mailbox.values()]);
+    const everyMailbox = this.folderPaths !== null && ["", ...this.extrasOf(folder).map((extra) => extra.key)].every((key) => held?.has(key));
+    if (!everyMailbox) {
+      for (const row of this.persist?.load(folder)?.messages ?? []) if (!held?.has(keyOf(row))) rows.push(row);
+    }
+    return byNewest(rows).slice(0, MAIL_WINDOW);
   }
 
-  /** Rebuilds a uid-keyed map from rows saved by an earlier launch. */
-  private fromRows(rows: readonly MessageSummary[]): Map<number, MessageSummary> {
+  /** The extra mailboxes shown in a folder. Pinned is a view of the Inbox, extra mailboxes included. */
+  private extrasOf(folder: MailFolder): ExtraMailbox[] {
+    const shown = folder === "pinned" ? "inbox" : folder;
+    return this.extras.filter((extra) => extra.folder === shown);
+  }
+
+  /** Rebuilds the uid-keyed map of one mailbox from stored rows. */
+  private fromRows(rows: readonly MessageSummary[], key: string, uidValidity?: string): Map<number, MessageSummary> {
     const map = new Map<number, MessageSummary>();
     for (const row of rows) {
-      const uid = Number(nativeIdOf(row));
-      if (Number.isInteger(uid)) map.set(uid, row);
+      const ref = parseNativeId(nativeIdOf(row) ?? "");
+      if (ref && ref.key === key && (uidValidity === undefined || !key || ref.uidValidity === uidValidity)) map.set(ref.uid, row);
     }
     return map;
   }
 
+  private hold(folder: MailFolder, key: string, rows: Map<number, MessageSummary>): void {
+    let held = this.cache.get(folder);
+    if (!held) this.cache.set(folder, (held = new Map()));
+    held.set(key, rows);
+  }
+
+  /** Forgets what this session read of a folder, so the next list asks the server again. */
+  private forgetSession(folder: MailFolder): void {
+    this.cache.delete(folder);
+    for (const name of this.seen.keys()) if (name.startsWith(`${folder}/`)) this.seen.delete(name);
+  }
+
   /**
-   * Lists of one folder run one after another (as the mailbox lock used to enforce), so a second
+   * Lists of one mailbox run one after another (as the mailbox lock used to enforce), so a second
    * list sees the first one's results instead of downloading the same previews again.
    */
-  private serialized<T>(folder: MailFolder, task: () => Promise<T>): Promise<T> {
-    const previous = this.listQueue.get(folder) ?? Promise.resolve();
+  private serialized<T>(name: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.listQueue.get(name) ?? Promise.resolve();
     const run = previous.then(task, task);
     this.listQueue.set(
-      folder,
+      name,
       run.then(
         () => undefined,
         () => undefined,
@@ -641,33 +708,157 @@ export class ImapProvider implements MailProvider {
     return run;
   }
 
-  /** Resolves once every list that is running or queued has finished. */
-  private async listsIdle(): Promise<void> {
-    await Promise.all([...this.listQueue.values()]);
+  /** Resolves once every list that is running or queued has finished, of the folders and of these extra mailboxes. */
+  private async listsIdle(folder: MailFolder, nativeIds: readonly string[]): Promise<void> {
+    const targeted = new Set(nativeIds.map((nativeId) => parseNativeId(nativeId)?.key));
+    // The first downloads of other folders are not waited for: they can take minutes (see `left`).
+    const waited = [...this.listQueue].filter(([name]) => {
+      if (name === "imports" || this.importing.has(name)) return false;
+      const [of, key] = name.split("/");
+      return key === undefined || (of === folder && targeted.has(key));
+    });
+    await Promise.all(waited.map(([, tail]) => tail));
   }
 
-  list(folder: MailFolder, limit: number): Promise<MessageSummary[]> {
-    // One list that never ends would hold every later list of this folder behind it, so each has a deadline.
-    return this.serialized(folder, () =>
-      withDeadline(this.listNow(folder, limit), LIST_DEADLINE_MS, "The server took too long to answer.", () =>
-        this.connection.abort(),
-      ),
+  /** One list that never ends would hold every later list of the mailbox behind it, so each has a deadline. */
+  private deadline<T>(work: Promise<T>): Promise<T> {
+    return withDeadline(work, LIST_DEADLINE_MS, "The server took too long to answer.", () => this.connection.abort());
+  }
+
+  async list(folder: MailFolder, limit: number): Promise<MessageSummary[]> {
+    const own = await this.serialized(folder, () => this.deadline(this.listNow(folder, null, limit)));
+    const extras = this.extrasOf(folder);
+    if (extras.length === 0) return own;
+    const rows = [...own];
+    for (const extra of extras) rows.push(...(await this.listExtra(folder, extra, limit)));
+    // The newest of every mailbox, so together they hold the newest of the folder.
+    return byNewest(rows).slice(0, limit);
+  }
+
+  /** The window of one extra mailbox. It failing never fails the folder: its stored mail is answered instead. */
+  private async listExtra(folder: MailFolder, extra: ExtraMailbox, limit: number): Promise<MessageSummary[]> {
+    const name = `${folder}/${extra.key}`;
+    const kept = () =>
+      byNewest(this.cache.get(folder)?.get(extra.key)?.values() ?? this.fromRows(this.persist?.load(folder)?.messages ?? [], extra.key).values());
+    // Never downloaded: that can take minutes, so it happens beside the lists, which show it as it arrives.
+    if (folder !== "pinned" && this.persist?.mailbox && !this.persist.mailbox(folder, extra.key) && !this.seen.has(name)) {
+      this.importExtra(folder, extra);
+      return kept().slice(0, limit);
+    }
+    try {
+      const rows = await this.serialized(name, () => this.deadline(this.syncExtra(folder, extra, limit)));
+      this.failing.delete(name);
+      return rows;
+    } catch (error) {
+      // expected: `reportMailbox` records it, once until the folder is read again.
+      this.reportMailbox(name, extra, error);
+      return kept().slice(0, limit);
+    }
+  }
+
+  private importExtra(folder: MailFolder, extra: ExtraMailbox): void {
+    const name = `${folder}/${extra.key}`;
+    if (this.closed || this.importing.has(name) || !isNetworkOnline()) return;
+    // One mailbox at a time, so a server with many folders is not asked about all of them at once.
+    const run = this.serialized("imports", () =>
+      this.serialized(name, async () => {
+        if (this.closed || !isNetworkOnline()) return;
+        await this.deadline(
+          this.syncExtra(folder, extra, MAIL_WINDOW, (done, total) => {
+            this.imported = { done: this.imported.done + done, total: this.imported.total + total };
+            // An empty folder has nothing to count.
+            if (this.imported.total > 0) this.onImport(this.imported);
+          }),
+        );
+        this.failing.delete(name);
+      }),
+    )
+      // expected: `reportMailbox` records it; the next list tries the download again.
+      .catch((error) => this.reportMailbox(name, extra, error))
+      .finally(() => {
+        this.importing.delete(name);
+        if (this.importing.size > 0) return;
+        this.imported = { done: 0, total: 0 };
+        this.onImport(null);
+      });
+    this.importing.set(name, run);
+  }
+
+  /** Resolves once the extra mailboxes being downloaded for the first time are done with. */
+  async importsSettled(): Promise<void> {
+    await Promise.all(this.importing.values());
+  }
+
+  private reportMailbox(name: string, extra: ExtraMailbox, error: unknown): void {
+    if (this.closed || this.failing.has(name)) return;
+    this.failing.add(name);
+    reportSyncFailure("Could not sync a mail folder", error, { accountId: this.account.id, context: extra.path });
+  }
+
+  /** Reads an extra mailbox when the server says it changed since the last read. */
+  private async syncExtra(
+    folder: MailFolder,
+    extra: ExtraMailbox,
+    limit: number,
+    progress?: (done: number, total: number) => void,
+  ): Promise<MessageSummary[]> {
+    const name = `${folder}/${extra.key}`;
+    const status = await this.connection.use("background", (client) =>
+      client.status(extra.path, { messages: true, uidNext: true, uidValidity: true, unseen: true, highestModseq: true }),
     );
+    if (!status) throw new Error("The server did not say what the folder holds.");
+    const mark = this.persist?.mailbox?.(folder, extra.key);
+    // Renumbered: all of it is downloaded again, which the next list starts as a first download, with its count.
+    if (!progress && folder !== "pinned" && mark && mark.uidValidity !== String(status.uidValidity)) {
+      this.persist?.remove?.(folder, this.storedIds(folder, extra.key));
+      this.persist?.setMailbox?.(folder, extra.key, null);
+      this.cache.get(folder)?.delete(extra.key);
+      this.seen.delete(name);
+      this.importExtra(folder, extra);
+      return [];
+    }
+    const signature = [status.uidValidity, status.uidNext, status.messages, status.unseen, status.highestModseq].join(":");
+    const last = this.seen.get(name);
+    const held = this.cache.get(folder)?.get(extra.key);
+    // Without a modification counter a star set elsewhere changes none of these, so it is read now and then anyway.
+    const trusted = status.highestModseq !== undefined || (last !== undefined && Date.now() - last.at < SAFETY_POLL_MS);
+    if (last && held && last.signature === signature && last.limit >= limit && trusted) {
+      return byNewest(last.uids.flatMap((uid) => held.get(uid) ?? [])).slice(0, limit);
+    }
+    const touched = this.touched.get(extra.key);
+    const rows = await this.listNow(folder, extra, limit, progress);
+    if (this.touched.get(extra.key) === touched) {
+      this.seen.set(name, { signature, limit, uids: rows.map((row) => parseNativeId(nativeIdOf(row) ?? "")!.uid), at: Date.now() });
+    }
+    const before = this.persist?.mailbox?.(folder, extra.key);
+    this.persist?.setMailbox?.(folder, extra.key, {
+      uidValidity: String(status.uidValidity ?? ""),
+      complete: before?.complete ?? false,
+      top: before?.top ?? "",
+    });
+    return rows;
   }
 
-  private async listNow(folder: MailFolder, limit: number): Promise<MessageSummary[]> {
+  /** Lists the window of one mailbox of a folder: its own (`extra` null) or an extra one. */
+  private async listNow(
+    folder: MailFolder,
+    extra: ExtraMailbox | null,
+    limit: number,
+    progress?: (done: number, total: number) => void,
+  ): Promise<MessageSummary[]> {
     const started = performance.now();
-    const lap = (what: string, extra = "") =>
+    const lap = (what: string, extraText = "") =>
       perfLog(
-        `imap ${this.account.provider} ${folder}: ${what}`,
-        `${Math.round(performance.now() - started)}ms into list${extra}`,
+        `imap ${this.account.provider} ${folder}${extra ? ` (extra ${extra.key})` : ""}: ${what}`,
+        `${Math.round(performance.now() - started)}ms into list${extraText}`,
       );
+    const key = extra?.key ?? "";
 
     // Step 1: which messages are in the window, with their current flags (cheap, one command).
     const window = await this.connection.use("background", async (client) => {
       const paths = await this.resolveFolders(client);
       lap("connected, folders resolved");
-      const path = paths[folder === "pinned" ? "inbox" : folder];
+      const path = extra ? extra.path : paths[folder === "pinned" ? "inbox" : folder];
       if (!path) return null;
 
       const lock = await client.getMailboxLock(path, { readOnly: true });
@@ -676,7 +867,7 @@ export class ImapProvider implements MailProvider {
         const exists = mailbox ? mailbox.exists : 0;
         const uidValidity = String(mailbox ? mailbox.uidValidity : "");
         const flags = new Map<number, Set<string>>();
-        /** True when the window is everything the folder holds. */
+        /** True when the window is everything the mailbox holds. */
         let whole = exists === 0 || (folder !== "pinned" && exists <= limit);
         if (exists > 0 && folder === "pinned") {
           const found = await client.search({ flagged: true }, { uid: true });
@@ -687,7 +878,7 @@ export class ImapProvider implements MailProvider {
               flags.set(message.uid, message.flags ?? new Set());
             }
           }
-        } else if (exists > 0 && folder === "archive" && this.archiveIsAllMail) {
+        } else if (exists > 0 && !extra && folder === "archive" && this.archiveIsAllMail) {
           await this.readArchivedWindow(client, exists, limit, flags);
         } else if (exists > 0) {
           const start = Math.max(1, exists - limit + 1);
@@ -702,36 +893,43 @@ export class ImapProvider implements MailProvider {
     });
     if (!window) return [];
     const { path, uidValidity, flags: windowFlags, whole } = window;
-    const previousValidity = this.scopeOf(folder);
-    // The server renumbered the folder: the stored rows belong to other messages now.
+    const previousValidity = extra ? this.persist?.mailbox?.(folder, key)?.uidValidity : this.scopeOf(folder);
+    // The server renumbered the mailbox: the stored rows belong to other messages now.
     if (previousValidity !== undefined && previousValidity !== uidValidity) {
-      this.cache.delete(folder);
-      this.persist?.remove?.(folder, this.persist.index?.(folder).map((entry) => entry.nativeId) ?? []);
-      this.persist?.setMark?.(folder, null);
+      this.cache.get(folder)?.delete(key);
+      this.persist?.remove?.(folder, this.storedIds(folder, key));
+      if (extra) this.persist?.setMailbox?.(folder, key, null);
+      else this.persist?.setMark?.(folder, null);
     }
-    this.validity.set(folder, uidValidity);
-    // The server renumbered the folder: text saved under the old numbers belongs to other messages now.
-    this.bodies?.retire(folder, uidValidity);
+    if (!extra) {
+      this.validity.set(folder, uidValidity);
+      // The server renumbered the folder: text saved under the old numbers belongs to other messages now.
+      this.bodies?.retire(folder, uidValidity);
+    }
+    const save = (rows: Map<number, MessageSummary>) => {
+      if (extra) this.persist?.put?.(folder, byNewest(rows.values()).filter((row) => !this.left.has(nativeIdOf(row) ?? "")));
+      else this.persist?.save(folder, { uidValidity, messages: byNewest(rows.values()) });
+    };
 
     // This session's copy, else last launch's if the server still numbers messages the same way.
-    let known = this.cache.get(folder);
+    let known = this.cache.get(folder)?.get(key);
     if (!known) {
       const stored = this.persist?.load(folder);
       known =
-        stored && stored.uidValidity === uidValidity
-          ? this.fromRows(stored.messages)
+        stored && (extra || stored.uidValidity === uidValidity)
+          ? this.fromRows(stored.messages, key, uidValidity)
           : new Map<number, MessageSummary>();
     }
     // The copy loaded holds the newest by date; a message moved in lately can be old and still stored.
     for (const uid of windowFlags.keys()) {
       if (known.has(uid)) continue;
-      const row = this.persist?.row?.(folder, String(uid));
+      const row = this.persist?.row?.(folder, idIn(extra, uidValidity, uid));
       if (row) known.set(uid, row);
     }
     if (windowFlags.size === 0) {
-      this.cache.set(folder, new Map());
-      this.persist?.save(folder, { uidValidity, messages: [] });
-      if (whole) this.forgetOutside(folder, windowFlags, 0);
+      this.hold(folder, key, new Map());
+      if (!extra) this.persist?.save(folder, { uidValidity, messages: [] });
+      if (whole) this.forgetOutside(folder, key, uidValidity, windowFlags, 0);
       return [];
     }
 
@@ -741,6 +939,7 @@ export class ImapProvider implements MailProvider {
     // A row saved from headers alone that is now among the newest gets its preview like a new one.
     const fresh = [...windowFlags.keys()].filter((uid) => !known.has(uid) || known.get(uid)?.partial).sort((a, b) => b - a);
     lap("flags read", `, ${windowFlags.size} in window, ${fresh.length} new`);
+    progress?.(0, fresh.length);
     const working = new Map(known);
 
     // Rows saved before sender authentication or the unsubscribe address was recorded get them
@@ -757,7 +956,7 @@ export class ImapProvider implements MailProvider {
     });
     if (legacy.length > 0) {
       await this.backfillHeaders(path, legacy, working);
-      this.persist?.save(folder, { uidValidity, messages: byNewest(working.values()) });
+      save(working);
       lap("headers backfilled", `, ${legacy.length} messages`);
     }
     let downloaded = 0;
@@ -782,7 +981,7 @@ export class ImapProvider implements MailProvider {
             { uid: true },
           )) {
             downloaded += message.source?.length ?? 0;
-            working.set(message.uid, await this.summarize(folder, message));
+            working.set(message.uid, await this.summarize(folder, message, idIn(extra, uidValidity, message.uid)));
           }
         } finally {
           lock.release();
@@ -791,8 +990,9 @@ export class ImapProvider implements MailProvider {
       offset += batch.length;
       batchSize = nextBatchSize((performance.now() - batchStarted) / batch.length);
       lap("previews batch", `, ${offset}/${fresh.length}, next ${batchSize}`);
+      progress?.(batch.length, 0);
       // Keep progress: a refresh cut short (quit, dropped connection) resumes from here.
-      this.persist?.save(folder, { uidValidity, messages: byNewest(working.values()) });
+      save(working);
     }
     if (fresh.length > 0) {
       lap("previews downloaded and parsed", `, ${Math.round(downloaded / 1024)} KB`);
@@ -801,7 +1001,7 @@ export class ImapProvider implements MailProvider {
     const next = new Map<number, MessageSummary>();
     for (const [uid, flags] of windowFlags) {
       const row = working.get(uid);
-      if (row) {
+      if (row && !this.left.has(nativeIdOf(row) ?? "")) {
         next.set(uid, { ...row, unread: !flags.has("\\Seen"), pinned: flags.has("\\Flagged") });
       }
     }
@@ -817,10 +1017,10 @@ export class ImapProvider implements MailProvider {
       const older = [...working].filter(([uid]) => uid < oldestInWindow).sort(([a], [b]) => b - a);
       for (const [uid, row] of older.slice(0, Math.max(0, MAX_KEPT - kept.size))) kept.set(uid, row);
     }
-    this.cache.set(folder, kept);
-    this.persist?.save(folder, { uidValidity, messages: byNewest(kept.values()) });
-    // Older rows stay stored (the history); what the window covers and no longer lists has left the folder.
-    this.forgetOutside(folder, windowFlags, whole ? 0 : Math.min(...windowFlags.keys()));
+    this.hold(folder, key, kept);
+    save(kept);
+    // Older rows stay stored (the history); what the window covers and no longer lists has left the mailbox.
+    this.forgetOutside(folder, key, uidValidity, windowFlags, whole ? 0 : Math.min(...windowFlags.keys()));
     return byNewest(next.values());
   }
 
@@ -875,19 +1075,43 @@ export class ImapProvider implements MailProvider {
 
   /** The list's row for a message: this session's, else the stored one, however old. */
   private rowOf(folder: MailFolder, nativeId: string): MessageSummary | undefined {
-    const remembered = this.cache.get(folder)?.get(Number(nativeId));
-    if (remembered) return remembered;
+    const ref = parseNativeId(nativeId);
+    const remembered = ref ? this.cache.get(folder)?.get(ref.key)?.get(ref.uid) : undefined;
+    if (remembered && nativeIdOf(remembered) === nativeId) return remembered;
     return this.persist?.row
       ? this.persist.row(folder, nativeId)
       : this.persist?.load(folder)?.messages.find((row) => nativeIdOf(row) === nativeId);
   }
 
-  /** Forgets stored rows numbered `from` or higher that the window just read no longer lists. */
-  private forgetOutside(folder: MailFolder, present: ReadonlyMap<number, unknown>, from: number): void {
-    const gone = (this.persist?.index?.(folder) ?? [])
-      .map((entry) => entry.nativeId)
-      .filter((nativeId) => Number(nativeId) >= from && !present.has(Number(nativeId)));
+  /** The ids of the stored rows of one mailbox of a folder. */
+  private storedIds(folder: MailFolder, key: string): string[] {
+    return (this.persist?.index?.(folder) ?? []).map((entry) => entry.nativeId).filter((nativeId) => parseNativeId(nativeId)?.key === key);
+  }
+
+  /** Forgets stored rows of a mailbox numbered `from` or higher that the window just read no longer lists. */
+  private forgetOutside(folder: MailFolder, key: string, uidValidity: string, present: ReadonlyMap<number, unknown>, from: number): void {
+    const gone = this.storedIds(folder, key).filter((nativeId) => {
+      const ref = parseNativeId(nativeId)!;
+      return (key !== "" && ref.uidValidity !== uidValidity) || (ref.uid >= from && !present.has(ref.uid));
+    });
     this.persist?.remove?.(folder, gone);
+    // An extra mailbox has no `retire`, so its saved text goes with the rows (not for Pinned, where a row leaves by losing its star).
+    if (key !== "" && folder !== "pinned") this.bodies?.remove(folder, gone);
+  }
+
+  /** Forgets what is stored of mailboxes the server no longer has, or that now belong to another folder. */
+  private forgetVanished(): void {
+    for (const folder of ["inbox", "pinned", "sent", "drafts", "archive", "trash", "spam"] as const) {
+      const present = new Set(this.extrasOf(folder).map((extra) => extra.key));
+      const gone = (this.persist?.index?.(folder) ?? []).map((entry) => entry.nativeId).filter((nativeId) => {
+        const key = parseNativeId(nativeId)?.key;
+        return Boolean(key) && !present.has(key!);
+      });
+      this.persist?.remove?.(folder, gone);
+      if (folder !== "pinned") this.bodies?.remove(folder, gone);
+      for (const key of this.persist?.mailboxes?.(folder) ?? []) if (!present.has(key)) this.persist?.setMailbox?.(folder, key, null);
+      for (const key of this.cache.get(folder)?.keys() ?? []) if (key && !present.has(key)) this.cache.get(folder)!.delete(key);
+    }
   }
 
   /** Forgets messages the server no longer has in this folder (moved or deleted elsewhere). */
@@ -897,13 +1121,38 @@ export class ImapProvider implements MailProvider {
     for (const name of twins) {
       this.persist?.remove?.(name, nativeIds);
       for (const nativeId of nativeIds) {
-        this.cache.get(name)?.delete(Number(nativeId));
+        const ref = parseNativeId(nativeId);
+        const held = ref ? this.cache.get(name)?.get(ref.key) : undefined;
+        const row = ref ? held?.get(ref.uid) : undefined;
+        if (row && nativeIdOf(row) === nativeId) held!.delete(ref!.uid);
         this.details.delete(detailKey(name, nativeId));
       }
     }
     this.bodies?.remove(folder, nativeIds);
     // Gmail keeps a message's number in All Mail when it is archived, so only a full comparison finds it there.
     if (this.archiveIsAllMail) this.persist?.setMark?.("archive", null);
+  }
+
+  /** Sorts messages by the mailbox they are in. Ids of a mailbox this server does not have are left out. */
+  private placesOf(paths: FolderPaths, folder: MailFolder, nativeIds: readonly string[]): Place[] {
+    const places = new Map<string, Place>();
+    const extras = this.extrasOf(folder);
+    for (const nativeId of nativeIds) {
+      const ref = parseNativeId(nativeId);
+      if (!ref) continue;
+      const path = ref.key ? extras.find((extra) => extra.key === ref.key)?.path : paths[folder === "pinned" ? "inbox" : folder];
+      if (!path) continue;
+      const name = `${ref.key}.${ref.uidValidity ?? ""}`;
+      let place = places.get(name);
+      if (!place) places.set(name, (place = { path, key: ref.key, uidValidity: ref.uidValidity, messages: [] }));
+      place.messages.push({ nativeId, uid: ref.uid });
+    }
+    return [...places.values()];
+  }
+
+  /** Whether the mailbox just opened still numbers its messages the way these ids do. */
+  private sameNumbering(client: ImapFlow, place: Place): boolean {
+    return place.uidValidity === undefined || !client.mailbox || String(client.mailbox.uidValidity) === place.uidValidity;
   }
 
   /**
@@ -913,119 +1162,151 @@ export class ImapProvider implements MailProvider {
   async fillHistory(folder: MailFolder, control: HistoryControl): Promise<void> {
     const persist = this.persist;
     if (!persist?.index || !persist.mark || !persist.setMark || !persist.put || folder === "pinned" || folder === "drafts") return;
-    const scope = this.scopeOf(folder);
-    // Never listed here: the list comes first (it settles the numbering).
-    if (scope === undefined) return;
-    const mark = persist.mark(folder);
-    const above = mark?.complete ? Number(mark.top) || 0 : 0;
-    const found = await this.useOlder(async (client) => {
-      const paths = await this.resolveFolders(client);
-      const path = paths[folder];
-      if (!path) return null;
-      const lock = await client.getMailboxLock(path, { readOnly: true });
-      try {
-        const mailbox = client.mailbox || undefined;
-        if (!mailbox || String(mailbox.uidValidity) !== scope) return null;
-        if (mailbox.exists === 0) return { path, uids: [] as number[] };
-        // `n:*` always answers with the newest message, even one below n.
-        const uids = await client.search(above ? { uid: `${above + 1}:*` } : { all: true }, { uid: true });
-        return { path, uids: (uids || []).filter((uid) => uid > above) };
-      } finally {
-        lock.release();
-      }
-    });
-    if (!found) return;
-    const stored = new Set(persist.index(folder).map((entry) => Number(entry.nativeId)));
-    let missing = found.uids.filter((uid) => !stored.has(uid)).sort((a, b) => b - a);
-    const top = found.uids.reduce((highest, uid) => Math.max(highest, uid), above);
+    // A folder still being downloaded for the first time has no mark yet.
+    await this.importsSettled();
 
-    // In Gmail's All Mail only the archived mail belongs to Archive; the labels say which, before anything else is read.
-    if (folder === "archive" && this.archiveIsAllMail) {
-      const archived: number[] = [];
-      for (let offset = 0; offset < missing.length; offset += ALL_MAIL_CHUNK) {
+    interface Job {
+      extra: ExtraMailbox | null;
+      path: string;
+      scope: string;
+      missing: number[];
+      top: number;
+    }
+    const jobs: Job[] = [];
+    let have: Set<string> | undefined;
+    const paths = await this.useOlder((client) => this.resolveFolders(client));
+    const mailboxes: (ExtraMailbox | null)[] = [null, ...this.extrasOf(folder)];
+    for (const extra of mailboxes) {
+      const stored = extra ? persist.mailbox?.(folder, extra.key) : undefined;
+      const scope = extra ? stored?.uidValidity : this.scopeOf(folder);
+      const path = extra ? extra.path : paths[folder];
+      // Never listed here: the list comes first (it settles the numbering).
+      if (scope === undefined || !path) continue;
+      const mark = extra ? stored : persist.mark(folder);
+      const above = mark?.complete ? Number(mark.top) || 0 : 0;
+      if (!control.keepGoing()) return;
+      const found = await this.useOlder(async (client) => {
+        const lock = await client.getMailboxLock(path, { readOnly: true });
+        try {
+          const mailbox = client.mailbox || undefined;
+          if (!mailbox || String(mailbox.uidValidity) !== scope) return null;
+          if (mailbox.exists === 0) return [] as number[];
+          // `n:*` always answers with the newest message, even one below n.
+          const uids = await client.search(above ? { uid: `${above + 1}:*` } : { all: true }, { uid: true });
+          return (uids || []).filter((uid) => uid > above);
+        } finally {
+          lock.release();
+        }
+      });
+      if (!found) continue;
+      const onDisk = (have ??= new Set(persist.index(folder).map((entry) => entry.nativeId)));
+      let missing = found.filter((uid) => !onDisk.has(idIn(extra, scope, uid))).sort((a, b) => b - a);
+      const top = found.reduce((highest, uid) => Math.max(highest, uid), above);
+
+      // In Gmail's All Mail only the archived mail belongs to Archive; the labels say which, before anything else is read.
+      if (!extra && folder === "archive" && this.archiveIsAllMail) {
+        const archived: number[] = [];
+        for (let offset = 0; offset < missing.length; offset += ALL_MAIL_CHUNK) {
+          if (!control.keepGoing()) return;
+          await this.useOlder(async (client) => {
+            const lock = await client.getMailboxLock(path, { readOnly: true });
+            try {
+              for await (const message of client.fetch(missing.slice(offset, offset + ALL_MAIL_CHUNK), { uid: true, labels: true }, { uid: true })) {
+                if (isArchivedInGmail(message.labels)) archived.push(message.uid);
+              }
+            } finally {
+              lock.release();
+            }
+          });
+        }
+        missing = archived.sort((a, b) => b - a);
+      }
+      jobs.push({ extra, path, scope, missing, top });
+    }
+
+    const total = jobs.reduce((sum, job) => sum + job.missing.length, 0);
+    let done = 0;
+    for (const { extra, path, scope, missing, top } of jobs) {
+      for (let offset = 0; offset < missing.length; offset += HISTORY_BATCH) {
         if (!control.keepGoing()) return;
+        control.progress(done + offset, total);
+        const rows: MessageSummary[] = [];
         await this.useOlder(async (client) => {
-          const lock = await client.getMailboxLock(found.path, { readOnly: true });
+          const lock = await client.getMailboxLock(path, { readOnly: true });
           try {
-            for await (const message of client.fetch(missing.slice(offset, offset + ALL_MAIL_CHUNK), { uid: true, labels: true }, { uid: true })) {
-              if (isArchivedInGmail(message.labels)) archived.push(message.uid);
+            for await (const message of client.fetch(
+              missing.slice(offset, offset + HISTORY_BATCH),
+              { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, threadId: true, headers: ROW_HEADERS },
+              { uid: true },
+            )) {
+              rows.push(await this.summarize(folder, message, idIn(extra, scope, message.uid)));
             }
           } finally {
             lock.release();
           }
         });
+        // A list may have stored some of these meanwhile, preview and all: those are not overwritten.
+        persist.put(folder, persist.row ? rows.filter((row) => !persist.row!(folder, nativeIdOf(row) ?? "")) : rows);
       }
-      missing = archived.sort((a, b) => b - a);
+      done += missing.length;
+      const mark = { complete: true, top: String(top) };
+      if (extra) persist.setMailbox?.(folder, extra.key, { uidValidity: scope, ...mark });
+      else persist.setMark(folder, mark);
     }
-
-    for (let offset = 0; offset < missing.length; offset += HISTORY_BATCH) {
-      if (!control.keepGoing()) return;
-      control.progress(offset, missing.length);
-      const rows: MessageSummary[] = [];
-      await this.useOlder(async (client) => {
-        const lock = await client.getMailboxLock(found.path, { readOnly: true });
-        try {
-          for await (const message of client.fetch(
-            missing.slice(offset, offset + HISTORY_BATCH),
-            { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, threadId: true, headers: ROW_HEADERS },
-            { uid: true },
-          )) {
-            rows.push(await this.summarize(folder, message));
-          }
-        } finally {
-          lock.release();
-        }
-      });
-      // A list may have stored some of these meanwhile, preview and all: those are not overwritten.
-      persist.put(folder, persist.row ? rows.filter((row) => !persist.row!(folder, nativeIdOf(row) ?? "")) : rows);
-    }
-    control.progress(missing.length, missing.length);
-    persist.setMark(folder, { complete: true, top: String(top) });
+    control.progress(total, total);
   }
 
   async count(folder: MailFolder, since?: Date): Promise<number> {
     if (folder === "pinned" || folder === "drafts") return 0;
     return this.connection.use("foreground", async (client) => {
-      const path = (await this.resolveFolders(client))[folder];
-      if (!path) return 0;
-      if (!since) return (await client.status(path, { messages: true })).messages ?? 0;
-      const lock = await client.getMailboxLock(path, { readOnly: true });
-      try {
-        return (await client.search({ since }, { uid: true }) || []).length;
-      } finally {
-        lock.release();
+      const own = (await this.resolveFolders(client))[folder];
+      let count = 0;
+      for (const path of [...(own ? [own] : []), ...this.extrasOf(folder).map((extra) => extra.path)]) {
+        if (!since) {
+          count += (await client.status(path, { messages: true })).messages ?? 0;
+          continue;
+        }
+        const lock = await client.getMailboxLock(path, { readOnly: true });
+        try {
+          count += (await client.search({ since }, { uid: true }) || []).length;
+        } finally {
+          lock.release();
+        }
       }
+      return count;
     });
   }
 
   async previewsMissing(folder: MailFolder): Promise<string[]> {
-    if (folder === "pinned" || folder === "drafts" || this.scopeOf(folder) === undefined) return [];
+    if (folder === "pinned" || folder === "drafts") return [];
+    if (this.scopeOf(folder) === undefined && !this.persist?.mailboxes?.(folder).length) return [];
     return (await this.persist?.partial?.(folder)) ?? [];
   }
 
   async fillPreviews(folder: MailFolder, nativeIds: string[], bulk = false): Promise<number> {
-    const wanted = nativeIds.filter((nativeId) => this.rowOf(folder, nativeId)?.partial).map(Number);
+    const wanted = nativeIds.filter((nativeId) => this.rowOf(folder, nativeId)?.partial);
     if (wanted.length === 0 || !this.persist?.put) return 0;
     const rows: MessageSummary[] = [];
     const task = async (client: ImapFlow) => {
       const paths = await this.resolveFolders(client);
-      const path = paths[folder === "pinned" ? "inbox" : folder];
-      if (!path) return;
-      const lock = await client.getMailboxLock(path, { readOnly: true });
-      try {
-        // A renumbered folder: these numbers now name other messages. The next list settles it.
-        const mailbox = client.mailbox || undefined;
-        const scope = this.scopeOf(folder);
-        if (mailbox && scope !== undefined && String(mailbox.uidValidity) !== scope) return;
-        for await (const message of client.fetch(
-          wanted,
-          { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, threadId: true, source: { maxLength: PREVIEW_BYTES } },
-          { uid: true },
-        )) {
-          rows.push(await this.summarize(folder, message));
+      for (const place of this.placesOf(paths, folder, wanted)) {
+        const lock = await client.getMailboxLock(place.path, { readOnly: true });
+        try {
+          // A renumbered folder: these numbers now name other messages. The next list settles it.
+          const mailbox = client.mailbox || undefined;
+          const scope = place.key ? place.uidValidity : this.scopeOf(folder);
+          if (mailbox && scope !== undefined && String(mailbox.uidValidity) !== scope) continue;
+          const ids = new Map(place.messages.map((message) => [message.uid, message.nativeId]));
+          for await (const message of client.fetch(
+            [...ids.keys()],
+            { uid: true, flags: true, envelope: true, internalDate: true, bodyStructure: true, threadId: true, source: { maxLength: PREVIEW_BYTES } },
+            { uid: true },
+          )) {
+            rows.push(await this.summarize(folder, message, ids.get(message.uid) ?? String(message.uid)));
+          }
+        } finally {
+          lock.release();
         }
-      } finally {
-        lock.release();
       }
     };
     await (bulk ? this.useOlder(task) : this.connection.use("background", task));
@@ -1056,31 +1337,31 @@ export class ImapProvider implements MailProvider {
     // before from the saved text (with the list's row for the parts that do change, like the flags).
     const found = new Map<string, MessageDetail>();
     const needImages = new Map<string, StoredBody>();
-    const missing: number[] = [];
-    const scope = this.scopeOf(folder);
+    const missing: string[] = [];
     for (const nativeId of nativeIds) {
       const remembered = this.details.get(detailKey(folder, nativeId));
       if (remembered) {
         found.set(nativeId, remembered);
         continue;
       }
+      const scope = this.bodyScope(folder, nativeId);
       const row = scope === undefined ? undefined : this.rowOf(folder, nativeId);
       const saved = row && scope !== undefined ? this.bodies?.get(folder, nativeId, scope) : undefined;
       if (row && saved) {
         found.set(nativeId, detailFrom(row, saved));
         if (usesCidImages(saved.html) && saved.inline.length > 0) needImages.set(nativeId, saved);
         else this.remember(folder, nativeId, found.get(nativeId)!);
-      } else if (Number.isInteger(Number(nativeId))) {
-        missing.push(Number(nativeId));
+      } else if (parseNativeId(nativeId)) {
+        missing.push(nativeId);
       }
     }
     lap("started", `, ${found.size} remembered or saved, ${missing.length} to download`);
 
     if (missing.length > 0) {
-      let asked = false;
-      const downloaded = await this.download(folder, missing, true, lap, () => (asked = true));
+      const asked = new Set<string>();
+      const downloaded = await this.download(folder, missing, true, lap, (ids) => ids.forEach((id) => asked.add(id)));
       // The server was asked and did not have them: they were moved or deleted elsewhere.
-      if (asked) this.forgetGone(folder, missing.map(String).filter((nativeId) => !downloaded.has(nativeId)));
+      this.forgetGone(folder, [...asked].filter((nativeId) => !downloaded.has(nativeId)));
       for (const [nativeId, detail] of downloaded) {
         found.set(nativeId, detail);
         this.remember(folder, nativeId, detail);
@@ -1090,20 +1371,22 @@ export class ImapProvider implements MailProvider {
     if (needImages.size > 0) {
       await this.connection.use("foreground", async (client) => {
         const paths = await this.resolveFolders(client);
-        const path = paths[folder === "pinned" ? "inbox" : folder];
-        if (!path) return;
-        const lock = await client.getMailboxLock(path, { readOnly: true });
-        try {
-          for (const [nativeId, saved] of needImages) {
-            const detail = found.get(nativeId);
-            if (!detail) continue;
-            const html = await this.embeddedImages(client, Number(nativeId), saved.html ?? "", saved.inline);
-            const opened = { ...detail, html };
-            found.set(nativeId, opened);
-            this.remember(folder, nativeId, opened);
+        for (const place of this.placesOf(paths, folder, [...needImages.keys()])) {
+          const lock = await client.getMailboxLock(place.path, { readOnly: true });
+          try {
+            if (!this.sameNumbering(client, place)) continue;
+            for (const { nativeId, uid } of place.messages) {
+              const saved = needImages.get(nativeId);
+              const detail = found.get(nativeId);
+              if (!saved || !detail) continue;
+              const html = await this.embeddedImages(client, uid, saved.html ?? "", saved.inline);
+              const opened = { ...detail, html };
+              found.set(nativeId, opened);
+              this.remember(folder, nativeId, opened);
+            }
+          } finally {
+            lock.release();
           }
-        } finally {
-          lock.release();
         }
       });
       lap("embedded images", `, ${needImages.size} message(s)`);
@@ -1116,11 +1399,18 @@ export class ImapProvider implements MailProvider {
    * which are only listed). Opening a message in the next few seconds waits for the batch at most.
    */
   async prefetch(folder: MailFolder, nativeIds: string[]): Promise<number> {
-    const scope = this.scopeOf(folder);
-    if (!this.bodies || scope === undefined) return 0;
-    const wanted = this.bodies.missing(folder, nativeIds, scope).map(Number).filter((uid) => Number.isInteger(uid));
+    if (!this.bodies) return 0;
+    const wanted = nativeIds.filter((nativeId) => {
+      const scope = parseNativeId(nativeId) ? this.bodyScope(folder, nativeId) : undefined;
+      return scope !== undefined && this.bodies!.missing(folder, [nativeId], scope).length > 0;
+    });
     if (wanted.length === 0) return 0;
     return (await this.download(folder, wanted, false)).size;
+  }
+
+  /** The numbering a message's saved text is kept under; undefined while its folder was never listed. */
+  private bodyScope(folder: MailFolder, nativeId: string): string | undefined {
+    return parseNativeId(nativeId)?.key ? OWN_SCOPE : this.scopeOf(folder);
   }
 
   /**
@@ -1130,85 +1420,88 @@ export class ImapProvider implements MailProvider {
    */
   private async download(
     folder: MailFolder,
-    uids: number[],
+    nativeIds: string[],
     embed: boolean,
     lap: (what: string, extra?: string) => void = () => undefined,
-    /** Called once the folder is open and the server is about to be asked for these messages. */
-    asking: () => void = () => undefined,
+    /** Called once a mailbox is open and the server is about to be asked for these messages. */
+    asking: (nativeIds: string[]) => void = () => undefined,
   ): Promise<Map<string, MessageDetail>> {
     const opened = new Map<string, MessageDetail>();
     await this.connection.use(embed ? "foreground" : "background", async (client) => {
       const paths = await this.resolveFolders(client);
-      const path = paths[folder === "pinned" ? "inbox" : folder];
-      if (!path) return;
+      for (const place of this.placesOf(paths, folder, nativeIds)) {
+        const lock = await client.getMailboxLock(place.path, { readOnly: true });
+        lap("mailbox lock acquired");
+        try {
+          const scope = place.key ? OWN_SCOPE : String(client.mailbox ? client.mailbox.uidValidity : "");
+          asking(place.messages.map((message) => message.nativeId));
+          // A renumbered extra mailbox: these messages are not there any more.
+          if (!this.sameNumbering(client, place)) continue;
+          const ids = new Map(place.messages.map((message) => [message.uid, message.nativeId]));
+          const heads: FetchMessageObject[] = [];
+          for await (const message of client.fetch(
+            [...ids.keys()],
+            {
+              uid: true,
+              flags: true,
+              envelope: true,
+              internalDate: true,
+              bodyStructure: true,
+              threadId: true,
+              source: { maxLength: PREVIEW_BYTES },
+              headers: ["references"],
+            },
+            { uid: true },
+          )) {
+            heads.push(message);
+          }
+          for (const message of heads) {
+            const plan = planBody(message.bodyStructure);
+            const readable = [...plan.html, ...plan.text, ...(plan.calendar ? [plan.calendar] : [])];
+            const response = readable.length
+              ? await client.fetchOne(
+                  String(message.uid),
+                  { bodyParts: readable.map((part) => ({ key: part.key, maxLength: MAX_TEXT_PART_BYTES })) },
+                  { uid: true },
+                )
+              : undefined;
+            // The message left the folder between the two commands.
+            if (response === false) continue;
+            const parts = response?.bodyParts;
+            const read = (list: typeof plan.html): string | null =>
+              list.length ? list.map((part) => decodeText(parts?.get(part.key) ?? Buffer.alloc(0), part.encoding, part.charset)).join("\n") : null;
 
-      const lock = await client.getMailboxLock(path, { readOnly: true });
-      lap("mailbox lock acquired");
-      try {
-        const scope = String(client.mailbox ? client.mailbox.uidValidity : "");
-        asking();
-        const heads: FetchMessageObject[] = [];
-        for await (const message of client.fetch(
-          uids,
-          {
-            uid: true,
-            flags: true,
-            envelope: true,
-            internalDate: true,
-            bodyStructure: true,
-            threadId: true,
-            source: { maxLength: PREVIEW_BYTES },
-            headers: ["references"],
-          },
-          { uid: true },
-        )) {
-          heads.push(message);
+            const nativeId = ids.get(message.uid) ?? String(message.uid);
+            const summary = await this.summarize(folder, message, nativeId);
+            // A row saved from headers alone gets its preview now that the text is here.
+            if (this.persist?.row?.(folder, nativeId)?.partial) this.persist.put?.(folder, [summary]);
+            const references = firstHeader(message.headers?.toString("latin1") ?? "", "references");
+            const event = plan.calendar
+              ? parseIcs(decodeText(parts?.get(plan.calendar.key) ?? Buffer.alloc(0), plan.calendar.encoding, plan.calendar.charset))
+              : null;
+            const body: StoredBody = {
+              cc: contactsFromEnvelope(message.envelope?.cc),
+              replyTo: contactsFromEnvelope(message.envelope?.replyTo)[0] ?? null,
+              messageId: message.envelope?.messageId ?? null,
+              references: normalizeReferences(references),
+              html: read(plan.html),
+              text: read(plan.text),
+              attachments: plan.attachments,
+              invitation: event ? invitationFromIcs(event) : null,
+              inline: plan.inline.map(({ id, contentType, size, cid, encoding }) => ({ id, contentType, size, cid, encoding })),
+            };
+            // Mail downloaded ahead of time ranks by its date; pinned mail, like mail being opened, ranks as read now.
+            this.bodies?.put(folder, nativeId, scope, body, embed || folder === "pinned" ? undefined : Date.parse(summary.date));
+            const html =
+              embed && usesCidImages(body.html) && body.inline.length > 0
+                ? await this.embeddedImages(client, message.uid, body.html ?? "", body.inline)
+                : body.html;
+            opened.set(nativeId, detailFrom(summary, body, html));
+          }
+          lap("downloaded", `, ${opened.size} message(s)`);
+        } finally {
+          lock.release();
         }
-        for (const message of heads) {
-          const plan = planBody(message.bodyStructure);
-          const readable = [...plan.html, ...plan.text, ...(plan.calendar ? [plan.calendar] : [])];
-          const response = readable.length
-            ? await client.fetchOne(
-                String(message.uid),
-                { bodyParts: readable.map((part) => ({ key: part.key, maxLength: MAX_TEXT_PART_BYTES })) },
-                { uid: true },
-              )
-            : undefined;
-          // The message left the folder between the two commands.
-          if (response === false) continue;
-          const parts = response?.bodyParts;
-          const read = (list: typeof plan.html): string | null =>
-            list.length ? list.map((part) => decodeText(parts?.get(part.key) ?? Buffer.alloc(0), part.encoding, part.charset)).join("\n") : null;
-
-          const summary = await this.summarize(folder, message);
-          // A row saved from headers alone gets its preview now that the text is here.
-          if (this.persist?.row?.(folder, String(message.uid))?.partial) this.persist.put?.(folder, [summary]);
-          const references = firstHeader(message.headers?.toString("latin1") ?? "", "references");
-          const event = plan.calendar
-            ? parseIcs(decodeText(parts?.get(plan.calendar.key) ?? Buffer.alloc(0), plan.calendar.encoding, plan.calendar.charset))
-            : null;
-          const body: StoredBody = {
-            cc: contactsFromEnvelope(message.envelope?.cc),
-            replyTo: contactsFromEnvelope(message.envelope?.replyTo)[0] ?? null,
-            messageId: message.envelope?.messageId ?? null,
-            references: normalizeReferences(references),
-            html: read(plan.html),
-            text: read(plan.text),
-            attachments: plan.attachments,
-            invitation: event ? invitationFromIcs(event) : null,
-            inline: plan.inline.map(({ id, contentType, size, cid, encoding }) => ({ id, contentType, size, cid, encoding })),
-          };
-          // Mail downloaded ahead of time ranks by its date; pinned mail, like mail being opened, ranks as read now.
-          this.bodies?.put(folder, String(message.uid), scope, body, embed || folder === "pinned" ? undefined : Date.parse(summary.date));
-          const html =
-            embed && usesCidImages(body.html) && body.inline.length > 0
-              ? await this.embeddedImages(client, message.uid, body.html ?? "", body.inline)
-              : body.html;
-          opened.set(String(message.uid), detailFrom(summary, body, html));
-        }
-        lap("downloaded", `, ${opened.size} message(s)`);
-      } finally {
-        lock.release();
       }
     });
     return opened;
@@ -1247,15 +1540,16 @@ export class ImapProvider implements MailProvider {
 
   /** Downloads and parses one message in full. */
   private async fetchParsed(folder: MailFolder, nativeId: string): Promise<ParsedMail> {
-    const uid = Number(nativeId);
-    if (!Number.isInteger(uid)) throw new Error("This message is no longer available.");
+    const uid = parseNativeId(nativeId)?.uid;
+    if (uid === undefined) throw new Error("This message is no longer available.");
     let source: Buffer | undefined;
     await this.connection.use("foreground", async (client) => {
       const paths = await this.resolveFolders(client);
-      const path = paths[folder === "pinned" ? "inbox" : folder];
-      if (!path) return;
-      const lock = await client.getMailboxLock(path, { readOnly: true });
+      const [place] = this.placesOf(paths, folder, [nativeId]);
+      if (!place) return;
+      const lock = await client.getMailboxLock(place.path, { readOnly: true });
       try {
+        if (!this.sameNumbering(client, place)) return;
         const message = await client.fetchOne(String(uid), { source: true }, { uid: true });
         if (message) source = message.source;
       } finally {
@@ -1267,15 +1561,16 @@ export class ImapProvider implements MailProvider {
   }
 
   async attachment(folder: MailFolder, nativeId: string, attachmentId: string): Promise<AttachmentFile> {
-    const uid = Number(nativeId);
-    if (!Number.isInteger(uid)) throw new Error("This message is no longer available.");
+    const uid = parseNativeId(nativeId)?.uid;
+    if (uid === undefined) throw new Error("This message is no longer available.");
     let file: AttachmentFile | undefined;
     await this.connection.use("foreground", async (client) => {
       const paths = await this.resolveFolders(client);
-      const path = paths[folder === "pinned" ? "inbox" : folder];
-      if (!path) return;
-      const lock = await client.getMailboxLock(path, { readOnly: true });
+      const [place] = this.placesOf(paths, folder, [nativeId]);
+      if (!place) return;
+      const lock = await client.getMailboxLock(place.path, { readOnly: true });
       try {
+        if (!this.sameNumbering(client, place)) return;
         // Only this part crosses the network, not the message it came with.
         const { meta, content } = await client.download(String(uid), attachmentId, { uid: true });
         if (!content) return;
@@ -1338,24 +1633,78 @@ export class ImapProvider implements MailProvider {
     const results: MailActionResult[] = [];
 
     // Finish any list already in progress before patching its cached flags.
-    await this.listsIdle();
+    await this.listsIdle(folder, nativeIds);
     await this.connection.use("foreground", async (client) => {
       const paths = await this.resolveFolders(client);
-      const path = paths[folder === "pinned" ? "inbox" : folder];
-      if (!path) throw new Error(`This account has no ${folder} folder.`);
-
-      const lock = await client.getMailboxLock(path);
-      try {
-        // IMAP STORE and MOVE can silently skip UIDs that have already disappeared.
-        const present = new Set<string>();
-        for await (const row of client.fetch(nativeIds.map(Number), { uid: true }, { uid: true })) present.add(String(row.uid));
-        const found = nativeIds.filter((id) => present.has(id));
-        for (const id of nativeIds) {
-          if (!present.has(id)) results.push({ id, status: "failed", error: "The message is no longer in this folder." });
+      if (!paths[folder === "pinned" ? "inbox" : folder] && nativeIds.some((id) => !parseNativeId(id)?.key)) {
+        throw new Error(`This account has no ${folder} folder.`);
+      }
+      // Each message is changed in the mailbox it is in.
+      const places = this.placesOf(paths, folder, nativeIds);
+      const placed = new Set(places.flatMap((place) => place.messages.map((message) => message.nativeId)));
+      for (const id of nativeIds) {
+        if (!placed.has(id)) results.push({ id, status: "failed", error: "The message is no longer in this folder." });
+      }
+      for (const place of places) {
+        if (place.key) {
+          this.touched.set(place.key, (this.touched.get(place.key) ?? 0) + 1);
+          // A star changes nothing the server counts: read the mailbox again, for this folder and Pinned alike.
+          for (const of of [folder, "inbox", "pinned"]) this.seen.delete(`${of}/${place.key}`);
         }
-        this.forgetGone(folder, nativeIds.filter((id) => !present.has(id)));
-        if (!found.length) return;
-        const uids = found.join(",");
+        await this.actIn(client, paths, action, folder, place, results);
+      }
+    });
+
+    const applied = results.filter((result) => result.status === "applied").map((result) => result.id);
+    if (applied.length > 0) {
+      // A moved or deleted message has other ids (or none) where it went: what was saved under these is of no use.
+      if (action !== "markRead" && action !== "markUnread" && action !== "pin" && action !== "unpin") {
+        this.bodies?.remove(folder, applied);
+        for (const id of applied) if (parseNativeId(id)?.key) this.left.add(id);
+      }
+      this.moveRows(action, folder, results);
+      this.patchCache(action, folder, applied);
+      if (folder === "pinned") this.patchCache(action, "inbox", applied);
+      if (folder === "inbox") this.patchCache(action, "pinned", applied);
+    }
+    return results;
+  }
+
+  private async actIn(
+    client: ImapFlow,
+    paths: FolderPaths,
+    action: MailAction,
+    folder: MailFolder,
+    place: Place,
+    results: MailActionResult[],
+  ): Promise<void> {
+    const lock = await client.getMailboxLock(place.path);
+    try {
+      // IMAP STORE and MOVE can silently skip UIDs that have already disappeared.
+      const present = new Set<number>();
+      if (this.sameNumbering(client, place)) {
+        for await (const row of client.fetch(place.messages.map((message) => message.uid), { uid: true }, { uid: true })) present.add(row.uid);
+      }
+      const gone = place.messages.filter((message) => !present.has(message.uid)).map((message) => message.nativeId);
+      for (const id of gone) results.push({ id, status: "failed", error: "The message is no longer in this folder." });
+      this.forgetGone(folder, gone);
+      const found = place.messages.filter((message) => present.has(message.uid));
+      if (!found.length) return;
+
+      // A move back goes where the message came from; one batch per destination.
+      const to = MOVE_DESTINATION[action];
+      const batches = new Map<ExtraMailbox | undefined, typeof found>();
+      for (const message of found) {
+        const origin = this.origins.get(`${folder}|${message.nativeId}`);
+        const back = origin && origin.folder === to && this.extrasOf(to).some((extra) => extra.key === origin.key) ? origin : undefined;
+        const batch = batches.get(back);
+        if (batch) batch.push(message);
+        else batches.set(back, [message]);
+      }
+      const from = this.extrasOf(folder).find((extra) => extra.key === place.key);
+
+      for (const [back, batch] of batches) {
+        const uids = batch.map((message) => message.uid).join(",");
         try {
           const run = async () => {
             switch (action) {
@@ -1365,7 +1714,7 @@ export class ImapProvider implements MailProvider {
               case "unpin": return client.messageFlagsRemove(uids, ["\\Flagged"], { uid: true });
               case "deleteForever": return client.messageDelete(uids, { uid: true });
               default: {
-                const destination = paths[action === "unarchive" ? "inbox" : action];
+                const destination = back?.path ?? paths[action === "unarchive" ? "inbox" : action];
                 if (!destination) throw new Error(`This account has no ${action === "unarchive" ? "inbox" : action} folder.`);
                 // Before the move: the tags travel with the message, and its number changes after.
                 await tagJunk(client, uids, action, folder);
@@ -1375,34 +1724,28 @@ export class ImapProvider implements MailProvider {
           };
           const response = await run();
           if (response === false) throw new Error("The server did not confirm the change.");
-          for (const id of found) {
+          for (const { nativeId: id, uid } of batch) {
             const mapping = typeof response === "object" && response ? response.uidMap : undefined;
-            const uid = mapping?.get(Number(id));
-            if (mapping?.size && uid === undefined) {
+            const moved = mapping?.get(uid);
+            if (mapping?.size && moved === undefined) {
               results.push({ id, status: "unknown", error: "The server did not return a destination for this message." });
-            } else {
-              results.push({ id, status: "applied", nextId: uid === undefined ? undefined : String(uid) });
+              continue;
             }
+            const validity = typeof response === "object" && response && "uidValidity" in response ? response.uidValidity : undefined;
+            const nextId =
+              moved === undefined || (back && validity === undefined) ? undefined : back ? extraNativeId(back.key, String(validity), moved) : String(moved);
+            results.push({ id, status: "applied", nextId });
+            const origin = this.origins.get(`${folder}|${id}`) ?? from;
+            if (to && nextId && origin && !back) this.origins.set(`${to}|${nextId}`, origin);
           }
         } catch (error) {
           // expected: returned as a per-message result, which the page records with the subject.
-          for (const id of found) results.push({ id, status: "unknown", error: describeError(error) });
+          for (const { nativeId: id } of batch) results.push({ id, status: "unknown", error: describeError(error) });
         }
-      } finally {
-        lock.release();
       }
-    });
-
-    const applied = results.filter((result) => result.status === "applied").map((result) => result.id);
-    if (applied.length > 0) {
-      // A moved or deleted message has other ids (or none) where it went: what was saved under these is of no use.
-      if (action !== "markRead" && action !== "markUnread" && action !== "pin" && action !== "unpin") this.bodies?.remove(folder, applied);
-      this.moveRows(action, folder, results);
-      this.patchCache(action, folder, applied);
-      if (folder === "pinned") this.patchCache(action, "inbox", applied);
-      if (folder === "inbox") this.patchCache(action, "pinned", applied);
+    } finally {
+      lock.release();
     }
-    return results;
   }
 
   /**
@@ -1446,11 +1789,13 @@ export class ImapProvider implements MailProvider {
     this.persist?.remove?.(folder, targeted.map((row) => nativeIdOf(row) ?? "").filter((nativeId) => !kept.has(nativeId)));
     const memory = this.cache.get(folder);
     const stored = this.persist?.load(folder);
-    if (memory) {
-      const rows = patchSummaries([...memory.values()], action, folder, ids);
-      this.cache.set(folder, this.fromRows(rows));
+    for (const [key, rows] of memory ?? []) {
+      memory!.set(key, this.fromRows(patchSummaries([...rows.values()], action, folder, ids), key));
+    }
+    const own = memory?.get("");
+    if (own) {
       const uidValidity = this.validity.get(folder) ?? stored?.uidValidity;
-      if (uidValidity !== undefined) this.persist?.save(folder, { uidValidity, messages: rows });
+      if (uidValidity !== undefined) this.persist?.save(folder, { uidValidity, messages: [...own.values()] });
     } else if (stored) {
       this.persist?.save(folder, {
         uidValidity: stored.uidValidity,
@@ -1508,7 +1853,7 @@ export class ImapProvider implements MailProvider {
         }
       }, false).catch((error) => reportError("send", "Sent, but could not file a copy in the Sent folder", describeError(error)));
     }
-    this.cache.delete("sent");
+    this.forgetSession("sent");
   }
 
   async send(draft: Draft): Promise<void> {
@@ -1549,18 +1894,21 @@ export class ImapProvider implements MailProvider {
     try {
       await this.connection.use("foreground", async (client) => {
         const paths = await this.resolveFolders(client);
-        if (!paths.inbox) return;
-        const lock = await client.getMailboxLock(paths.inbox);
-        try {
-          const uids = await client.search({ header: { "message-id": rfcMessageId } }, { uid: true });
-          if (uids && uids.length > 0) {
-            await client.messageFlagsAdd(uids, ["\\Answered"], { uid: true });
+        // The original is in the Inbox, which on this server may be any of the folders shown there.
+        for (const path of [...(paths.inbox ? [paths.inbox] : []), ...this.extrasOf("inbox").map((extra) => extra.path)]) {
+          const lock = await client.getMailboxLock(path);
+          try {
+            const uids = await client.search({ header: { "message-id": rfcMessageId } }, { uid: true });
+            if (uids && uids.length > 0) {
+              await client.messageFlagsAdd(uids, ["\\Answered"], { uid: true });
+              return;
+            }
+          } finally {
+            lock.release();
           }
-        } finally {
-          lock.release();
         }
       });
-      this.cache.delete("inbox");
+      this.forgetSession("inbox");
     } catch (error) {
       reportError("send", "Sent, but could not mark the original message as answered", describeError(error));
     }
@@ -1572,17 +1920,18 @@ export class ImapProvider implements MailProvider {
     this.watcher.start();
   }
 
+  /** The push connection listens to the Inbox alone, so an account with other folders shown there is polled too. */
   watching(): boolean {
-    return this.watcher?.connected ?? false;
+    return (this.watcher?.connected ?? false) && this.extrasOf("inbox").length === 0;
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     const watcher = this.watcher;
     this.watcher = null;
     await Promise.all([watcher?.stop(), this.connection.close(), this.older.close()]);
   }
 
-  /** Maps logical folders to this server's paths using SPECIAL-USE flags (cached per connection). */
   /**
    * The Archive window when the Archive tab is Gmail's All Mail: the newest `limit` messages that
    * are really archived, read newest first in chunks. An email is in one place at a time, so mail
@@ -1611,10 +1960,15 @@ export class ImapProvider implements MailProvider {
     }
   }
 
+  /**
+   * Maps logical folders to this server's paths using SPECIAL-USE flags, and finds every other mailbox
+   * that holds mail. Asked again now and then, so folders made or removed elsewhere are noticed.
+   */
   private async resolveFolders(client: ImapFlow): Promise<FolderPaths> {
-    if (this.folderPaths) return this.folderPaths;
+    if (this.folderPaths && Date.now() - this.foldersReadAt < SAFETY_POLL_MS) return this.folderPaths;
     const mailboxes = await client.list();
     const paths: FolderPaths = { inbox: "INBOX" };
+    this.archiveIsAllMail = false;
     for (const mailbox of mailboxes) {
       const folder = mailbox.specialUse ? SPECIAL_USE[mailbox.specialUse] : undefined;
       if (folder && !paths[folder]) paths[folder] = mailbox.path;
@@ -1627,11 +1981,16 @@ export class ImapProvider implements MailProvider {
     if (this.account.provider === "imap" && !paths.sent) {
       paths.sent = mailboxes.find(({ path }) => /^(sent|sent mail|sent items)$/i.test(path))?.path;
     }
+    // Gmail's other mailboxes are labels on mail already in the Inbox or in All Mail, not places mail is kept.
+    const labels = this.account.provider === "gmail" || Boolean(client.capabilities?.has("X-GM-EXT-1"));
+    this.extras = labels ? [] : extraMailboxes(mailboxes, new Set(Object.values(paths)));
     this.folderPaths = paths;
+    this.foldersReadAt = Date.now();
+    this.forgetVanished();
     return paths;
   }
 
-  private async summarize(folder: MailFolder, message: FetchMessageObject): Promise<MessageSummary> {
+  private async summarize(folder: MailFolder, message: FetchMessageObject, nativeId: string): Promise<MessageSummary> {
     const envelope = message.envelope;
     const flags = message.flags ?? new Set<string>();
     let parsed: ParsedMail | null = null;
@@ -1659,7 +2018,7 @@ export class ImapProvider implements MailProvider {
 
     const references = normalizeReferences(parsed ? parsed.references : firstHeader(rawHeaders, "references"));
     const root = references[0] ?? envelope?.inReplyTo ?? envelope?.messageId;
-    const threadId = message.threadId ?? (root ? `m:${root}` : `u:${message.uid}`);
+    const threadId = message.threadId ?? (root ? `m:${root}` : `u:${nativeId}`);
 
     const date = message.internalDate ?? envelope?.date ?? new Date(0);
 
@@ -1667,7 +2026,7 @@ export class ImapProvider implements MailProvider {
       id: makeMessageId({
         accountId: this.account.id,
         folder,
-        nativeId: String(message.uid),
+        nativeId,
       }),
       accountId: this.account.id,
       folder,

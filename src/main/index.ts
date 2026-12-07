@@ -496,6 +496,7 @@ if (!app.requestSingleInstanceLock()) {
       online: isNetworkOnline,
       limited: (accountId) => history!.limited(accountId),
       reportDownloadFailure: (accountId, title, error) => history!.reportDownloadFailure(accountId, title, error),
+      importing: (accountId, progress) => history!.importing(accountId, progress),
     };
     // A sort of older mail that is waiting for it looks again as it arrives.
     history.onRunEnd = () => categorizer.resume(true);

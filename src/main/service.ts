@@ -130,6 +130,8 @@ export class MailService {
     reportDownloadFailure: (accountId: string, title: string, error: unknown) => void;
     /** False while the computer sleeps or has no network: a preview missed then is not a failure of the message. */
     online: () => boolean;
+    /** An account is downloading folders it found for the first time (`null` once done). */
+    importing?: (accountId: string, progress: { done: number; total: number } | null) => void;
   } = {
     online: () => true,
     limited: () => false,
@@ -945,6 +947,7 @@ export class MailService {
         this.rows?.forAccount(account.id),
         this.bodyStore?.forAccount(account.id),
       );
+      if (provider instanceof ImapProvider) provider.onImport = (progress) => this.downloads.importing?.(account.id, progress);
       this.providers.set(account.id, provider);
     }
     return provider;
