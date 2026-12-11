@@ -58,3 +58,39 @@ export function readableTextOn(hex: string): "light" | "dark" {
   const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
   return luminance > 0.4 ? "dark" : "light";
 }
+
+/** The `#RRGGBB` of a CSS color a browser reports for a style (`#abc`, `#aabbcc` or `rgb(...)`), or null for anything else. */
+export function cssColorToHex(value: string): string | null {
+  const hex = normalizeHexColor(value);
+  if (hex) return hex;
+  const match = /^rgba?\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})(?:[\s,/]+[\d.%]+)?\s*\)$/i.exec(value.trim());
+  if (!match) return null;
+  const channels = match.slice(1, 4).map(Number);
+  if (channels.some((channel) => channel > 255)) return null;
+  return `#${channels.map((channel) => channel.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+}
+
+function luminanceOf(hex: string): number {
+  const [red, green, blue] = [1, 3, 5].map((start) => {
+    const channel = Number.parseInt(hex.slice(start, start + 2), 16) / 255;
+    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+/** The WCAG contrast ratio (1 to 21) between two hex colors. */
+export function contrastRatio(first: string, second: string): number {
+  const [light, dark] = [luminanceOf(normalizeHexColor(first) ?? "#000000"), luminanceOf(normalizeHexColor(second) ?? "#000000")].sort((a, b) => b - a);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+/** The text colors a highlight can carry: near-black or white, whichever has more contrast on it. */
+export const INK_DARK = "#171717";
+export const INK_LIGHT = "#FFFFFF";
+
+/** The ink (text color) to write on `background`, so the text reads on it whatever page it is shown on. */
+export function inkOn(background: string): string {
+  const hex = normalizeHexColor(background);
+  if (!hex) return INK_DARK;
+  return contrastRatio(hex, INK_DARK) >= contrastRatio(hex, INK_LIGHT) ? INK_DARK : INK_LIGHT;
+}

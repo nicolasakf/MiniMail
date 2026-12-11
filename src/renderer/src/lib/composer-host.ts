@@ -14,9 +14,13 @@
  *
  * The transitions: a reply starts inline when it starts from the conversation on screen. It moves out when the
  * conversation leaves the screen, on Minimize, Expand, the move-out key or another composer opening, and it moves
- * back in only when the person asks (`popIn`, the move-into-the-conversation key of the floating composer), while
- * the conversation it replies to is on screen (`repliesIn`).
+ * back in only when the person asks (`popIn`, the move-into-the-conversation key of the floating composer). The key
+ * is there for every floating reply or forward, wherever the person is: when the conversation it replies to is not on
+ * screen, the key opens it first (`conversationRequest`) and the composer moves in as soon as it is shown (`repliesIn`).
  */
+
+import { NOTIFY_FOLDERS, type OpenConversationRequest } from "@shared/notifications";
+import type { MessageSummary } from "@shared/types";
 
 /** How a composer is asked for: `inline` when it starts from the conversation on screen and belongs at its end. */
 export interface ComposeOptions {
@@ -72,6 +76,16 @@ export function repliesIn(repliedTo: string | undefined, messageIds: readonly st
 }
 
 /**
+ * What to ask the page to open so the conversation of `message` (the one a floating composer replies to) is on
+ * screen: its own folder when the lists have it (a folder that has no list of its own opens in the Inbox, and
+ * the stored mail shows the conversation if the list does not hold it).
+ */
+export function conversationRequest(message: Pick<MessageSummary, "id" | "accountId" | "threadId" | "folder">): OpenConversationRequest {
+  const folder = message.folder === "sent" || (NOTIFY_FOLDERS as readonly string[]).includes(message.folder) ? message.folder : "inbox";
+  return { accountId: message.accountId, threadId: message.threadId, folder: folder as OpenConversationRequest["folder"], messageId: message.id };
+}
+
+/**
  * Minimizes every composer but `exceptId` (at most one is out of the tray). One that was inline pops out of its
  * conversation as it goes to the tray, so restoring it brings it back floating.
  */
@@ -94,17 +108,18 @@ export function showExisting<T extends HostedCompose>(items: readonly T[], id: n
 }
 
 /**
- * Where to scroll a conversation so that a card is in view: the least that shows all of it, or its top when it
- * is taller than the view. Positions are viewport coordinates; the answer is the new `scrollTop`.
+ * Where to scroll a conversation so that a card is in the middle of the view (a reply that just opened), or at its
+ * top when it is taller than the view, so that its beginning stays visible. Positions are viewport coordinates; the
+ * answer is the new `scrollTop`, never above the start (the end is the scroller's own limit: it keeps room below).
  */
-export function scrollToReveal(
+export function scrollToCenter(
   card: { top: number; bottom: number },
   view: { top: number; bottom: number },
   scrollTop: number,
   margin = 16,
 ): number {
-  if (card.bottom - card.top + 2 * margin > view.bottom - view.top) return Math.max(0, scrollTop + card.top - view.top - margin);
-  if (card.top < view.top + margin) return Math.max(0, scrollTop + card.top - view.top - margin);
-  if (card.bottom > view.bottom - margin) return scrollTop + card.bottom - view.bottom + margin;
-  return scrollTop;
+  const cardHeight = card.bottom - card.top;
+  const viewHeight = view.bottom - view.top;
+  if (cardHeight + 2 * margin > viewHeight) return Math.max(0, scrollTop + card.top - view.top - margin);
+  return Math.max(0, scrollTop + card.top - view.top - (viewHeight - cardHeight) / 2);
 }

@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  conversationRequest,
   hostOf,
   minimizeOthers,
   popIn,
   popOut,
   popOutAway,
   repliesIn,
-  scrollToReveal,
+  scrollToCenter,
   setMinimized,
   showExisting,
   type HostedCompose,
@@ -100,51 +101,41 @@ describe("minimizeOthers / showExisting", () => {
   });
 });
 
-describe("scrollToReveal", () => {
+describe("scrollToCenter", () => {
   const view = { top: 100, bottom: 700 };
 
-  it("leaves the scroll alone when the card is in view", () => {
-    expect(scrollToReveal({ top: 200, bottom: 500 }, view, 40)).toBe(40);
+  it("puts the middle of the card in the middle of the view", () => {
+    // View middle is 400; the card (400 to 600) has its middle at 500, so the content moves 100 up.
+    expect(scrollToCenter({ top: 400, bottom: 600 }, view, 40)).toBe(40 + 100);
   });
 
-  it("scrolls down just enough to show the bottom of a card below the view", () => {
-    expect(scrollToReveal({ top: 400, bottom: 900 }, view, 40)).toBe(40 + 900 - 700 + 16);
+  it("scrolls back up to a card above the middle", () => {
+    expect(scrollToCenter({ top: 150, bottom: 250 }, view, 300)).toBe(300 - 200);
   });
 
-  it("scrolls up to a card that starts above the view", () => {
-    expect(scrollToReveal({ top: 50, bottom: 300 }, view, 200)).toBe(200 + 50 - 100 - 16);
+  it("leaves the scroll alone when the card is already centered", () => {
+    expect(scrollToCenter({ top: 300, bottom: 500 }, view, 40)).toBe(40);
   });
 
   it("shows the top of a card taller than the view", () => {
-    expect(scrollToReveal({ top: 300, bottom: 1300 }, view, 0)).toBe(300 - 100 - 16);
+    expect(scrollToCenter({ top: 300, bottom: 1300 }, view, 0)).toBe(300 - 100 - 16);
   });
 
   it("never scrolls above the start", () => {
-    expect(scrollToReveal({ top: 50, bottom: 1300 }, view, 0)).toBe(0);
+    expect(scrollToCenter({ top: 150, bottom: 250 }, view, 0)).toBe(0);
+    expect(scrollToCenter({ top: 50, bottom: 1300 }, view, 0)).toBe(0);
   });
 });
 
-describe("popIn (move into the conversation on screen)", () => {
-  it("puts a floating composer in the slot, leaving the others alone", () => {
-    const before = [item(1), item(2, { minimized: true })];
-    expect(popIn(before, 1, 9)).toEqual([item(1, { inlineIn: 9 }), item(2, { minimized: true })]);
+describe("conversationRequest (opening the conversation a floating reply belongs to)", () => {
+  const message = { id: "a|inbox|1", accountId: "a", threadId: "t1", folder: "inbox" as const };
+  it("names the account, thread, folder and message to open", () => {
+    expect(conversationRequest(message)).toEqual({ accountId: "a", threadId: "t1", folder: "inbox", messageId: "a|inbox|1" });
+    expect(conversationRequest({ ...message, folder: "sent" }).folder).toBe("sent");
+    expect(conversationRequest({ ...message, folder: "archive" }).folder).toBe("archive");
   });
-  it("changes nothing for one already there or minimized", () => {
-    const before = [item(1, { inlineIn: 9 }), item(2, { minimized: true })];
-    expect(popIn(before, 1, 9)).toBe(before);
-    expect(popIn(before, 2, 9)).toBe(before);
-  });
-  it("then pops out again like any other", () => {
-    expect(popOut(popIn([item(1)], 1, 9), 1)).toEqual([item(1)]);
-  });
-});
-
-describe("repliesIn", () => {
-  it("is true when the message replied to is one of the conversation's", () => {
-    expect(repliesIn("a|inbox|1", ["a|inbox|2", "a|inbox|1"])).toBe(true);
-    expect(repliesIn("a|inbox|3", ["a|inbox|2"])).toBe(false);
-  });
-  it("is false for a new message", () => {
-    expect(repliesIn(undefined, ["a|inbox|1"])).toBe(false);
+  it("opens in the Inbox when the message is in a folder with no list of its own", () => {
+    expect(conversationRequest({ ...message, folder: "drafts" }).folder).toBe("inbox");
+    expect(conversationRequest({ ...message, folder: "pinned" }).folder).toBe("inbox");
   });
 });

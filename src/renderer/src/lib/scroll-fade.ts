@@ -6,6 +6,10 @@
  *
  * Which parts: those whose class says they scroll (`overflow-y-auto` ...), plus `.scroll-fade` for one that scrolls
  * through a style sheet. Like `lib/scrollbars.ts` it is installed once and needs nothing from the parts.
+ *
+ * A part that is itself a plate (a menu, a suggestion list: it draws an outer shadow) never fades: the mask clips
+ * everything outside the part's box, so it would cut the shadow off and the plate would look flatter than the
+ * others. Its edge stays crisp; the scrollbar says there is more.
  */
 
 export type FadeEdges = { top: boolean; bottom: boolean; left: boolean; right: boolean };
@@ -20,13 +24,38 @@ export type ScrollMetrics = {
   /** Whether the part scrolls up and down / sideways (its `overflow`), not merely has content spilling out. */
   scrollsY: boolean;
   scrollsX: boolean;
+  /** Whether the part draws a shadow outside its box, which a mask would cut off (see `drawsOuterShadow`). */
+  outerShadow?: boolean;
 };
+
+/**
+ * Whether a computed `box-shadow` has a layer outside the box (anything not `inset`). The layers are split at the
+ * commas that are not inside a color function such as `rgb(...)`.
+ */
+export function drawsOuterShadow(boxShadow: string): boolean {
+  if (!boxShadow || boxShadow === "none") return false;
+  const layers: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < boxShadow.length; i++) {
+    const char = boxShadow[i];
+    if (char === "(") depth++;
+    else if (char === ")") depth--;
+    else if (char === "," && depth === 0) {
+      layers.push(boxShadow.slice(start, i));
+      start = i + 1;
+    }
+  }
+  layers.push(boxShadow.slice(start));
+  return layers.some((layer) => layer.trim() !== "" && !/\binset\b/.test(layer));
+}
 
 /** Sub-pixel sizes round differently in each property, so less than this is not "more to scroll". */
 const TOLERANCE_PX = 1;
 
 /** Which edges have more to scroll to; `null` when the part does not scroll at all. */
 export function fadeEdges(m: ScrollMetrics): FadeEdges | null {
+  if (m.outerShadow) return null;
   const y = m.scrollsY && m.scrollHeight - m.clientHeight > TOLERANCE_PX;
   const x = m.scrollsX && m.scrollWidth - m.clientWidth > TOLERANCE_PX;
   if (!y && !x) return null;
@@ -52,7 +81,6 @@ export const FADE_SELECTOR = [
   '[class*="overflow-y-scroll"]',
   '[class*="overflow-x-scroll"]',
   ".scroll-fade",
-  ".mail-format-panel",
 ]
   .map((selector) => `${selector}:not([data-no-fade])`)
   .join(", ");
@@ -70,6 +98,7 @@ function metricsOf(part: Element): ScrollMetrics {
     clientWidth: part.clientWidth,
     scrollsY: SCROLLING.test(style.overflowY),
     scrollsX: SCROLLING.test(style.overflowX),
+    outerShadow: drawsOuterShadow(style.boxShadow),
   };
 }
 

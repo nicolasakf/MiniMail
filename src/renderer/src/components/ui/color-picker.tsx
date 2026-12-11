@@ -145,36 +145,20 @@ function hsvToHex({ h, s, v }: HsvColor): string {
 }
 
 /**
- * Shadcn-style hex color picker with an accessible trigger, visual color field,
- * hue control, direct input, and optional presets.
+ * The picker's panel without a trigger: the color field, hue, hex input and presets. `ColorPicker` puts it in a
+ * popover; a menu that has room for it (the composer's color menus) shows it in place.
  */
-export function ColorPicker({
-  value,
-  defaultValue = DEFAULT_COLOR,
-  onValueChange,
+export function ColorPickerBody({
+  color,
+  onCommit,
   presets = DEFAULT_COLOR_PRESETS,
-  showValue = true,
-  valueLabel,
-  swatch,
-  open,
-  onOpenChange,
-  align = "start",
-  side = "bottom",
-  contentClassName,
-  container,
-  trigger,
-  className,
-  disabled,
-  "aria-label": ariaLabel = "Choose color",
-  ...buttonProps
-}: ColorPickerProps) {
-  const isControlled = value !== undefined;
-  const [uncontrolledValue, setUncontrolledValue] = React.useState(
-    () => normalizeHexColor(defaultValue) ?? DEFAULT_COLOR,
-  );
-  const color = isControlled
-    ? normalizeHexColor(value) ?? DEFAULT_COLOR
-    : uncontrolledValue;
+}: {
+  /** The current color, normalized `#RRGGBB`. */
+  color: string;
+  /** Called with a normalized, uppercase six-digit hex value that differs from `color`. */
+  onCommit: (color: string) => void;
+  presets?: readonly string[];
+}) {
   const parsedColor = React.useMemo(() => hexToHsv(color), [color]);
   const [hue, setHue] = React.useState(parsedColor.h);
   const [hexInput, setHexInput] = React.useState(color);
@@ -196,15 +180,14 @@ export function ColorPicker({
     [presets],
   );
 
-  /** Applies a valid color to uncontrolled state and notifies the consumer. */
+  /** Reports a valid color that is not the current one. */
   const commitColor = React.useCallback(
     (nextColor: string) => {
       const normalized = normalizeHexColor(nextColor);
       if (!normalized || normalized === color) return;
-      if (!isControlled) setUncontrolledValue(normalized);
-      onValueChange?.(normalized);
+      onCommit(normalized);
     },
-    [color, isControlled, onValueChange],
+    [color, onCommit],
   );
 
   /** Applies HSV changes while retaining hue for black and grayscale colors. */
@@ -307,6 +290,133 @@ export function ColorPicker({
   }, [color, commitColor, hexInput]);
 
   return (
+    <>
+      <div
+        role="slider"
+        tabIndex={0}
+        aria-label="Saturation and brightness"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(selectedColor.s * 100)}
+        aria-valuetext={`${Math.round(selectedColor.s * 100)}% saturation, ${Math.round(selectedColor.v * 100)}% brightness`}
+        className="relative h-36 touch-none cursor-crosshair overflow-hidden rounded-md bg-[linear-gradient(to_bottom,transparent,#000),linear-gradient(to_right,#fff,transparent)] shadow-pressed outline-none"
+        style={{ backgroundColor: `hsl(${hue} 100% 50%)` }}
+        onPointerDown={handleSaturationPointerDown}
+        onPointerMove={handleSaturationPointerMove}
+        onKeyDown={handleSaturationKeyDown}
+      >
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.45)]"
+          style={{
+            left: `${selectedColor.s * 100}%`,
+            top: `${(1 - selectedColor.v) * 100}%`,
+            backgroundColor: color,
+          }}
+        />
+      </div>
+
+      <input
+        type="range"
+        min={0}
+        max={360}
+        step={1}
+        value={Math.round(hue)}
+        aria-label="Hue"
+        className="h-3 w-full cursor-pointer appearance-none rounded-full bg-[linear-gradient(to_right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)] shadow-pressed outline-none [&::-moz-range-thumb]:size-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:bg-transparent [&::-moz-range-thumb]:shadow-[0_0_0_1px_rgba(0,0,0,0.35)] [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:bg-transparent [&::-webkit-slider-thumb]:shadow-[0_0_0_1px_rgba(0,0,0,0.35)]"
+        onChange={(event) => {
+          const nextHue = Number(event.target.value);
+          commitHsv({ ...selectedColor, h: nextHue });
+        }}
+      />
+
+      <div className="flex items-center gap-2">
+        <span
+          aria-hidden="true"
+          className="size-8 shrink-0 rounded-md shadow-raise-3"
+          style={{ backgroundColor: color }}
+        />
+        <div className="flex min-w-0 flex-1 items-center corner-squircle rounded-xl bg-transparent shadow-raise-2">
+          <span className="pl-2 text-xs font-medium text-muted-foreground">
+            Hex
+          </span>
+          <Input
+            value={hexInput}
+            aria-label="Hex color"
+            aria-invalid={normalizeHexColor(hexInput) === null}
+            maxLength={7}
+            spellCheck={false}
+            className="h-8 border-0 px-2 font-mono text-xs uppercase shadow-none"
+            onChange={handleHexChange}
+            onBlur={handleHexBlur}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+          />
+        </div>
+      </div>
+
+      {normalizedPresets.length > 0 && (
+        <div className="grid grid-cols-7 gap-1.5" aria-label="Preset colors">
+          {normalizedPresets.map((preset, index) => (
+            <button
+              key={`${preset}-${index}`}
+              type="button"
+              aria-label={`Use color ${preset}`}
+              aria-pressed={preset === color}
+              className="aspect-square rounded-sm shadow-raise-3 outline-none transition-transform hover:scale-110"
+              style={{ backgroundColor: preset }}
+              onClick={() => commitColor(preset)}
+            />
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
+ * Shadcn-style hex color picker with an accessible trigger, visual color field,
+ * hue control, direct input, and optional presets.
+ */
+export function ColorPicker({
+  value,
+  defaultValue = DEFAULT_COLOR,
+  onValueChange,
+  presets = DEFAULT_COLOR_PRESETS,
+  showValue = true,
+  valueLabel,
+  swatch,
+  open,
+  onOpenChange,
+  align = "start",
+  side = "bottom",
+  contentClassName,
+  container,
+  trigger,
+  className,
+  disabled,
+  "aria-label": ariaLabel = "Choose color",
+  ...buttonProps
+}: ColorPickerProps) {
+  const isControlled = value !== undefined;
+  const [uncontrolledValue, setUncontrolledValue] = React.useState(
+    () => normalizeHexColor(defaultValue) ?? DEFAULT_COLOR,
+  );
+  const color = isControlled
+    ? normalizeHexColor(value) ?? DEFAULT_COLOR
+    : uncontrolledValue;
+
+  /** Applies a valid color to uncontrolled state and notifies the consumer. */
+  const commitColor = React.useCallback(
+    (normalized: string) => {
+      if (!isControlled) setUncontrolledValue(normalized);
+      onValueChange?.(normalized);
+    },
+    [isControlled, onValueChange],
+  );
+
+  return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild disabled={disabled}>
         {trigger ?? (
@@ -337,86 +447,7 @@ export function ColorPicker({
         container={container}
         className={cn("w-64 space-y-3 p-3", contentClassName)}
       >
-        <div
-          role="slider"
-          tabIndex={0}
-          aria-label="Saturation and brightness"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(selectedColor.s * 100)}
-          aria-valuetext={`${Math.round(selectedColor.s * 100)}% saturation, ${Math.round(selectedColor.v * 100)}% brightness`}
-          className="relative h-36 touch-none cursor-crosshair overflow-hidden rounded-md bg-[linear-gradient(to_bottom,transparent,#000),linear-gradient(to_right,#fff,transparent)] shadow-pressed outline-none"
-          style={{ backgroundColor: `hsl(${hue} 100% 50%)` }}
-          onPointerDown={handleSaturationPointerDown}
-          onPointerMove={handleSaturationPointerMove}
-          onKeyDown={handleSaturationKeyDown}
-        >
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.45)]"
-            style={{
-              left: `${selectedColor.s * 100}%`,
-              top: `${(1 - selectedColor.v) * 100}%`,
-              backgroundColor: color,
-            }}
-          />
-        </div>
-
-        <input
-          type="range"
-          min={0}
-          max={360}
-          step={1}
-          value={Math.round(hue)}
-          aria-label="Hue"
-          className="h-3 w-full cursor-pointer appearance-none rounded-full bg-[linear-gradient(to_right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)] shadow-pressed outline-none [&::-moz-range-thumb]:size-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:bg-transparent [&::-moz-range-thumb]:shadow-[0_0_0_1px_rgba(0,0,0,0.35)] [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:bg-transparent [&::-webkit-slider-thumb]:shadow-[0_0_0_1px_rgba(0,0,0,0.35)]"
-          onChange={(event) => {
-            const nextHue = Number(event.target.value);
-            commitHsv({ ...selectedColor, h: nextHue });
-          }}
-        />
-
-        <div className="flex items-center gap-2">
-          <span
-            aria-hidden="true"
-            className="size-8 shrink-0 rounded-md shadow-raise-3"
-            style={{ backgroundColor: color }}
-          />
-          <div className="flex min-w-0 flex-1 items-center corner-squircle rounded-xl bg-transparent shadow-raise-2">
-            <span className="pl-2 text-xs font-medium text-muted-foreground">
-              Hex
-            </span>
-            <Input
-              value={hexInput}
-              aria-label="Hex color"
-              aria-invalid={normalizeHexColor(hexInput) === null}
-              maxLength={7}
-              spellCheck={false}
-              className="h-8 border-0 px-2 font-mono text-xs uppercase shadow-none"
-              onChange={handleHexChange}
-              onBlur={handleHexBlur}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") event.currentTarget.blur();
-              }}
-            />
-          </div>
-        </div>
-
-        {normalizedPresets.length > 0 && (
-          <div className="grid grid-cols-7 gap-1.5" aria-label="Preset colors">
-            {normalizedPresets.map((preset, index) => (
-              <button
-                key={`${preset}-${index}`}
-                type="button"
-                aria-label={`Use color ${preset}`}
-                aria-pressed={preset === color}
-                className="aspect-square rounded-sm shadow-raise-3 outline-none transition-transform hover:scale-110"
-                style={{ backgroundColor: preset }}
-                onClick={() => commitColor(preset)}
-              />
-            ))}
-          </div>
-        )}
+        <ColorPickerBody color={color} onCommit={commitColor} presets={presets} />
       </PopoverContent>
     </Popover>
   );

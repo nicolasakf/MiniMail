@@ -15,7 +15,10 @@ import {
 
 import { MAX_ATTACHMENT_BYTES, MAX_DRAFT_ATTACHMENTS, MAX_INLINE_IMAGE_BYTES } from "@shared/types";
 
+import { ColorPickerBody } from "@/components/ui/color-picker";
 import { useGhostCompletion, type GhostCompletion } from "@/hooks/use-ghost-completion";
+import { cssColorToHex, inkOn } from "@/lib/color";
+import { HIGHLIGHT_COLORS, highlightStyle, TEXT_COLORS } from "@/lib/format-colors";
 import { acceptSuggestion, dismissSuggestion, GhostText } from "@/lib/ghost-text";
 import { base64Bytes, cleanEditorHtml, imageData, INLINE_IMAGE_TYPES, plainEditorHtml, webUrl } from "@/lib/rich-compose";
 import { formatLabel, type FormatId } from "@/lib/slash-menu";
@@ -42,6 +45,26 @@ const Indent = Extension.create({
   },
 });
 
+/**
+ * A highlight that writes its own ink (see `lib/format-colors.ts`): the message is read on a white or a dark page
+ * and the plain `color: inherit` of the stock mark would put the reader's text color on the sender's background.
+ */
+const MailHighlight = Highlight.extend({
+  addAttributes() {
+    return {
+      color: {
+        default: null,
+        parseHTML: (element: HTMLElement) => {
+          const color = element.getAttribute("data-color") || element.style.backgroundColor;
+          return color ? cssColorToHex(color) ?? color : null;
+        },
+        renderHTML: (attributes: { color?: string | null }) =>
+          attributes.color ? { "data-color": attributes.color, style: highlightStyle(attributes.color) } : {},
+      },
+    };
+  },
+});
+
 const extensions = [
   StarterKit.configure({
     heading: { levels: [1, 2] },
@@ -50,7 +73,7 @@ const extensions = [
     link: { openOnClick: false, enableClickSelection: true, defaultProtocol: "https" },
   }),
   TextStyleKit,
-  Highlight.configure({ multicolor: true }),
+  MailHighlight.configure({ multicolor: true }),
   TableKit,
   Image.configure({ allowBase64: true }),
   Indent,
@@ -69,8 +92,6 @@ function placeholderShown(editor: Editor): boolean {
 
 const fonts = ["Arial", "Georgia", "Helvetica", "Times New Roman", "Verdana", "Courier New", "Trebuchet MS"];
 const sizes = [10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36];
-const colors = ["#171717", "#737373", "#ffffff", "#dc2626", "#ea580c", "#a16207", "#15803d", "#0369a1", "#1d4ed8", "#7e22ce"];
-const highlights = ["#fef08a", "#fed7aa", "#fecaca", "#fbcfe8", "#e9d5ff", "#bfdbfe", "#a7f3d0", "#d9f99d"];
 
 type Panel = "link" | "image" | "text color" | "highlight color" | "text style" | "font" | "size" | "table";
 
@@ -90,6 +111,41 @@ function ToolOption({ onClick, children, disabled }: { onClick: () => void; chil
   return (
     <button type="button" className="mail-format-option" onClick={onClick}
       onMouseDown={(event) => event.preventDefault()} disabled={disabled}>{children}</button>
+  );
+}
+
+/**
+ * The menu of a text or highlight color: the preset swatches (their own palette for each), the default, and the
+ * color picker in place for any other color. A preset applies and closes; the picker applies as it is moved and
+ * leaves the menu open, without taking the focus from the text.
+ */
+function ColorPanel({ colors, selected, resetLabel, onPreset, onCustom, onReset }: {
+  colors: readonly string[]; selected: string | undefined; resetLabel: string;
+  onPreset: (color: string) => void; onCustom: (color: string) => void; onReset: () => void;
+}) {
+  const [custom, setCustom] = useState(false);
+  const current = selected ? cssColorToHex(selected) : null;
+  return (
+    <div className="grid w-56 gap-1 p-1">
+      <div className="grid grid-cols-5 gap-1.5 p-1">
+        {colors.map((color) => (
+          <button key={color} type="button" aria-label={color} title={color} aria-pressed={color === current}
+            className="mail-format-swatch" style={{ backgroundColor: color }}
+            onMouseDown={(event) => event.preventDefault()} onClick={() => onPreset(color)}>
+            {color === current && <Check className="size-4" style={{ color: inkOn(color) }} strokeWidth={3} />}
+          </button>
+        ))}
+      </div>
+      <ToolOption onClick={onReset}>{resetLabel}</ToolOption>
+      <ToolOption onClick={() => setCustom((open) => !open)}>
+        {custom ? "Hide the color picker" : current && !colors.includes(current) ? `Custom color ${current}` : "Custom color…"}
+      </ToolOption>
+      {custom && (
+        <div className="grid gap-3 p-1.5">
+          <ColorPickerBody color={current ?? "#3B82F6"} presets={[]} onCommit={onCustom} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -207,29 +263,13 @@ function FormatTools({ editor, onError, panel, setPanel }: {
     }
   };
 
-  const menu = (name: Panel, control: ReactNode, content: ReactNode, pressed?: boolean) => (
+  const menu = (name: Panel, control: ReactNode, content: ReactNode, pressed?: boolean, tall?: boolean) => (
     <div className="relative">
       <Tool label={name[0].toUpperCase() + name.slice(1)} expanded={panel === name} pressed={pressed}
         onClick={() => toggle(name)}>{control}</Tool>
-      {panel === name && <div className="mail-format-panel" aria-label={name}>{content}</div>}
+      {panel === name && <div className="mail-format-panel" data-tall={tall || undefined} aria-label={name}>{content}</div>}
     </div>
   );
-  const palette = (values: string[], selected: string | undefined, apply: (value: string) => void, reset: () => void) => (
-    <>
-      <div className="grid grid-cols-5 gap-1 p-1">
-        {values.map((color) => (
-          <button key={color} type="button" aria-label={color} title={color} aria-pressed={color === selected}
-            className="corner-squircle press-sink grid size-6 place-items-center rounded-lg shadow-raise-2 transition-shadow hover:shadow-raise-1"
-            style={{ backgroundColor: color }} onMouseDown={(event) => event.preventDefault()}
-            onClick={() => run(() => apply(color))}>
-            {color === selected && <Check className="size-3.5 text-white mix-blend-difference" strokeWidth={3} />}
-          </button>
-        ))}
-      </div>
-      <ToolOption onClick={() => run(reset)}>Default</ToolOption>
-    </>
-  );
-
   const urlFields = (
     <div className="grid w-64 gap-2 p-2">
       {panel === "image" && (
@@ -266,10 +306,18 @@ function FormatTools({ editor, onError, panel, setPanel }: {
       {format("underline", state.underline)}
       {format("strike", state.strike)}
       {menu("link", <Link2 />, urlFields, state.link)}
-      {menu("text color", <Droplet style={{ color: state.color }} />, palette(colors, state.color,
-        (value) => editor.chain().focus().setColor(value).run(), () => editor.chain().focus().unsetColor().run()))}
-      {menu("highlight color", <Highlighter style={{ color: state.highlight }} />, palette(highlights, state.highlight,
-        (value) => editor.chain().focus().setHighlight({ color: value }).run(), () => editor.chain().focus().unsetHighlight().run()))}
+      {menu("text color", <Droplet style={{ color: state.color }} />, (
+        <ColorPanel colors={TEXT_COLORS} selected={state.color} resetLabel="Default"
+          onPreset={(color) => run(() => editor.chain().focus().setColor(color).run())}
+          onCustom={(color) => editor.chain().setColor(color).run()}
+          onReset={() => run(() => editor.chain().focus().unsetColor().run())} />
+      ), undefined, true)}
+      {menu("highlight color", <Highlighter style={{ color: state.highlight }} />, (
+        <ColorPanel colors={HIGHLIGHT_COLORS} selected={state.highlight} resetLabel="No highlight"
+          onPreset={(color) => run(() => editor.chain().focus().setHighlight({ color }).run())}
+          onCustom={(color) => editor.chain().setHighlight({ color }).run()}
+          onReset={() => run(() => editor.chain().focus().unsetHighlight().run())} />
+      ), undefined, true)}
       {format("bulletList", state.bulletList)}
       {format("orderedList", state.orderedList)}
       {format("quote", state.quote)}
@@ -379,8 +427,12 @@ export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, init
   const editor = useEditor({
     extensions,
     content,
-    autofocus: autoFocus ? "start" : false,
-    onCreate: ({ editor }) => updatePlaceholder(editor),
+    // The cursor goes to the start without the browser scrolling to it: a reply written in a conversation is
+    // placed by the conversation itself (`scrollToCenter`), and a jump to the caret would undo that.
+    onCreate: ({ editor }) => {
+      updatePlaceholder(editor);
+      if (autoFocus) editor.commands.focus("start", { scrollIntoView: false });
+    },
     onUpdate: ({ editor }) => { updatePlaceholder(editor); onChange(editor.getHTML()); },
     editorProps: {
       attributes: { class: cn("mail-editor", compact && "mail-editor-compact"), role: "textbox", "aria-label": label, "aria-multiline": "true", "data-placeholder": placeholder },

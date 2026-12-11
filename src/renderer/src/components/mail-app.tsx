@@ -77,7 +77,7 @@ import { SHOWN_FOLDERS, searchLookupsFor, useMailbox } from "@/hooks/use-mailbox
 import { api } from "@/lib/api";
 import { effectiveCategoryLayout, setAppearance, useAppearance } from "@/lib/appearance";
 import { newMessageSeed, type ComposeSeed } from "@/lib/compose";
-import { hostOf, minimizeOthers, popIn, popOut, popOutAway, repliesIn, setMinimized, showExisting, type ComposeOptions } from "@/lib/composer-host";
+import { conversationRequest, hostOf, minimizeOthers, popIn, popOut, popOutAway, repliesIn, setMinimized, showExisting, type ComposeOptions } from "@/lib/composer-host";
 import { refreshContacts } from "@/lib/contact-cache";
 import { deleteDraft, listDrafts, newDraftId, removeDraft, removeServerDraft, saveDraft, seedFromDraft, seedFromServerDraft, useDrafts } from "@/lib/drafts";
 import { setDraftsPinned, usePinnedDrafts } from "@/lib/pinned-drafts";
@@ -586,10 +586,6 @@ export function MailApp() {
     [inlineCompose?.seed.draftId],
   );
   const popOutCompose = useCallback((id: number) => setComposes((previous) => popOut(previous, id)), []);
-  const popInCompose = useCallback((id: number) => {
-    const slot = inlineSlotRef.current?.id;
-    if (slot !== undefined) setComposes((previous) => popIn(previous, id, slot));
-  }, []);
 
   const closeCompose = useCallback((id: number) => {
     setComposes((previous) => previous.filter((item) => item.id !== id));
@@ -1002,6 +998,51 @@ export function MailApp() {
       clearTimeout(giveUp);
     };
   }, [pendingOpen, folder, inDrill, allThreads, navigable, showInPane]);
+  // The move-into-the-conversation key of a floating reply: from wherever the person is. When the conversation it
+  // replies to is on screen the composer moves in at once; otherwise the conversation is opened first (like a clicked
+  // notification, or from the stored mail when the lists no longer hold it) and the composer moves in when it shows.
+  const [pendingPopIn, setPendingPopIn] = useState<{ id: number; messageId: string } | null>(null);
+  const composesRef = useRef(composes);
+  composesRef.current = composes;
+  const shownMessageIdsRef = useRef<readonly string[]>([]);
+  shownMessageIdsRef.current = shownMessageIds;
+  const popInCompose = useCallback(
+    (id: number) => {
+      const repliedTo = composesRef.current.find((item) => item.id === id)?.seed.inReplyTo?.nativeId;
+      if (!repliedTo) return;
+      const slot = inlineSlotRef.current?.id;
+      if (slot !== undefined && repliesIn(repliedTo, shownMessageIdsRef.current)) {
+        setComposes((previous) => popIn(previous, id, slot));
+        return;
+      }
+      api.mail
+        .conversation(repliedTo)
+        .then((messages) => {
+          const original = messages.find((message) => message.id === repliedTo);
+          if (!original) {
+            toast("The conversation this replies to is no longer on this computer.");
+            return;
+          }
+          openRequested(conversationRequest(original));
+          setPendingPopIn({ id, messageId: repliedTo });
+        })
+        // expected: recorded by the main process (the IPC wrapper), nothing was opened.
+        .catch(() => undefined);
+    },
+    [openRequested],
+  );
+  useEffect(() => {
+    if (!pendingPopIn) return;
+    if (inlineSlot && repliesIn(pendingPopIn.messageId, shownMessageIds)) {
+      const slot = inlineSlot.id;
+      setComposes((previous) => popIn(previous, pendingPopIn.id, slot));
+      setPendingPopIn(null);
+      return;
+    }
+    // The conversation may be gone, or the person went elsewhere meanwhile: stop waiting for it.
+    const giveUp = setTimeout(() => setPendingPopIn(null), 15_000);
+    return () => clearTimeout(giveUp);
+  }, [pendingPopIn, inlineSlot, shownMessageIds]);
   const selectedThread = selectedItem?.type === "thread" ? selectedItem.thread : undefined;
 
   /** Moves the selection to the nearest row that is not part of `thread`, before it disappears. */
@@ -3169,7 +3210,7 @@ export function MailApp() {
           inline={hostOf(item, shownSlotId) === "inline" && inlineSlot ? { slot: inlineSlot.element, embedded: !fullOpen } : undefined}
           onPopOut={() => popOutCompose(item.id)}
           onPopIn={
-            !item.minimized && hostOf(item, shownSlotId) === "floating" && repliesIn(item.seed.inReplyTo?.nativeId, shownMessageIds)
+            !item.minimized && hostOf(item, shownSlotId) === "floating" && item.seed.inReplyTo?.nativeId
               ? () => popInCompose(item.id)
               : undefined
           }

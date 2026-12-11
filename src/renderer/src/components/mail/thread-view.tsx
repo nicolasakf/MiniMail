@@ -72,7 +72,7 @@ import { SenderAvatar } from "./sender-avatar";
 import { noteShownError } from "@/lib/events";
 import { seedFromDraft, useDrafts } from "@/lib/drafts";
 import { draftIdOf, draftsForThread, isLocalDraftId } from "@/lib/local-drafts";
-import { scrollToReveal, type ComposeOptions } from "@/lib/composer-host";
+import { scrollToCenter, type ComposeOptions } from "@/lib/composer-host";
 
 interface ThreadViewProps {
   /** Opening found that the server no longer has these messages. */
@@ -783,21 +783,34 @@ export function ThreadView({
   const stopCentering = useCallback(() => {
     userMoved.current = true;
   }, []);
-  // A reply opened in this conversation appears after the last message: bring it into view. The view is the
-  // reader's from then on, so the newest message is not centered again over it.
+  // A reply opened in this conversation appears after the last message: scroll so it is in the middle of the
+  // screen. The view is the reader's from then on, so the newest message is not centered again over it. The
+  // card is measured again a moment later: a message above it may still be changing height, and the browser may
+  // have moved the view to the caret in the meantime. Anything the reader does ends this.
   useEffect(() => {
     if (inlineComposeId === null) return;
     userMoved.current = true;
-    const frame = requestAnimationFrame(() => {
-      const scroller = scrollRef.current;
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    let settled = false;
+    const center = (behavior: ScrollBehavior) => {
       const slot = slotRef.current;
-      if (!scroller || !slot) return;
-      const card = slot.getBoundingClientRect();
-      const view = scroller.getBoundingClientRect();
-      const top = scrollToReveal(card, view, scroller.scrollTop);
-      if (top !== scroller.scrollTop) scroller.scrollTo({ top, behavior: "smooth" });
-    });
-    return () => cancelAnimationFrame(frame);
+      if (settled || !slot) return;
+      const top = scrollToCenter(slot.getBoundingClientRect(), scroller.getBoundingClientRect(), scroller.scrollTop);
+      if (Math.abs(top - scroller.scrollTop) > 4) scroller.scrollTo({ top, behavior });
+    };
+    const stop = () => {
+      settled = true;
+    };
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    for (const name of events) scroller.addEventListener(name, stop, { passive: true });
+    const frame = requestAnimationFrame(() => center("smooth"));
+    const later = [250, 600].map((delay) => setTimeout(() => center("smooth"), delay));
+    return () => {
+      cancelAnimationFrame(frame);
+      for (const timer of later) clearTimeout(timer);
+      for (const name of events) scroller.removeEventListener(name, stop);
+    };
   }, [inlineComposeId]);
   const { count: findCount, index: findIndex, step } = useThreadFind({
     open: findOpen,

@@ -383,7 +383,16 @@ textures are made by `scripts/generate-grain.mjs` (`assets/grain-light.png`, `gr
 - **Scroll fade:** the edges of every scrolling part fade out (a mask, about 20px, `--scroll-fade`) only while there is more
   to scroll to that way. `lib/scroll-fade.ts` finds parts by their `overflow-*-auto` class (or `.scroll-fade`) and sets
   `data-fade="t b l r"`; `globals.css` draws it. A part where an edge must stay solid (the composer's text) has
-  `data-no-fade`. Do not add a gradient overlay of your own to a scroller.
+  `data-no-fade`. Do not add a gradient overlay of your own to a scroller. **A part that is itself a plate** (a menu, a
+  suggestion list: it draws an outer shadow) never fades, found from its computed `box-shadow` (`drawsOuterShadow`): a mask clips
+  everything outside the box, so it cut the shadow off and made some menus look flatter than the others. Keep the plate and
+  its scroller as one element only if its edge may stay crisp; to fade the content of a plate, scroll an inner element.
+- **Colors in a message are readable on any page.** A message carries no theme and is read on a white or a dark page
+  (`lib/format-colors.ts`). Text colors are mid-tones that keep 3:1 on both (`TEXT_COLORS`, a test checks it); black and white are
+  not colors, "Default" is the reader's own. A highlight writes its own ink with its background (`highlightStyle`, `inkOn`,
+  `MailHighlight` in `rich-editor.tsx`: near-black or white by contrast), never `color: inherit`, so it reads the same on a
+  white page, a dark page and in the editor in either theme. The composer's color menus (`ColorPanel`) are the preset palette of
+  each, Default / No highlight, and the shared color picker in place (`ColorPickerBody`, also inside `ColorPicker`) for any other color.
 - **Tooltips on the composer's buttons** are the app's own (`Tip`, and `ToolButton`'s `label`, in `components/mail/composer-ui.tsx`), never the native `title`: a new button in the composer needs one.
 - **Small icons** are plain strokes in the text color, not engraved. Dividers are grooves (`groove-h`, `groove-v`,
   `edge-t`, `edge-b`), not 1px borders. Colors come from the tokens (`text-destructive`, `text-amber`, `text-purple` (muted), `text-success`,
@@ -465,14 +474,17 @@ pane), open the composer as one more card at the end of that conversation instea
   Dashboard), Minimize (tray), Expand (floating, expanded), or another composer opening (it minimizes this one) sets
   `inlineIn` to null (`popOutAway`, `popOut`, `setMinimized`, `minimizeOthers`); coming back to the conversation does not
   put it back. If the person had the focus in it, focus is restored after the move. Nothing is logged: the Log has no
-  rows for the composer's own minimize or move either. The floating composer's header has a **Move into the conversation** key (`PanelBottomOpen`, `popIn`), shown only while the
-  conversation it replies to (`repliesIn`: `inReplyTo.nativeId` is one of its messages) is on screen; in the conversation the same place has
+  rows for the composer's own minimize or move either. The floating composer's header has a **Move into the conversation** key (`PanelBottomOpen`, `popIn`), shown for every reply or forward
+  (`inReplyTo`), while in the conversation the same place has
   **Move out of the conversation** (`PictureInPicture2`, `popOut`), which floats it compact (Expand floats it expanded).
+  The pop-in key is there for every floating reply or forward, wherever the person is (`popInCompose`). When its
+  conversation is not on screen the key opens it first, as a clicked notification does (`conversationRequest`, the
+  stored mail when the lists no longer hold it), and the composer moves in once it shows (`pendingPopIn`).
 - **An inline composer counts as `activeComposer`** (it is not minimized), so the list's shortcuts and `ThreadView`'s
   own (`shortcutsDisabled`: reply, find) stay off while it is open. Esc and ⌘↵ in it work as in the floating one.
 - **No duplicate:** a saved draft that is the open inline composer is left out of the "Draft" cards (`inlineDraftIds`).
   Sending or closing it ends the card; a closed draft shows as its card again. The inline card takes the room its text
-  needs (the conversation scrolls, `scrollToReveal` brings it into view when it appears) and never shows the resize
+  needs (the conversation scrolls, `scrollToCenter` puts it in the middle of the screen when it appears, or its top when it is taller than the screen, and measures again 250 and 600 ms later until the reader scrolls or types; the editor's autofocus never scrolls to the caret, which had moved the view to the bottom edge of the card) and never shows the resize
   handles or the move-to-the-left button.
 
 ## Undo

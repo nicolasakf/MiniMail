@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { fadeEdges, fadeToken, type ScrollMetrics } from "./scroll-fade";
+import { drawsOuterShadow, fadeEdges, fadeToken, type ScrollMetrics } from "./scroll-fade";
 
 const tall: ScrollMetrics = {
   scrollTop: 0,
@@ -49,5 +49,22 @@ describe("fadeToken", () => {
     expect(fadeToken({ top: true, bottom: true, left: false, right: true })).toBe("t b r");
     expect(fadeToken({ top: false, bottom: false, left: false, right: false })).toBe("");
     expect(fadeToken(null)).toBeNull();
+  });
+});
+
+describe("a plate that scrolls keeps its shadow", () => {
+  it("does not fade a part that draws an outer shadow", () => {
+    expect(fadeEdges({ ...tall, outerShadow: true })).toBeNull();
+    expect(fadeEdges({ ...tall, outerShadow: false })).not.toBeNull();
+  });
+
+  it("reads the shadow layers of a computed box-shadow", () => {
+    expect(drawsOuterShadow("none")).toBe(false);
+    expect(drawsOuterShadow("")).toBe(false);
+    expect(drawsOuterShadow("rgba(0, 0, 0, 0.2) 0px 16px 36px 0px")).toBe(true);
+    // Only inset layers (a well, a pressed key) are drawn inside the box, so the mask does not touch them.
+    expect(drawsOuterShadow("rgba(0, 0, 0, 0.2) 1px 1px 2px 0px inset, rgba(255, 255, 255, 0.5) -1px -1px 0px 0px inset")).toBe(false);
+    // One outer layer among inset ones is enough.
+    expect(drawsOuterShadow("rgba(0, 0, 0, 0.3) 2px 2px 3px 0px, rgba(255, 255, 255, 0.9) 1px 1px 0px 0px inset")).toBe(true);
   });
 });

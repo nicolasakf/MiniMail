@@ -754,7 +754,21 @@ body,
   background-size: var(--grain-size);
   box-shadow: var(--overlay);
 }
+/* A menu that holds the color picker needs more room than a list of options. */
+.mail-format-panel[data-tall] { max-height: min(480px, 70dvh); }
 .mail-format-bar > div:nth-last-of-type(-n+4) .mail-format-panel { left: auto; right: 0; }
+/* A color to choose: raised like every key, with a hairline so a pale or a dark one still has an edge on either plate. */
+.mail-format-swatch {
+  display: grid;
+  width: 100%;
+  aspect-ratio: 1;
+  place-items: center;
+  border-radius: 9px;
+  box-shadow: var(--raise-3), inset 0 0 0 1px rgb(0 0 0 / .2);
+  transition: transform .12s ease-out;
+}
+.mail-format-swatch:hover { transform: scale(1.08); }
+.mail-format-swatch:active { transform: scale(.96); }
 .mail-format-option {
   display: block;
   width: 100%;
