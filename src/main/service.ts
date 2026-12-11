@@ -818,6 +818,17 @@ export class MailService {
     );
   }
 
+  /** Clean up after delivery. A failure here can leave a draft behind, but cannot fail the send. */
+  async removeServerDraft(id: string | undefined, how: "sent" | "discarded"): Promise<void> {
+    if (!id) return;
+    try {
+      const [result] = await this.act(how === "sent" ? "deleteForever" : "trash", [id]);
+      if (result?.status !== "applied") throw new Error(result?.error ?? "The server did not confirm the change.");
+    } catch (error) {
+      reportError("drafts", "Could not remove the server's copy of the draft", error);
+    }
+  }
+
   async send(draft: Draft): Promise<void> {
     const context = draft.subject || "(no subject)";
     try {

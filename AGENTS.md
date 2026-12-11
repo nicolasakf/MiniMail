@@ -26,6 +26,10 @@ everywhere with a tooltip saying so, until a message of that list arrives more t
 the wording comes from `unsubscribeButton` in `lib/unsubscribe-confirm.ts`, so use it in any new place. It also has a button among the hover buttons of a row, first, before Pin. It cannot be undone, so every
 place asks first with the same card (`unsubscribeConfirm` in `lib/unsubscribe-confirm.ts`).
 
+**Priority is the one filter command offered in Sent** (not Drafts): there it acts on the people the conversation was
+sent to (`threadContacts` and `blockTargets` fall back to the recipients when only the user wrote), in the toolbar, the
+context menu and the bulk bar alike. Mute, Block, Unsubscribe, Merge and Split stay out of Sent.
+
 **Merge** shows two or more conversations of one account as one (see "Merged conversations" below). It needs a
 selection, so it is offered where there is one: the bulk bar (after Unsubscribe, before the divider), the context menu of
 a row inside a selection (after Unsubscribe), and `minimail merge`. A conversation that is already merged offers **Split**
@@ -48,7 +52,9 @@ so a new place for these commands must too.
 Every shortcut the person can change is a command in `shared/shortcuts.ts` (Settings, Shortcuts). Never compare
 `event.key` to a letter of your own, and never write a hint by hand: match with `shortcutOfPress` /
 `matchesShortcut` and show `shortcutHint(shortcuts[id])` from `useShortcuts()`, so a changed shortcut shows everywhere.
-A new action with a shortcut is a new entry there (the Settings page picks it up). Fixed keys (arrows, Enter, Esc, Tab,
+A new action with a shortcut is a new entry there (the Settings page picks it up). ⌘F is "Find in conversation" while a conversation is on screen (`ThreadView`) and the same search as ⌘K when only a list is
+(`findIsSearch` in `mail-app.tsx`); in the expanded Log it focuses the Log's own search (`log-popover.tsx`, which takes the key
+first so nothing behind it reacts). Fixed keys (arrows, Enter, Esc, Tab,
 Delete, ⌘A, ⌘Z, ⌘G, ⌘↵) are listed by hand in `shortcuts-tab.tsx`. Only the changes from the defaults are saved
 (`UiPrefs.shortcuts`). Archive acts on one press; Trash and Spam ask for two (each of the three can be set either way).
 
@@ -98,8 +104,8 @@ mail to the sorting model goes through `Categorizer`'s `ready` check.
 
 `minimail` (code in `src/main/cli/`) lets an AI agent on this computer use MiniMail, only as far as the person
 allowed in Settings, CLI. Commands, by group: Always (status, help, open, view, undo, outbox, jobs), Read (list, search, show, thread, attachment,
-refresh, wait, categories, contacts, lists, settings), Organize (pin, mark-read, category, priority, mute, block, merge, split, `settings edit`,
-the moves), Drafts (`draft new|reply|reply-all|forward|edit|delete|list`) and Ask first (`send`, `unsubscribe`, `invitation`, `code`, `delete`, `save-attachment`).
+refresh, wait, categories, contacts, lists, settings), Organize (pin, mark-read, category, priority, mute, block, merge, split, category definitions, `settings edit`,
+the moves), Drafts (`draft new|reply|reply-all|forward|edit|delete|list`) and Ask first (`send`, `unsubscribe`, `invitation`, `code`, `delete`, `save-attachment`, `categories delete`).
 
 The CLI is meant to be as capable as the person, except for its own settings, and to **say what it cannot see** instead of
 hiding it: every answer that carries mail has `limits` (links hidden, messages withheld), and list and search answers have
@@ -165,16 +171,17 @@ option (`--limit`, `--offset`, `--fields`) and say in the answer what it covered
 - **Ask first** (`commands.ts`, `cli-confirm-dialog.tsx`): a command that cannot be undone shows a card
   (Reject, Always allow, Allow once). `unsubscribe`, `invitation`, `code` and `delete` wait for the answer (`askFirst`; a "no" is `rejected`
   and final). `delete` removes from the Trash or Spam only (`DELETABLE`) and is one question for the whole set, also for a job; it only asks or is
-  off (no "Always allow" on its card, and `ask.delete` "always" in a file is read as "ask"). The CLI only changes, deletes or sends drafts it wrote since MiniMail started (`CliDrafts`). The safe button
+  off (no "Always allow" on its card, and `ask.delete` "always" in a file is read as "ask"). `categories delete` also always asks. The safe button
   of every warning dialog gets the focus explicitly (`onOpenAutoFocus`), since the dialog would pick the first.
 - **`send` never waits for the person**, so that sends made one after another pile up: it queues the request, returns
   `waiting: true`, and `askThenSend` does the rest later. `minimail outbox [--wait]` tells what became of each (`cli/outbox.ts`,
   in memory: quitting drops what waits). It skips the card only when every recipient, Cc and Bcc included, is on the allowed
-  list (or sending to anyone is allowed in Settings), never for a draft with files the CLI attached. What was approved is
+  list (or sending to anyone is allowed in Settings), and attachment provenance must show the files were added in the app. What was approved is
   bound to the draft (`draftDigest`) and the permission is checked again when it goes out; since no command is waiting,
   a failure then goes to the Log, a notification and the outbox. A waiting draft cannot be sent again; editing or deleting
   it, or turning sending off, takes the request back. Allowed messages go out one at a time (`CliOutbox.inTurn`). A send
   has no time limit and is asked again when a closed window comes back (`askThroughPage` in `cli/ask.ts`).
+- **Existing drafts** use the same edit, delete and send commands as new drafts. `draft list` reads saved drafts, and `list drafts` reads the server folder. Editing or sending a server draft loads a local copy with `serverMessageId`. Local edits and deletion check the saved revision before changing it.
 - **The requests on screen** (`lib/cli-confirm.ts`): a card shows the oldest, and "N requests waiting" opens the list,
   where each has the same buttons, under "Reject all" and "Allow all" (which leave one that arrived under a second ago).
   "Always allow" on a message opens a popover with "Allow once" / "Always allow" for each new address. Nothing moves under
@@ -195,10 +202,10 @@ option (`--limit`, `--offset`, `--fields`) and say in the answer what it covered
   page applies it like clicks (`applySettings` in `renderer/lib/cli-page.ts`: `savePref`, `updateNotify`, the color mode
   through `lib/color-mode.ts`) with one Log row "via CLI" and one Undo. A new setting for the CLI is a field in the schema, the
   snapshot (`SettingsSnapshot`, `valuesOf`, `changesOf`) and `applySettings`, plus a test; no new command. Never in it, on purpose:
-  the `cli` section, accounts, passwords and AI keys. Not yet in it: appearance values other than the color mode, and categories
-  (editing them can start sorting, which costs money and needs a cost card).
-- **Settings** live in the `cli` section of `settings.json` (version 4: `enabled`, `disabled`, `ask` per ask-first
-  command (`send`, `unsubscribe`, `invitation`, `code`, `delete`, `save-attachment`), `allowedRecipients`, `trustedSenders`, `hideLinks`, `pathLink`, `skillTargets`; older versions are upgraded by `STEPS` in `settings.ts`). Off by
+  the `cli` section, accounts, passwords and AI keys. Notification defaults and account overrides include category filters.
+  `categories create|edit|reorder|delete` saves definitions through the category editor’s IPC and never starts a sort. Deletion files affected mail under no category.
+- **Settings** live in the `cli` section of `settings.json` (version 5: `enabled`, `disabled`, `ask` per ask-first
+  command (`send`, `unsubscribe`, `invitation`, `code`, `delete`, `save-attachment`, `categories delete`), `allowedRecipients`, `trustedSenders`, `hideLinks`, `pathLink`, `skillTargets`; older versions are upgraded by `STEPS` in `settings.ts`). Off by
   default. Organize block, mute and priority name addresses or `@domains` one by one, so they do not go through `TargetsDialog`.
 
 ## Updating MiniMail itself
@@ -373,6 +380,11 @@ textures are made by `scripts/generate-grain.mjs` (`assets/grain-light.png`, `gr
   the pointer is on them (`lib/scrollbars.ts` marks the part with `data-scrollbar`). Do not set `scrollbar-width` or
   `scrollbar-color` on a part, which replaces it with Chromium's own bar; `scrollbar-hide` hides it. Where a bar would run
   under a corner button, inset its track (`[&::-webkit-scrollbar-track]:mt-8` in the Settings dialog).
+- **Scroll fade:** the edges of every scrolling part fade out (a mask, about 20px, `--scroll-fade`) only while there is more
+  to scroll to that way. `lib/scroll-fade.ts` finds parts by their `overflow-*-auto` class (or `.scroll-fade`) and sets
+  `data-fade="t b l r"`; `globals.css` draws it. A part where an edge must stay solid (the composer's text) has
+  `data-no-fade`. Do not add a gradient overlay of your own to a scroller.
+- **Tooltips on the composer's buttons** are the app's own (`Tip`, and `ToolButton`'s `label`, in `components/mail/composer-ui.tsx`), never the native `title`: a new button in the composer needs one.
 - **Small icons** are plain strokes in the text color, not engraved. Dividers are grooves (`groove-h`, `groove-v`,
   `edge-t`, `edge-b`), not 1px borders. Colors come from the tokens (`text-destructive`, `text-amber`, `text-purple` (muted), `text-success`,
   `bg-sidebar-primary`), never from fixed Tailwind palette colors.
@@ -435,6 +447,33 @@ state is `quotesShown` in `ThreadView` (per message id, reset when the conversat
   (`quotedText`, same detection as the fold), so every counted match can be reached.
 - **The composer's quoted box** (`QuotedText`) takes the room its text needs (`field-sizing: content`, no maximum
   height); the composer's page scrolls.
+
+## Replying inside a conversation
+
+Reply, Reply all, Forward and a saved draft's card, asked from the `ThreadView` on screen (full screen or the split
+pane), open the composer as one more card at the end of that conversation instead of the floating one. It is the same
+`Composer` and the same session (`useComposerSession`), mounted once in `mail-app.tsx` per `ComposeState`; only its
+**host** changes (`lib/composer-host.ts`, which holds every rule and has the tests):
+
+- **tray** (minimized pill), **inline** (`inlineIn` is the slot of the conversation on screen) or **floating**. `hostOf`
+  derives it. The slot is the element `ThreadView` offers after its last message (`onInlineSlot`, new id per mounted view);
+  `startCompose(seed, { inline: true })` claims it. Asked from anywhere else (the list, a contact card, the CLI) it floats.
+- **The panel is moved, never mounted again**: `Composer` draws into a node of its own (`useComposerHost`) that is
+  appended to the slot or to its place in the page, so text, caret, undo history, attachments, draft id and an open
+  menu's state survive. Never move the session into `ThreadView`'s state: it unmounts with every conversation.
+- **Pop-out is automatic, pop-in is the person's.** Leaving the conversation (Back, Esc, another conversation or folder, the pane closing, the
+  Dashboard), Minimize (tray), Expand (floating, expanded), or another composer opening (it minimizes this one) sets
+  `inlineIn` to null (`popOutAway`, `popOut`, `setMinimized`, `minimizeOthers`); coming back to the conversation does not
+  put it back. If the person had the focus in it, focus is restored after the move. Nothing is logged: the Log has no
+  rows for the composer's own minimize or move either. The floating composer's header has a **Move into the conversation** key (`PanelBottomOpen`, `popIn`), shown only while the
+  conversation it replies to (`repliesIn`: `inReplyTo.nativeId` is one of its messages) is on screen; in the conversation the same place has
+  **Move out of the conversation** (`PictureInPicture2`, `popOut`), which floats it compact (Expand floats it expanded).
+- **An inline composer counts as `activeComposer`** (it is not minimized), so the list's shortcuts and `ThreadView`'s
+  own (`shortcutsDisabled`: reply, find) stay off while it is open. Esc and ⌘↵ in it work as in the floating one.
+- **No duplicate:** a saved draft that is the open inline composer is left out of the "Draft" cards (`inlineDraftIds`).
+  Sending or closing it ends the card; a closed draft shows as its card again. The inline card takes the room its text
+  needs (the conversation scrolls, `scrollToReveal` brings it into view when it appears) and never shows the resize
+  handles or the move-to-the-left button.
 
 ## Undo
 

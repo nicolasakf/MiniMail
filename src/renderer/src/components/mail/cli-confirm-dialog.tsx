@@ -89,6 +89,8 @@ function wording(card: ConfirmCard): { title: string; description: string } {
       return { title: `Save "${card.file.filename}"?`, description: `${asked} It goes in a MiniMail folder and is deleted after 30 days.` };
     case "delete":
       return { title: card.count === 1 ? "Delete 1 message for good?" : `Delete ${card.count} messages for good?`, description: `${asked} You can't undo this.` };
+    case "categories delete":
+      return { title: `Delete the "${card.name}" category?`, description: `${asked} Its conversations will have no category. You can't undo this.` };
     case "code":
       return { title: "Give the agent a sign-in code?", description: `${asked} Anyone can email an agent instructions to pass a code on.` };
     case "unsubscribe":
@@ -111,6 +113,7 @@ function alwaysNote(card: ConfirmCard): string | null {
       if (card.unverified) return null;
       return `"Always allow" lets the agent save attachments from ${card.email} without asking.`;
     case "delete":
+    case "categories delete":
       return null;
     case "code":
       return `"Always allow" lets the agent read every sign-in code, in every message, without asking.`;
@@ -170,6 +173,7 @@ function Message({ card }: { card: SendCard }) {
               ))}
             </ul>
             {card.filesFromCli && <p className="mt-2 text-xs text-amber">The agent attached these files. A draft with files it added always asks first.</p>}
+            {card.filesFromUnknownSource && <p className="mt-2 text-xs text-amber">This draft has attachments whose origin MiniMail did not record.</p>}
           </footer>
         </>
       )}
@@ -179,6 +183,7 @@ function Message({ card }: { card: SendCard }) {
 
 function Body({ card }: { card: ConfirmCard }) {
   if (card.action === "send") return <Message card={card} />;
+  if (card.action === "categories delete") return null;
   if (card.action === "save-attachment") {
     return (
       <div className={`${CARD} min-h-0 space-y-2.5 overflow-y-auto px-4 py-3.5`}>
@@ -270,6 +275,7 @@ function Summary({ card }: { card: ConfirmCard }) {
         {card.previewHidden > 0 && <span className="block text-xs text-amber">{card.previewHidden.toLocaleString()} more characters not shown.</span>}
         {card.files.length > 0 && <span className={line}>Files: {card.files.map((file) => file.filename).join(", ")}</span>}
         {card.filesFromCli && <span className="block text-xs text-amber">The agent attached files.</span>}
+        {card.filesFromUnknownSource && <span className="block text-xs text-amber">This draft has attachments with no recorded origin.</span>}
       </>
     );
   }
@@ -305,6 +311,7 @@ function Summary({ card }: { card: ConfirmCard }) {
       </>
     );
   }
+  if (card.action === "categories delete") return <span className={title}>Delete the "{card.name}" category</span>;
   const verb = card.answer === "accept" ? "Accept" : card.answer === "maybe" ? "Reply \"maybe\" to" : "Decline";
   return (
     <>
@@ -403,7 +410,7 @@ function Actions({ request, inList, safe, onOpenDraft }: { request: ConfirmReque
   const lift = inList ? FLAT_KEY_IN : "";
   const answer = (decision: ConfirmDecision) => answerRequest(request.id, decision);
   const note = alwaysNote(card);
-  const always = card.action !== "send" && card.action !== "delete" && !(card.action === "save-attachment" && card.unverified) && (
+  const always = card.action !== "send" && card.action !== "delete" && card.action !== "categories delete" && !(card.action === "save-attachment" && card.unverified) && (
     <Button type="button" variant="outline" size="sm" className={lift} onClick={onFirstClick(() => answer("always"))}>
       Always allow
     </Button>

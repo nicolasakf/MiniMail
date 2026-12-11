@@ -32,7 +32,7 @@ describe("CliSettingsStore", () => {
     expect(new CliSettingsStore(section(saved)).get()).toEqual({
       enabled: true,
       disabled: ["contacts"],
-      ask: { send: "always", unsubscribe: "off", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask" },
+      ask: { send: "always", unsubscribe: "off", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask", "categories delete": "ask" },
       allowedRecipients: ["anna@example.com", "@example.org"],
       trustedSenders: [],
       hideLinks: false,
@@ -69,6 +69,7 @@ describe("CliSettingsStore", () => {
   it("reads a version 4 section, with how sign-in codes are given", () => {
     const saved = { version: 4, pathLink: true, enabled: true, disabled: [], ask: { send: "ask", unsubscribe: "ask", invitation: "ask", code: "ask" }, allowedRecipients: [], hideLinks: true, skillTargets: [] };
     expect(new CliSettingsStore(section(saved)).get().ask.code).toBe("ask");
+    expect(new CliSettingsStore(section(saved)).get().ask["categories delete"]).toBe("ask");
     expect(new CliSettingsStore(section({ ...saved, ask: { ...saved.ask, code: "sometimes" } })).get().ask.code).toBe("off");
   });
 
@@ -88,7 +89,7 @@ describe("CliSettingsStore", () => {
   });
 
   it("leaves a section from a newer version untouched, keeps the CLI off and refuses to overwrite it", () => {
-    const saved = { version: 5, enabled: true, disabled: [], hideLinks: false, skillTargets: [] };
+    const saved = { version: 6, enabled: true, disabled: [], hideLinks: false, skillTargets: [] };
     const target = section(saved);
     const store = new CliSettingsStore(target);
     expect(store.get().enabled).toBe(false);
@@ -111,7 +112,7 @@ describe("CliSettingsStore", () => {
     expect(stored.disabled).toEqual(["wait"]);
     expect(stored.allowedRecipients).toEqual(["a@b.test"]);
     expect(target.writes).toEqual([
-      { version: 4, enabled: true, disabled: ["wait"], ask: { send: "ask", unsubscribe: "ask", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask" }, allowedRecipients: ["a@b.test"], trustedSenders: [], hideLinks: true, pathLink: true, skillTargets: ["agents", "claude"] },
+      { version: 5, enabled: true, disabled: ["wait"], ask: { send: "ask", unsubscribe: "ask", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask", "categories delete": "ask" }, allowedRecipients: ["a@b.test"], trustedSenders: [], hideLinks: true, pathLink: true, skillTargets: ["agents", "claude"] },
     ]);
     expect(new CliSettingsStore(section(target.writes[0])).get()).toEqual(stored);
   });
@@ -134,7 +135,7 @@ describe("CliSettingsStore: from version 1", () => {
       disabled: ["contacts"],
       hideLinks: false,
       skillTargets: ["agents", "claude"],
-      ask: { send: "ask", unsubscribe: "ask", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask" },
+      ask: { send: "ask", unsubscribe: "ask", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask", "categories delete": "ask" },
       allowedRecipients: [],
       trustedSenders: [],
       pathLink: true,
@@ -142,11 +143,11 @@ describe("CliSettingsStore: from version 1", () => {
     expect(reportError).not.toHaveBeenCalled();
   });
 
-  it("is saved as version 4 the next time something changes, with nothing lost", () => {
+  it("is saved as version 5 the next time something changes, with nothing lost", () => {
     const target = section(v1);
     const store = new CliSettingsStore(target);
     store.set({ ...store.get(), ask: { ...store.get().ask, send: "off" } });
-    expect(target.writes[0]).toMatchObject({ version: 4, enabled: true, disabled: ["contacts"], hideLinks: false, pathLink: true, ask: { send: "off", unsubscribe: "ask", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask" } });
+    expect(target.writes[0]).toMatchObject({ version: 5, enabled: true, disabled: ["contacts"], hideLinks: false, pathLink: true, ask: { send: "off", unsubscribe: "ask", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask", "categories delete": "ask" } });
     expect(new CliSettingsStore(section(target.writes[0])).get().ask.send).toBe("off");
   });
 
@@ -158,7 +159,7 @@ describe("CliSettingsStore: from version 1", () => {
 describe("CliSettingsStore: ask-first choices", () => {
   it("falls back to ask for a mode it does not know, command by command", () => {
     const store = new CliSettingsStore(section({ version: 3, enabled: true, disabled: [], ask: { send: "sometimes", unsubscribe: "off", invitation: "always" }, allowedRecipients: [], hideLinks: true, pathLink: true, skillTargets: [] }));
-    expect(store.get().ask).toEqual({ send: "ask", unsubscribe: "off", invitation: "always", code: "off", delete: "ask", "save-attachment": "ask" });
+    expect(store.get().ask).toEqual({ send: "ask", unsubscribe: "off", invitation: "always", code: "off", delete: "ask", "save-attachment": "ask", "categories delete": "ask" });
   });
 
   it("drops allowed recipients that are not an address or a domain that may be allowed, and lowercases the rest", () => {
@@ -177,7 +178,7 @@ describe("CliSettingsStore: from version 2", () => {
     expect(new CliSettingsStore(section(v2)).get()).toEqual({
       enabled: true,
       disabled: [],
-      ask: { send: "always", unsubscribe: "ask", invitation: "off", code: "off", delete: "ask", "save-attachment": "ask" },
+      ask: { send: "always", unsubscribe: "ask", invitation: "off", code: "off", delete: "ask", "save-attachment": "ask", "categories delete": "ask" },
       allowedRecipients: ["anna@example.com"],
       trustedSenders: [],
       hideLinks: false,
@@ -187,11 +188,11 @@ describe("CliSettingsStore: from version 2", () => {
     expect(reportError).not.toHaveBeenCalled();
   });
 
-  it("is saved as version 4 the next time something changes", () => {
+  it("is saved as version 5 the next time something changes", () => {
     const target = section(v2);
     const store = new CliSettingsStore(target);
     store.set({ ...store.get(), pathLink: false });
-    expect(target.writes[0]).toMatchObject({ version: 4, pathLink: false, ask: { send: "always", code: "off", delete: "ask", "save-attachment": "ask" }, allowedRecipients: ["anna@example.com"] });
+    expect(target.writes[0]).toMatchObject({ version: 5, pathLink: false, ask: { send: "always", code: "off", delete: "ask", "save-attachment": "ask", "categories delete": "ask" }, allowedRecipients: ["anna@example.com"] });
   });
 
   it("remembers that the link was turned off", () => {

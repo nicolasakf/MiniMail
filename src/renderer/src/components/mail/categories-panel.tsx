@@ -10,6 +10,7 @@ import {
   MAX_CATEGORIES,
   MAX_CRITERIA_LENGTH,
   MAX_NAME_LENGTH,
+  sameCategories,
 } from "@shared/categories";
 import { SORT_MODEL_PATTERN } from "@shared/ai-models";
 import { DEFAULT_SORT_MODELS } from "@shared/ai-providers";
@@ -377,7 +378,8 @@ interface CategoriesPanelProps {
 
 /** Create, rename, delete and redefine categories, and connect the AI that sorts mail into them. */
 export function CategoriesPanel({ categories, ai, onState, embedded = false, onDirtyChange }: CategoriesPanelProps) {
-  const [draft, setDraft] = useState<Category[]>(() => categories.map((category) => ({ ...category })));
+  const [original, setOriginal] = useState<Category[]>(() => [...categories]);
+  const [draft, setDraft] = useState<Category[]>(original);
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -386,7 +388,13 @@ export function CategoriesPanel({ categories, ai, onState, embedded = false, onD
   const [sortOpen, setSortOpen] = useState(false);
 
   const problems = useMemo(() => categoryProblems(draft), [draft]);
-  const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(categories), [draft, categories]);
+  const dirty = useMemo(() => !sameCategories(draft, original), [draft, original]);
+  useEffect(() => {
+    if (dirty || sameCategories(categories, original)) return;
+    const current = [...categories];
+    setOriginal(current);
+    setDraft(current);
+  }, [categories, dirty, original]);
   useEffect(() => {
     onDirtyChange?.(dirty);
     return () => onDirtyChange?.(false);
@@ -424,7 +432,7 @@ export function CategoriesPanel({ categories, ai, onState, embedded = false, onD
     ]);
   };
 
-  const changes = useMemo(() => categoryChanges(categories, draft), [categories, draft]);
+  const changes = useMemo(() => categoryChanges(original, draft), [original, draft]);
 
   /**
    * Without a key nothing can be sorted, so there is nothing to advise. The setup guide never asks
@@ -440,7 +448,10 @@ export function CategoriesPanel({ categories, ai, onState, embedded = false, onD
   const save = async (choice: ResortChoice) => {
     setSaving(true);
     try {
-      onState(await api.categories.save(draft, choice === "none" ? { orphans: "none" } : undefined));
+      const saved = await api.categories.save(draft, { expected: original, ...(choice === "none" ? { orphans: "none" } : {}) });
+      setOriginal(saved.categories);
+      setDraft(saved.categories);
+      onState(saved);
       setEditingId(null);
       setAsking(false);
       toast.success("Categories saved");
@@ -508,7 +519,9 @@ export function CategoriesPanel({ categories, ai, onState, embedded = false, onD
                   variant="ghost"
                   disabled={!dirty || saving}
                   onClick={() => {
-                    setDraft(categories.map((category) => ({ ...category })));
+                    const current = [...categories];
+                    setOriginal(current);
+                    setDraft(current);
                     setEditingId(null);
                   }}
                 >

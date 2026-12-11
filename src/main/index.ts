@@ -18,14 +18,14 @@ import type { MessageSummary } from "@shared/types";
 import { AiSettingsStore } from "./ai-settings";
 import { AttachmentFiles } from "./attachment-files";
 import { askThroughPage } from "./cli/ask";
-import { abortableSleep, CliDrafts, handleCliRequest, UndoRefs, type CliBackend } from "./cli/commands";
+import { notificationValues } from "@shared/cli-settings";
+import { abortableSleep, handleCliRequest, UndoRefs, type CliBackend } from "./cli/commands";
 import { CliController } from "./cli/controller";
 import { AttachmentStore } from "./cli/attachment-save";
 import { CliJobs } from "./cli/jobs";
 import { CliOutbox } from "./cli/outbox";
 import { appBundleOf, cliPaths } from "./cli/launcher";
 import { PageBridge } from "./cli/page-bridge";
-import { draftToSend } from "./cli/send";
 import { resolveRows } from "./cli/rows";
 import { CliServer } from "./cli/server";
 import { CliSettingsStore } from "./cli/settings";
@@ -587,7 +587,6 @@ if (!app.requestSingleInstanceLock()) {
     });
     pageBridge = bridge;
     const undos = new UndoRefs();
-    const cliDrafts = new CliDrafts();
     const cliOutbox = new CliOutbox();
     const cliJobs = new CliJobs();
     const savedAttachments = new AttachmentStore(join(userData, "cli-attachments"));
@@ -609,15 +608,7 @@ if (!app.requestSingleInstanceLock()) {
             shortcuts: prefs.shortcuts,
             colorMode: prefs.theme ?? "system",
             view: { view: prefs.view, unreadOnly: prefs.unreadOnly, shownFolders: prefs.shownFolders },
-            notifications: {
-              enabled: notify.enabled,
-              folders: notify.folders,
-              content: notify.content,
-              sound: notify.sound,
-              whenOpen: notify.whenOpen,
-              dockBadge: notify.dockBadge,
-              groupBursts: notify.groupBursts,
-            },
+            notifications: notificationValues(notify),
           },
           readOnly: { olderMail: { download: downloadOlder, ...offline }, appearanceValues: prefs.appearance ?? {} },
         };
@@ -648,22 +639,35 @@ if (!app.requestSingleInstanceLock()) {
       rows: (ids) => resolveRows((query) => service!.list(query), ids, (missing) => service!.stored(missing)),
       conversation: (id) => service!.conversation(id),
       // Downloading a forwarded message's files can take longer than any other request.
-      page: (request, answerTimeoutMs) => bridge.request(request, answerTimeoutMs ?? (request.kind === "draft" && request.op === "create" && request.compose.withAttachments ? 3 * 60_000 : undefined)),
-      draft: (id) => drafts.list().find((candidate) => candidate.id === id),
-      send: async (saved, at) => {
-        const draft = draftToSend(saved);
-        // A scheduled message is kept by the delivery queue, which takes the draft out of Drafts itself.
-        if (at !== null) return delivery!.schedule({ ...saved, serverMessageId: undefined }, draft, at);
-        await service!.send(draft);
-        drafts.remove(saved.id);
-        for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IPC.draftsChanged);
+      page: (request, answerTimeoutMs) => {
+        const downloadsFiles = request.kind === "draft" && (
+          (request.op === "create" && request.compose.withAttachments) ||
+          (request.op === "import" && request.message.attachments.length > 0)
+        );
+        return bridge.request(request, answerTimeoutMs ?? (downloadsFiles ? 3 * 60_000 : undefined));
       },
+      savedDrafts: () => drafts.list(),
+      send: (saved, at, draft) => drafts.duringDelivery(saved.id, saved.serverMessageId, async () => {
+        // A scheduled message is kept by the delivery queue, which takes the draft out of Drafts itself.
+        if (at !== null) {
+          delivery!.schedule({ ...saved, serverMessageId: undefined }, draft, at);
+        } else {
+          await service!.send(draft);
+          try {
+            drafts.remove(saved.id, saved.savedAt);
+            for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IPC.draftsChanged);
+          } catch (error) {
+            reportError("drafts", "The message was sent, but its draft could not be removed", error);
+          }
+        }
+        await service!.removeServerDraft(saved.serverMessageId, at === null ? "sent" : "discarded");
+      }),
       confirm: askThroughPage({
         page: bridge,
         // Said plainly and without the subject or the people, which anyone looking at the screen could read.
         announce: (card) => {
           if (BrowserWindow.getFocusedWindow() !== null) return;
-          showNotification({ title: "MiniMail is waiting for your answer", body: `A command-line agent wants to ${card.action === "send" ? "send a message" : card.action === "unsubscribe" ? "unsubscribe you from a list" : card.action === "code" ? "read a sign-in code" : card.action === "delete" ? "delete mail for good" : card.action === "save-attachment" ? "save an attachment" : "answer an invitation"}.`, silent: false });
+          showNotification({ title: "MiniMail is waiting for your answer", body: `A command-line agent wants to ${card.action === "send" ? "send a message" : card.action === "unsubscribe" ? "unsubscribe you from a list" : card.action === "code" ? "read a sign-in code" : card.action === "delete" ? "delete mail for good" : card.action === "categories delete" ? "delete a category" : card.action === "save-attachment" ? "save an attachment" : "answer an invitation"}.`, silent: false });
         },
         expired: (card) => recordInfo("cli", "Nobody answered a request from the CLI in time", "", card.action === "send" ? { context: card.subject } : {}),
       }),
@@ -681,7 +685,6 @@ if (!app.requestSingleInstanceLock()) {
             settings: () => cliSettings.get(),
             backend: cliBackend,
             undos,
-            drafts: cliDrafts,
             outbox: cliOutbox,
             jobs: cliJobs,
             // What was read stays private: the subjects and the search go in `context`, never in the title.

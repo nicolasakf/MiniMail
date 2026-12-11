@@ -182,7 +182,7 @@ export async function loadForwardFiles(
   const files = await Promise.all(message.attachments.map((file) => read(message.id, file.id)));
   const problem = attachmentProblem(files);
   if (problem) throw new Error(problem);
-  return files;
+  return files.map((file) => ({ ...file, addedViaCli: false }));
 }
 
 /** A forward that carries exactly these files of the original (none, for "without attachments"). */

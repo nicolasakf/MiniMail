@@ -50,14 +50,21 @@ export function dayLabel(time: number, now: number): string {
  * What the popover lists: the events of the last 30 days (newest first), only the errors not yet
  * marked as done when asked,
  * with a heading above each day. An event that repeated is placed by when it last happened.
+ * With a `search`, only the events holding all of its words (any case, any order) in their title,
+ * area, detail or context.
  */
-export function buildRows(events: readonly AppEvent[], errorsOnly: boolean, now: number): EventRow[] {
+export function buildRows(events: readonly AppEvent[], errorsOnly: boolean, now: number, search = ""): EventRow[] {
   const cutoff = now - EVENT_RETENTION_MS;
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
   const rows: EventRow[] = [];
   let day = "";
   for (const event of events) {
     if (errorsOnly && (event.level !== "error" || event.done)) continue;
     if (event.lastAt < cutoff) continue;
+    if (words.length > 0) {
+      const text = [event.title, event.area, event.detail, event.context].filter(Boolean).join("\n").toLowerCase();
+      if (!words.every((word) => text.includes(word))) continue;
+    }
     const label = dayLabel(event.lastAt, now);
     if (label !== day) {
       day = label;

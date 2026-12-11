@@ -257,9 +257,35 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     notes: ["It checks every 15 seconds, among the 50 newest messages of each folder.", "Keep your command's own time limit longer than --timeout."],
   },
   categories: {
-    about: "Lists the categories mail is sorted into, with the description each one is judged by. Use a name with `category`, or in a search with category:.",
+    about: "Lists the categories in display order, with their criteria, colors and icons. Use the IDs to edit categories or set notification filters, and the names to file mail or search.",
     examples: [["minimail categories", "See the names to give to `minimail category`."]],
     answer: "{ categories: [{ id, name, description }] }.",
+  },
+  "categories create": {
+    about: "Creates a category at the end of the list. Existing mail keeps its assignments.",
+    args: { "<name>": "The display name." },
+    options: { "--criteria <text>": "Describes the mail that belongs here.", "--hue <degrees>": "A color hue from 0 to 360 degrees.", "--icon <name>": "An icon name such as BookOpen." },
+    examples: [["minimail categories create Travel --criteria 'Flight and hotel bookings' --icon Plane", "Add a Travel category."]],
+    answer: "The updated category list and an Undo reference.",
+  },
+  "categories edit": {
+    about: "Changes the fields you specify. Existing mail keeps its assignments.",
+    args: { "<category-id>": "The ID from minimail categories." },
+    options: { "--name <name>": "Replaces the display name.", "--criteria <text>": "Replaces the criteria.", "--hue <degrees>": "A color hue from 0 to 360 degrees.", "--icon <name|none>": "Changes or clears the icon." },
+    examples: [["minimail categories edit receipts --name 'Receipts and invoices'", "Rename a category."]],
+    answer: "The updated category list and an Undo reference.",
+  },
+  "categories reorder": {
+    about: "Changes the order in the app.",
+    args: { "<category-id>...": "Every ID from minimail categories, listed once in the desired order." },
+    examples: [["minimail categories reorder receipts newsletters", "Put Receipts before Newsletters when those are the two categories."]],
+    answer: "The updated category list and an Undo reference.",
+  },
+  "categories delete": {
+    about: "Asks before deleting a category. Its conversations are filed under no category. The mail is kept and the deletion cannot be undone.",
+    args: { "<category-id>": "The ID from minimail categories." },
+    examples: [["minimail categories delete ads", "Ask to delete the Ads category."]],
+    answer: "The updated category list after approval.",
   },
   contacts: {
     about: "Lists people you have written to or heard from, the ones you write to most first.",
@@ -297,10 +323,12 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
       ["minimail settings edit --json '{\"view\": {\"unreadOnly\": true}, \"appearance\": {\"colorMode\": \"dark\"}}'", "Show only unread conversations and use the dark color mode."],
       ["minimail settings edit --json '{\"shortcuts\": {\"archive\": \"e\", \"trash\": \"d d\"}}' --dry-run", "See what those two shortcuts would change, and which command loses its keys."],
       ["minimail settings edit --json '{\"shortcuts\": {\"archive\": \"default\"}}'", "Back to the default keys."],
+      ["minimail settings edit --json '{\"notifications\": {\"accounts\": {\"abc\": {\"categories\": {\"mode\": \"only\", \"ids\": [\"receipts\"]}}}}}' --dry-run", "Check a category filter for the account with ID abc."],
     ],
     answer: "{ done, outcome, count, changes: [{ path, from, to }], ref, undo }. `changes` lists every setting that differs, including a shortcut that another command lost. `outcome` is `nothing` when it was all already so.",
     notes: [
       "Shortcuts are written as a, shift+a, cmd+shift+u, f5, `d d` for a key pressed twice where the command allows it, `none` for no keys and `default` for the one MiniMail starts with.",
+      "Use IDs from minimail accounts and minimail categories for notification overrides and filters. Set an override field to null to inherit the default.",
       "Only what the schema lists can be changed. The CLI's own settings, accounts, passwords and AI keys cannot.",
       "Recorded in the Log as \"via CLI\"; one `minimail undo <ref>` puts every setting of the edit back.",
     ],
@@ -482,7 +510,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
       ["echo \"Hello\" | minimail draft new --to anna@example.com --subject Hi --body -", "Body from standard input."],
     ],
     answer: "{ done, draft, note, ref, undo }. `draft.id` is what `draft edit`, `draft delete` and `send` take.",
-    notes: ["The CLI only changes, deletes or sends drafts it wrote since MiniMail started.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: ["Use draft list to find saved drafts, or list drafts for drafts on the server.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft reply": {
     about: "Starts a reply to the sender of a message, with the original quoted below. Nothing is sent.",
@@ -526,8 +554,8 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     notes: ["A message with a sign-in code cannot be forwarded from the CLI.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft edit": {
-    about: "Changes a draft the CLI wrote. What you give replaces what was there; files are added to the ones already attached.",
-    args: { "<draft-id>": "The id `draft new`, `draft reply` etc. returned, or `draft list` shows." },
+    about: "Changes an existing draft. What you give replaces what was there; files are added to the ones already attached.",
+    args: { "<draft-id>": "A draft ID from `draft list` or `list drafts`." },
     options: {
       "--to <addresses>": `Replaces the To list. ${ADDRESSES}`,
       "--cc <addresses>": "Replaces the Cc list.",
@@ -538,17 +566,17 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     },
     examples: [["minimail draft edit d-12 --subject \"Lunch on Friday?\"", "Change only the subject."]],
     answer: "{ done, draft, note, ref, undo }.",
-    notes: ["Give at least one option.", "Only drafts the CLI wrote since MiniMail started can be changed.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: ["Give at least one option.", "An edited server draft is saved in MiniMail.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft delete": {
-    about: "Deletes a draft the CLI wrote.",
-    args: { "<draft-id>": "The id of the draft, from `draft list`." },
+    about: "Deletes a saved draft or moves a server draft to Trash.",
+    args: { "<draft-id>": "A draft ID from `draft list` or `list drafts`." },
     examples: [["minimail draft delete d-12", "Delete a draft."]],
     answer: CHANGE_ANSWER,
-    notes: ["Only drafts the CLI wrote since MiniMail started can be deleted.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: ["Recorded in the Log as \"via CLI\". Drafts saved in MiniMail can be restored with Undo. Server-only drafts are moved to the server's Trash."],
   },
   "draft list": {
-    about: "Lists the drafts the CLI wrote since MiniMail started.",
+    about: "Lists drafts saved in MiniMail. Use list drafts for drafts on the server.",
     examples: [["minimail draft list", "See the draft ids, recipients and subjects."]],
     answer: "{ drafts: [{ id, accountId, to, cc, bcc, subject, files }] }.",
   },
@@ -597,9 +625,9 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     ],
   },
   send: {
-    about: "Sends a draft the CLI wrote, or schedules it. It cannot be undone, so unless every recipient (To, Cc and Bcc) is on the person's allowed list, or sending to anyone is allowed in Settings, it waits in MiniMail for the person. The command does not wait with it: it returns at once.",
-    args: { "<draft-id>": "The id of a draft from `draft new`, `draft reply`, `draft reply-all` or `draft forward`." },
-    options: { "--at <time>": "Schedules it instead of sending now: a time like 2026-11-22T09:00, or 30m, 2h, 1d from now. At least a minute ahead, at most a year." },
+    about: "Sends a draft, or schedules it. It cannot be undone, so unless every recipient (To, Cc and Bcc) is on the person's allowed list, or sending to anyone is allowed in Settings, it waits in MiniMail for the person. The command does not wait with it: it returns at once.",
+    args: { "<draft-id>": "A draft ID from `draft list` or `list drafts`." },
+    options: { "--at <time>": "Overrides the draft’s send time. Use now, a date and time like 2026-11-22T09:00, or a delay like 30m, 2h, or 1d." },
     examples: [
       ["minimail send d-12", "Send now."],
       ["minimail send d-12 --at 2026-11-22T09:00", "Send at that time."],
@@ -613,7 +641,6 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
       "Changing or deleting a waiting draft takes its request back: `send` it again if it should still go.",
       "Requests that still wait when MiniMail quits are dropped; the drafts stay in Drafts.",
       "A scheduled message goes out only while MiniMail is running and the computer is awake and online; otherwise it waits.",
-      "A draft formatted in MiniMail's editor cannot be sent from here.",
     ],
   },
   unsubscribe: {

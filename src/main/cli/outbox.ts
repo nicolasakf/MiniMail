@@ -23,7 +23,7 @@ export const isPending = (status: OutboxStatus | undefined): boolean => status =
 /**
  * What became of each `send` since MiniMail started. `send` returns without waiting for the person, so that
  * several pile up in the app; this is where each answer is kept for `minimail outbox` to tell. In memory only,
- * like the list of drafts the CLI wrote: nothing waits across a restart.
+ * so requests still waiting when MiniMail quits are dropped.
  */
 export class CliOutbox {
   private readonly entries = new Map<string, Entry>();

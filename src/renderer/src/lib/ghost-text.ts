@@ -3,6 +3,8 @@ import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
 import { ReplaceStep } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 
+import { slashArmed } from "@/lib/slash-plugin";
+
 /**
  * Ghost text: a suggestion shown dimmed right after the cursor. Tab keeps it (it becomes real text),
  * Esc refuses it, and anything else the user does makes it disappear, except typing what it starts
@@ -86,7 +88,8 @@ export function suggestionAt(state: EditorState): Suggestion | null {
 /** Whether a suggestion could be shown here: the cursor is at the end of a paragraph, heading or list item. */
 export function canSuggestAt(state: EditorState): boolean {
   const { $from, empty } = state.selection;
-  return empty && $from.parent.isTextblock && $from.parentOffset === $from.parent.content.size;
+  // Not while a "/" is being typed as a slash menu query: Tab and Esc are the menu's then.
+  return empty && $from.parent.isTextblock && $from.parentOffset === $from.parent.content.size && !slashArmed(state);
 }
 
 /** Shows `text` after the cursor, if the cursor is still at `pos`. */

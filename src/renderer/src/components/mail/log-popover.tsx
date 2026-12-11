@@ -1,15 +1,19 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Check, CircleAlert, ExternalLink, Info, Maximize2, Minimize2, MousePointerClick, ScrollText, TriangleAlert, Undo2 } from "lucide-react";
+import { Check, CircleAlert, ExternalLink, Info, Maximize2, Minimize2, MousePointerClick, ScrollText, Search, TriangleAlert, Undo2, X } from "lucide-react";
 
 import { EVENT_RETENTION_MS, type AppEvent } from "@shared/events";
+import { matchesShortcut, shortcutOfPress } from "@shared/shortcuts";
 
 import { ToolButton } from "@/components/mail/composer-ui";
 import { FLAT_KEY } from "@/components/ui/keys";
+import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useEventJournal } from "@/hooks/use-event-journal";
+import { useIsMac } from "@/hooks/use-platform";
+import { useShortcuts } from "@/hooks/use-shortcuts";
 import { buildRows, eventText, latestErrorId, type EventRow } from "@/lib/event-list";
 import { api } from "@/lib/api";
 import { FOLDER_STYLE } from "@/lib/folder-style";
@@ -210,6 +214,10 @@ export function LogPopover({ retryFor }: Props) {
   const [open, setOpen] = useState(false);
   const [errorsOnly, setErrorsOnly] = useState(true);
   const [expanded, setExpanded] = useState(false);
+  const [search, setSearch] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
+  const shortcuts = useShortcuts();
+  const isMac = useIsMac();
   const [, rerender] = useState(0);
   const [seen, setSeen] = useState<number | null>(readSeen);
 
@@ -230,10 +238,29 @@ export function LogPopover({ retryFor }: Props) {
     setSeen(latest);
   };
 
+  // The search belongs to the expanded Log: the compact one lists as before.
+  const searching = expanded && search.trim() !== "";
+
+  // The find shortcut (⌘F) puts the cursor in the expanded Log's search. It goes first (capture phase) and
+  // stops there, so a conversation or list behind the Log does not also react to it.
+  useEffect(() => {
+    if (!open || !expanded) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const press = shortcutOfPress(event, isMac);
+      if (!press || !matchesShortcut(shortcuts.find, press)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      searchInput.current?.focus();
+      searchInput.current?.select();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, expanded, isMac, shortcuts]);
+
   // Built only while open: a closed popover costs nothing however long the history is.
   const rows = useMemo(
-    () => (open ? buildRows(events, errorsOnly, Date.now()) : []),
-    [open, events, errorsOnly],
+    () => (open ? buildRows(events, errorsOnly, Date.now(), searching ? search : "") : []),
+    [open, events, errorsOnly, searching, search],
   );
   const hasOpenErrors = useMemo(() => events.some((event) => event.level === "error" && !event.done), [events]);
   const errorCount = useMemo(() => (open ? events.reduce((count, event) => count + (event.level === "error" ? 1 : 0), 0) : 0), [open, events]);
@@ -258,6 +285,41 @@ export function LogPopover({ retryFor }: Props) {
           )}
         </div>
         <div className="flex items-center gap-3">
+          {expanded && (
+            <div className="relative">
+              <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                ref={searchInput}
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                onKeyDown={(event) => {
+                  // Esc empties the search first; with nothing typed it closes the Log as before.
+                  if (event.key === "Escape" && search !== "") {
+                    event.preventDefault();
+                    setSearch("");
+                  }
+                }}
+                placeholder="Search the Log"
+                aria-label="Search the Log"
+                spellCheck={false}
+                autoComplete="off"
+                className="h-8 w-56 rounded-[10px] pl-8 pr-7 text-sm"
+              />
+              {search !== "" && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setSearch("");
+                    searchInput.current?.focus();
+                  }}
+                  className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+          )}
           <button
             type="button"
             aria-pressed={errorsOnly}
@@ -299,7 +361,9 @@ export function LogPopover({ retryFor }: Props) {
           <p>
             {!loaded
               ? "Loading…"
-              : errorsOnly
+              : searching
+                ? "No entries match this search."
+                : errorsOnly
                 ? "No new errors in the last 30 days."
                 : "Nothing recorded yet."}
           </p>

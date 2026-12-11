@@ -12,6 +12,15 @@ export const MAX_CRITERIA_LENGTH = 600;
  */
 export const NO_CATEGORY_NAME = "None of these";
 
+/** Category fields and order, independent of how the object was built or decoded. */
+export function sameCategories(left: readonly Category[], right: readonly Category[]): boolean {
+  return left.length === right.length && left.every((category, index) => {
+    const other = right[index]!;
+    return category.id === other.id && category.name === other.name && category.criteria === other.criteria
+      && category.hue === other.hue && category.icon === other.icon;
+  });
+}
+
 /**
  * Categories every install starts with. They are ordinary categories: the user can rewrite
  * their criteria, rename them or delete them. Ids are stable so the rule-based fallback can

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { MAX_ATTACHMENT_BYTES, MAX_DRAFT_ATTACHMENTS, type DraftAttachment } from "@shared/types";
+import { uniqueContacts } from "@shared/recipients";
 
 import {
   attachmentProblem,
@@ -10,7 +11,6 @@ import {
   resolveRecipients,
   sendProblem,
   toSavedDraft,
-  uniqueContacts,
   type ComposerFields,
 } from "./composer-state";
 

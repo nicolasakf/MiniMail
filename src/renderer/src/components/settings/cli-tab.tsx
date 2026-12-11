@@ -312,6 +312,7 @@ const ASK_OPTIONS: Record<AskCommand, readonly { value: AskMode; label: string }
   code: [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }, { value: "always", label: "Always" }],
   delete: [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }],
   "save-attachment": [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }],
+  "categories delete": [{ value: "off", label: "Off" }, { value: "ask", label: "Ask" }],
 };
 
 /** The commands that cannot be undone: each is off, asks first (the default), or goes ahead. Sending also has the list of people it may go to. */

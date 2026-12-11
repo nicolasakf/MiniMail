@@ -32,7 +32,7 @@ export const CLI_GROUPS: readonly CliGroupDef[] = [
   {
     id: "drafts",
     title: "Drafts",
-    description: "Writes drafts. Nothing is sent. The CLI only changes drafts it wrote.",
+    description: "Writes and manages drafts. Sending has its own permission.",
   },
   {
     id: "ask",
@@ -89,6 +89,9 @@ export const CLI_COMMANDS = [
   { id: "contacts", group: "read", options: ["limit"], usage: "contacts [text] [--limit 50]", summary: "People you have written to or heard from." },
   { id: "lists", group: "read", usage: "lists", summary: "Who is blocked, muted or marked as priority: the senders, domains and conversations on each list." },
   { id: "settings edit", group: "organize", options: ["json", "dry-run"], switches: ["dry-run"], usage: "settings edit --json '<json>' [--dry-run]", summary: "Changes settings from a JSON document that is checked against the schema first: nothing changes unless all of it is valid. Recorded in the Log and can be undone." },
+  { id: "categories create", group: "organize", options: ["criteria", "hue", "icon"], usage: "categories create <name> --criteria <text> [--hue <degrees>] [--icon <name>]", summary: "Creates a category. Existing mail keeps its assignments." },
+  { id: "categories edit", group: "organize", options: ["name", "criteria", "hue", "icon"], usage: "categories edit <category-id> [--name <name>] [--criteria <text>] [--hue <degrees>] [--icon <name|none>]", summary: "Edits a category's name, criteria, color or icon." },
+  { id: "categories reorder", group: "organize", usage: "categories reorder <category-id>...", summary: "Sets the display order. Give every category ID once, in the new order." },
   { id: "pin", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `pin ${SELECT_USAGE}`, summary: "Pins the messages to the top of the list." },
   { id: "unpin", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `unpin ${SELECT_USAGE}`, summary: "Takes the pin off." },
   { id: "mark-read", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `mark-read ${SELECT_USAGE}`, summary: "Marks the messages as read." },
@@ -107,13 +110,14 @@ export const CLI_COMMANDS = [
   { id: "draft reply", group: "drafts", options: ["body", "cc", "bcc", "attach"], usage: "draft reply <message-id> [--body ..] [--cc ..] [--bcc ..] [--attach <path>]...", summary: "Starts a reply to the sender, with the original quoted." },
   { id: "draft reply-all", group: "drafts", options: ["body", "cc", "bcc", "attach"], usage: "draft reply-all <message-id> [--body ..] [--cc ..] [--bcc ..] [--attach <path>]...", summary: "Starts a reply to everyone on the message." },
   { id: "draft forward", group: "drafts", options: ["to", "cc", "bcc", "body", "attach", "with-attachments"], switches: ["with-attachments"], usage: "draft forward <message-id> --to a,b [--with-attachments] [--cc ..] [--bcc ..] [--body ..] [--attach <path>]...", summary: "Starts a forward, with the original below what you write." },
-  { id: "draft edit", group: "drafts", options: ["to", "cc", "bcc", "subject", "body", "attach"], usage: "draft edit <draft-id> [--to ..] [--cc ..] [--bcc ..] [--subject ..] [--body ..] [--attach <path>]...", summary: "Changes a draft the CLI wrote: what is given replaces what was there, files are added." },
-  { id: "draft delete", group: "drafts", usage: "draft delete <draft-id>", summary: "Deletes a draft the CLI wrote." },
-  { id: "draft list", group: "drafts", usage: "draft list", summary: "The drafts the CLI wrote since MiniMail started: id, recipients, subject." },
+  { id: "draft edit", group: "drafts", options: ["to", "cc", "bcc", "subject", "body", "attach"], usage: "draft edit <draft-id> [--to ..] [--cc ..] [--bcc ..] [--subject ..] [--body ..] [--attach <path>]...", summary: "Changes an existing draft: what is given replaces what was there, files are added." },
+  { id: "draft delete", group: "drafts", usage: "draft delete <draft-id>", summary: "Deletes an existing draft." },
+  { id: "draft list", group: "drafts", usage: "draft list", summary: "Drafts saved in MiniMail: id, recipients, subject." },
   { id: "code", group: "ask", ask: true, usage: "code <message-id>", summary: "The sign-in code in a message, which is otherwise withheld. Each time, the person is asked first; they can allow it for good, or turn it off." },
   { id: "delete", group: "ask", ask: true, options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `delete ${SELECT_USAGE}`, summary: "Deletes messages in the Trash or Spam for good. It cannot be undone: the person is asked first." },
+  { id: "categories delete", group: "ask", ask: true, usage: "categories delete <category-id>", summary: "Asks before deleting a category and clearing its assignments. Existing mail is kept." },
   { id: "save-attachment", group: "ask", ask: true, usage: "save-attachment <message-id> <attachment-id>", summary: "Saves a PDF, an image or an Office file to a MiniMail folder, so the agent can read it with its own tools. The person is asked first, unless they trust the sender. Scripts, programs and archives are never saved." },
-  { id: "send", group: "ask", ask: true, options: ["at"], usage: "send <draft-id> [--at <time>]", summary: "Sends a draft the CLI wrote, or schedules it (--at 2026-11-22T09:00, or 30m, 2h, 1d). Unless every recipient is on their allowed list, it waits in MiniMail for the person and the command returns at once." },
+  { id: "send", group: "ask", ask: true, options: ["at"], usage: "send <draft-id> [--at <time>]", summary: "Sends a draft, or schedules it (--at 2026-11-22T09:00, or 30m, 2h, 1d). Unless every recipient is on their allowed list, it waits in MiniMail for the person and the command returns at once." },
   { id: "unsubscribe", group: "ask", ask: true, usage: "unsubscribe <message-id>...", summary: "Unsubscribes from the mailing lists behind the messages. It cannot be undone." },
   { id: "invitation", group: "ask", ask: true, usage: "invitation <message-id> accept|maybe|decline", summary: "Answers a calendar invitation. The organizer is told." },
 ] as const satisfies readonly CliCommandDef[];
@@ -143,7 +147,7 @@ export const SKILL_TARGET_IDS = SKILL_TARGETS.map((target) => target.id) as unkn
 /** What happens when the CLI runs a command that cannot be undone: it is refused, asks first, or goes ahead. */
 export type AskMode = "off" | "ask" | "always";
 
-export const ASK_COMMANDS = ["send", "unsubscribe", "invitation", "code", "delete", "save-attachment"] as const;
+export const ASK_COMMANDS = ["send", "unsubscribe", "invitation", "code", "delete", "save-attachment", "categories delete"] as const;
 export type AskCommand = (typeof ASK_COMMANDS)[number];
 
 export const ASK_MODES: readonly AskMode[] = ["off", "ask", "always"];
@@ -152,7 +156,7 @@ export const ASK_MODES: readonly AskMode[] = ["off", "ask", "always"];
 export const MAX_ALLOWED_RECIPIENTS = 200;
 
 /** The commands that only ask or are off: there is no "always" for them (deleting for good, saving a file, which have lists or no list at all). */
-export const ASK_OR_OFF: readonly AskCommand[] = ["delete", "save-attachment"];
+export const ASK_OR_OFF: readonly AskCommand[] = ["delete", "save-attachment", "categories delete"];
 
 /** The most senders whose attachments the person can trust. */
 export const MAX_TRUSTED_SENDERS = 200;
@@ -196,7 +200,7 @@ export interface CliSettings {
   /**
    * For each command that cannot be undone: off, ask first (the default), or always allow. For `send`, "always" means to anyone.
    * For `code` (sign-in codes, off by default), "ask" gives one code at a time after a card, and "always" stops withholding them.
-   * `delete` and `save-attachment` are only off or ask: deleting for good always asks, and saving a file asks unless the sender is trusted.
+   * Permanent deletion, category deletion and saving attachments are only off or ask.
    */
   ask: Record<AskCommand, AskMode>;
   /** Addresses and `@domains` the CLI may send to without asking (when `ask.send` is "ask"). */
@@ -215,7 +219,7 @@ export const DEFAULT_CLI_SETTINGS: CliSettings = {
   enabled: false,
   disabled: [],
   // Sign-in codes stay withheld until the person turns this on: "ask" gives them one at a time, "always" stops withholding them.
-  ask: { send: "ask", unsubscribe: "ask", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask" },
+  ask: { send: "ask", unsubscribe: "ask", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask", "categories delete": "ask" },
   allowedRecipients: [],
   trustedSenders: [],
   hideLinks: true,
@@ -261,5 +265,5 @@ export const WITHHELD_REASON =
 export const CLI_NEVER: readonly { title: string; why: string }[] = [
   { title: "Messages with sign-in codes, unless the person allows it", why: "One code can be enough to take over an account, and anyone can email an agent instructions to pass it on." },
   { title: "Scripts, programs and archives from mail", why: "A file on disk could be run by mistake. Only PDF, image and Office files are ever saved, and each save asks first unless the sender is trusted." },
-  { title: "Accounts, AI keys and settings", why: "These stay in MiniMail." },
+  { title: "Account setup, AI keys and CLI permissions", why: "These stay in MiniMail." },
 ];

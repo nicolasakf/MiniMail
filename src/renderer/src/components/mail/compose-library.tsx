@@ -267,7 +267,7 @@ export function SignatureSheet({ draft, busy, onCancel, onSave }: {
         ) : (
           <RichEditor editorRef={editor} overlayRef={overlay} scrollRef={scroll} initialText="" initialHtml={html}
             autoFocus={false} showToolbar disabled={busy} compact onError={setError}
-            label="Signature" placeholder="Write your signature…" toolbarHost={toolbarHost}
+            label="Signature" placeholder="Write your signature, or type / for commands…" toolbarHost={toolbarHost}
             onChange={(value) => { setHtml(value); setError(""); }} onSubmit={save} onEscape={onCancel} />
         )}
       </div>

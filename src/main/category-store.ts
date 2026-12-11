@@ -98,14 +98,15 @@ export class CategoryStore {
   }
 
   setCategories(categories: readonly Category[]): void {
-    this.list = categories.map((category) => ({
+    const next = categories.map((category) => ({
       id: category.id,
       name: category.name.trim(),
       criteria: category.criteria.trim(),
       hue: category.hue,
       ...(category.icon ? { icon: category.icon } : {}),
     }));
-    this.save();
+    this.writeCategories(next);
+    this.list = next;
   }
 
   classification(key: string): StoredClassification | undefined {
@@ -214,21 +215,22 @@ export class CategoryStore {
   }
 
   private save(): void {
-    if (this.newer) {
-      reportError("storage", "The categories were saved by a newer version of MiniMail, so this change was not saved", this.newer);
-      return;
-    }
-    const payload = {
-      version: VERSION,
-      categories: this.list,
-      offered: DEFAULT_CATEGORIES.map((category) => category.id),
-      classifications: this.unmoved ?? {},
-    };
     try {
-      writePrivateFile(this.filePath, JSON.stringify(payload));
+      this.writeCategories(this.list);
     } catch (error) {
       reportError("storage", "Could not save the categories", error);
     }
+  }
+
+  private writeCategories(categories: readonly Category[]): void {
+    if (this.newer) throw this.newer;
+    const payload = {
+      version: VERSION,
+      categories,
+      offered: DEFAULT_CATEGORIES.map((category) => category.id),
+      classifications: this.unmoved ?? {},
+    };
+    writePrivateFile(this.filePath, JSON.stringify(payload));
   }
 }
 

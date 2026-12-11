@@ -2,6 +2,8 @@
  * Scrollbars show like the native ones: while their part scrolls or the pointer is on the bar, then fade away.
  * This marks the part with `data-scrollbar`; the thumb itself is drawn in `styles/globals.css`.
  */
+import { installScrollFade } from "./scroll-fade";
+
 const IDLE_MS = 1000;
 /** The fade goes down these steps of `data-scrollbar`, drawn in `globals.css`. */
 const FADE_STEPS = ["4", "3", "2", "1"];
@@ -21,6 +23,8 @@ function onBar(part: Element, x: number, y: number): boolean {
 }
 
 export function installScrollbarHiding(): void {
+  // The edges of every scrolling part fade out while there is more to scroll to (`lib/scroll-fade.ts`).
+  installScrollFade();
   const timers = new Map<Element, number>();
   let pointed: Element | null = null;
 

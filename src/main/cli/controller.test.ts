@@ -137,7 +137,7 @@ describe("CliController", () => {
   });
 
   it("saves the choice before applying it, and rejects what could not be saved", async () => {
-    build({ version: 5, enabled: false, disabled: [], hideLinks: true, skillTargets: [] });
+    build({ version: 6, enabled: false, disabled: [], hideLinks: true, skillTargets: [] });
     await expect(controller.set(on())).rejects.toThrow(/newer version/);
     expect(server.start).not.toHaveBeenCalled();
   });
@@ -155,7 +155,7 @@ describe("CliController", () => {
   it("records a change to what needs asking, and to the people allowed, without the addresses in the title", async () => {
     await controller.set(on());
     recordAction.mockClear();
-    await controller.set(on({ ask: { send: "always", unsubscribe: "off", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask" }, allowedRecipients: ["anna@example.com"] }));
+    await controller.set(on({ ask: { send: "always", unsubscribe: "off", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask", "categories delete": "ask" }, allowedRecipients: ["anna@example.com"] }));
     const titles = recordAction.mock.calls.map((call) => call[1]);
     expect(titles).toEqual([
       "The CLI's permission to send mail is now: may send to anyone without asking",

@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState }
 import { createPortal } from "react-dom";
 
 import type { Editor } from "@tiptap/core";
-import { ALargeSmall, ArrowLeftToLine, ArrowRightToLine, Maximize2, Minimize2, Minus, Paperclip, SquareArrowOutUpRight, Trash2, X } from "lucide-react";
+import { ALargeSmall, ArrowLeftToLine, ArrowRightToLine, Maximize2, Minimize2, Minus, PanelBottomOpen, Paperclip, PenLine, PictureInPicture2, Plus, SquareArrowOutUpRight, Trash2, X } from "lucide-react";
 
 import type { Account } from "@shared/types";
 
@@ -13,11 +13,13 @@ import { buildCompletionContext } from "@/lib/completion";
 import { DEFAULT_COMPOSER_LAYOUT, panelSize, useComposerLayout, type ComposerLayout } from "@/lib/composer-layout";
 import type { ComposeSeed } from "@/lib/compose";
 import { cleanEditorHtml } from "@/lib/rich-compose";
+import type { SlashExtra } from "@/lib/slash-plugin";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
 import { SignatureMenu, SignatureSheet, useSignatureLibrary, type SignatureDraft } from "./compose-library";
 import { ComposerFields } from "./composer-fields";
+import { useComposerHost } from "./use-composer-host";
 import { ResizeHandles } from "./composer-resize";
 import { AttachmentList, DropOverlay, ErrorNotice, ForwardedOriginal, MinimizedPill, QuotedText, ScheduleNotice, SendButton } from "./composer-parts";
 import { useComposerSession } from "./composer-session";
@@ -44,6 +46,16 @@ interface ComposerProps {
   /** Other composers are minimized in the tray, so this one leaves room for it. */
   trayBusy?: boolean;
   onMinimizedChange?: (minimized: boolean) => void;
+  /**
+   * Set while the composer is written inside the conversation it replies to: the element at the end of that
+   * conversation, and whether the conversation is shown in the split view's pane (one level higher).
+   * Without it the composer floats. The panel is moved, never created again, when this changes.
+   */
+  inline?: { slot: HTMLElement; embedded: boolean };
+  /** Asks the owner to take this composer out of its conversation into the floating one (Expand, or the move-out key). */
+  onPopOut?: () => void;
+  /** Set while this composer floats and the conversation it replies to is on screen: moves it to the end of that conversation. */
+  onPopIn?: () => void;
 }
 
 /**
@@ -55,8 +67,15 @@ interface ComposerProps {
  * Replies arrive with the quoted original folded under an ellipsis, and a forward carries the
  * forwarded message below what is written: with its HTML layout (shown, not editable), or in the
  * body when it is plain text. Closing it (the close button or Esc) keeps what was written as a draft.
+ *
+ * Inline in a conversation (`inline`) it is one more card at the end of it, with the same fields, editor and
+ * buttons. There, Minimize sends it to the tray and Expand opens the expanded floating panel: both are the owner
+ * taking it out of the conversation (`onMinimizedChange`, `onPopOut`). Leaving the conversation does the same,
+ * keeping the text, the caret, the attachments and the draft. Moving it never mounts it again.
  */
-export function Composer({ seed, accounts, onClose, detached, minimized, tray, trayBusy, onMinimizedChange }: ComposerProps) {
+export function Composer({ seed, accounts, onClose, detached, minimized, tray, trayBusy, onMinimizedChange, inline, onPopOut, onPopIn }: ComposerProps) {
+  const inlined = Boolean(inline) && !detached && !minimized;
+  const host = useComposerHost(inline?.slot ?? null);
   // Sending minimizes the composer into the tray so the user can keep working. If it fails the
   // pill turns red and a toast says so, since nobody is looking at the composer's own error then.
   // A detached window has no tray: it stays open and locked while it sends.
@@ -106,7 +125,9 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
   const discardButton = useRef<HTMLButtonElement>(null);
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
   const [showToolbar, setShowToolbar] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expandedState, setExpanded] = useState(false);
+  // Expanded is a way of floating: a composer in its conversation is never shown expanded.
+  const expanded = expandedState && !inlined;
   const [pickingTime, setPickingTime] = useState(false);
   const [signatureDraft, setSignatureDraft] = useState<SignatureDraft | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -158,6 +179,17 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     [returnFocusTo],
   );
 
+  // Opening with nobody addressed (C, Compose): the cursor goes to the To box at once. The box's own `autoFocus`
+  // runs while the panel is still in its host node, which is not in the page yet, so it cannot take focus; this
+  // runs after the node was placed (see `useComposerHost`).
+  useLayoutEffect(() => {
+    if (minimized || seed.to.length > 0) return;
+    const field = panel.current?.querySelector<HTMLInputElement>('input[aria-label="To"]');
+    if (field?.isConnected && !panel.current?.contains(document.activeElement)) field.focus({ preventScroll: true });
+    // Only when the composer opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Coming back from minimized, the user wants to type: the To box if nobody is addressed yet.
   const wasMinimized = useRef(minimized);
   useEffect(() => {
@@ -178,6 +210,36 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     else current.chain().focus("end").insertContentAt(current.state.doc.content.size, `<p></p>${content}`).run();
   };
 
+  // What "/" offers besides formatting: the toolbar's Attach files and signatures. Nothing while it is locked or loading.
+  const slashItems = useMemo<SlashExtra[]>(() => {
+    if (locked) return [];
+    const items: SlashExtra[] = [
+      { id: "attach", label: "Attach files", keywords: ["attachment", "file", "upload", "paperclip", "add"], icon: Paperclip, run: () => fileInput.current?.click() },
+    ];
+    if (signatures.loaded && !signatures.busy) {
+      // One row with a submenu: each saved signature, then writing a new one.
+      const children: SlashExtra[] = signatures.signatures.map((item) => ({
+        id: `signature:${item.id}`,
+        label: item.name,
+        keywords: [],
+        icon: PenLine,
+        run: () => insertSignature(item.html),
+      }));
+      children.push({
+        id: "signature:new",
+        label: "New signature…",
+        keywords: [],
+        icon: Plus,
+        run: () => setSignatureDraft({ id: null, name: "", html: "" }),
+      });
+      // The signatures' names are keywords, so "/work" finds the row they are in.
+      items.push({ id: "signature", label: "Signature", keywords: ["sign", "insert", ...signatures.signatures.map((item) => item.name)], icon: PenLine, children });
+    }
+    return items;
+    // insertSignature only reads the editor ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locked, signatures.loaded, signatures.busy, signatures.signatures]);
+
   const setTime = (time: number | undefined) => {
     set.setSendAt(time);
     setPickingTime(false);
@@ -193,6 +255,18 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     // After the render that removes whatever held focus, and past any `inert` still on its way off.
     requestAnimationFrame(() => editor.current?.commands.focus());
   };
+  // When the panel changes host its node moves, and the browser drops focus. If the user was in the composer,
+  // they are put back where they were (the caret of the editor is kept by the editor itself).
+  const holdsFocus = useRef(false);
+  const wasInlined = useRef(inlined);
+  useLayoutEffect(() => {
+    if (wasInlined.current === inlined) return;
+    wasInlined.current = inlined;
+    if (!holdsFocus.current || minimized) return;
+    const target = lastFocus.current;
+    if (target?.isConnected && !editor.current?.view.dom.contains(target)) target.focus({ preventScroll: true });
+    else editor.current?.commands.focus(null, { scrollIntoView: false });
+  }, [inlined, minimized]);
   const wasLocked = useRef(false);
   useEffect(() => {
     const nothingFocused = !document.activeElement || document.activeElement === document.body;
@@ -224,30 +298,26 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     return () => document.removeEventListener("keydown", listener);
   }, [minimized]);
 
-  return (
-    <>
-      {minimized && tray && createPortal(
-        <MinimizedPill title={title} recipients={recipients} locked={locked} status={session.sendStatus}
-          onRestore={() => onMinimizedChange?.(false)} onClose={() => void session.requestClose()} />,
-        tray,
-      )}
-      {/* Expanded, the composer covers the window like a dialog: the app behind is shaded and blurred as behind Settings (same look as DialogOverlay). */}
-      {expanded && !detached && !minimized && (
-        <div aria-hidden className="pointer-events-none fixed inset-0 z-40 bg-[rgb(var(--shade-rgb)/calc(0.3*var(--sa)))] backdrop-blur-[2px] duration-200 animate-in fade-in-0" />
-      )}
-      {/* Minimizing only hides the panel: the editor keeps its text, undo history and caret. */}
+  const panelElement = (
       <section
         ref={panel}
-        role="dialog"
-        aria-modal="false"
+        role={inlined ? "group" : "dialog"}
+        aria-modal={inlined ? undefined : "false"}
         aria-label={title}
         data-composer
+        data-inline={inlined ? "" : undefined}
         className={cn(
           minimized ? "hidden" : "flex",
-          "plastic flex-col text-foreground",
+          "flex-col text-foreground",
+          // In its conversation it is a card like the messages: same shape, one level above what it sits on.
+          inlined
+            ? cn("corner-squircle rounded-2xl duration-200 animate-in fade-in-0", inline?.embedded ? "plate-2" : "plate-1")
+            : "plastic",
           detached
             ? "relative h-dvh w-full"
-            : cn(
+            : inlined
+              ? undefined
+              : cn(
                 // electron-no-drag: the expanded panel sits over the app's window-drag headers, which would swallow clicks on its buttons.
                 "corner-squircle electron-no-drag fixed z-40 rounded-[24px] shadow-overlay duration-200 animate-in fade-in-0 slide-in-from-bottom-3",
                 expanded
@@ -255,9 +325,14 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
                   : cn(onRight ? "right-4" : "left-4", trayBusy ? "bottom-[76px]" : "bottom-4"),
               ),
         )}
-        style={detached || expanded ? undefined : panelSize(layout, Boolean(trayBusy))}
+        style={detached || expanded || inlined ? undefined : panelSize(layout, Boolean(trayBusy))}
         onFocus={(event) => {
+          holdsFocus.current = true;
           if (event.target instanceof HTMLElement) lastFocus.current = event.target;
+        }}
+        onBlur={(event) => {
+          // Focus going somewhere else leaves the composer; going nowhere (a node being moved or removed) does not.
+          if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) holdsFocus.current = false;
         }}
         onKeyDown={(event) => {
           // A menu, a suggestion list or a toolbar panel that used the key has marked it handled.
@@ -291,7 +366,7 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
           void session.addFiles(Array.from(event.dataTransfer.files));
         }}
       >
-        {!detached && !expanded && (
+        {!detached && !expanded && !inlined && (
           <ResizeHandles side={layout.side} layout={layout} trayBusy={Boolean(trayBusy)} onPreview={previewLayout} onCommit={commitLayout}
             onReset={(axes) => commitLayout({
               ...(axes !== "height" ? { width: DEFAULT_COMPOSER_LAYOUT.width } : {}),
@@ -301,32 +376,52 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
         {!detached && (
           <header className="flex h-12 shrink-0 items-center gap-0.5 pl-5 pr-2.5">
             <h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold">{title}</h2>
-            <ToolButton label={onRight ? "Move to the left" : "Move to the right"} className="size-7 rounded-lg"
-              disabled={expanded} onClick={() => commitLayout({ side: onRight ? "left" : "right" })}>
-              {onRight ? <ArrowLeftToLine /> : <ArrowRightToLine />}
-            </ToolButton>
-            <ToolButton label="Minimize" className="size-7 rounded-lg" disabled={locked}
+            {onPopIn && !inlined && (
+              <ToolButton label="Move into the conversation" tipSide="bottom" className="size-7 rounded-lg" disabled={locked}
+                onClick={() => { setExpanded(false); onPopIn(); }}><PanelBottomOpen /></ToolButton>
+            )}
+            {inlined && onPopOut && (
+              <ToolButton label="Move out of the conversation" tipSide="bottom" className="size-7 rounded-lg" disabled={locked}
+                onClick={onPopOut}><PictureInPicture2 /></ToolButton>
+            )}
+            {!inlined && (
+              <ToolButton label={onRight ? "Move to the left" : "Move to the right"} tipSide="bottom" className="size-7 rounded-lg"
+                disabled={expanded} onClick={() => commitLayout({ side: onRight ? "left" : "right" })}>
+                {onRight ? <ArrowLeftToLine /> : <ArrowRightToLine />}
+              </ToolButton>
+            )}
+            <ToolButton label="Minimize" tipSide="bottom" className="size-7 rounded-lg" disabled={locked}
               onClick={() => onMinimizedChange?.(true)}><Minus /></ToolButton>
-            <ToolButton label={expanded ? "Compact view" : "Expand"} className="size-7 rounded-lg"
-              onClick={() => setExpanded((value) => !value)}>
+            <ToolButton label={expanded ? "Compact view" : "Expand"} tipSide="bottom" className="size-7 rounded-lg"
+              onClick={() => {
+                if (!inlined) return setExpanded((value) => !value);
+                // From its conversation, Expand is leaving it: the owner floats it, and it floats expanded.
+                setExpanded(true);
+                onPopOut?.();
+              }}>
               {expanded ? <Minimize2 /> : <Maximize2 />}
             </ToolButton>
             {!api.system.demo && (
-              <ToolButton label="Open in a new window" className="size-7 rounded-lg" disabled={locked}
+              <ToolButton label="Open in a new window" tipSide="bottom" className="size-7 rounded-lg" disabled={locked}
                 onClick={() => void session.detach()}><SquareArrowOutUpRight /></ToolButton>
             )}
-            <ToolButton label="Close" className="size-7 rounded-lg" disabled={locked}
+            <ToolButton label="Close" tipSide="bottom" className="size-7 rounded-lg" disabled={locked}
               onClick={() => void session.requestClose()}><X /></ToolButton>
           </header>
         )}
 
         {/* Locked while it saves, sends or moves, and while the signature sheet is over it. */}
         <div inert={locked || signatureDraft !== null} className="flex min-h-0 flex-1 flex-col">
-          <ComposerFields session={session} accounts={accounts} focusTo={seed.to.length === 0} />
+          <ComposerFields session={session} accounts={accounts} focusTo={seed.to.length === 0} onTabToBody={() => editor.current?.commands.focus("start")} />
 
           <div
             ref={scroll}
-            className="corner-squircle mx-3 my-2 min-h-0 flex-1 overflow-y-auto rounded-2xl transition-shadow focus-within:plate-2"
+            data-no-fade=""
+            className={cn(
+              "corner-squircle mx-3 my-2 overflow-y-auto rounded-2xl transition-shadow focus-within:plate-2",
+              // The page of a conversation scrolls, so inline the text takes the room it needs, from a first screenful.
+              inlined ? "min-h-40 flex-none" : "min-h-0 flex-1",
+            )}
             onMouseDown={(event) => {
               // The empty space under the text is part of the page: clicking it types there.
               if (event.target !== event.currentTarget) return;
@@ -350,6 +445,7 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
               onSubmit={() => void session.send()}
               onEscape={() => void session.requestClose()}
               completion={completion}
+              slashItems={slashItems}
             />
             {fields.quoted && <QuotedText value={fields.quoted} onChange={set.setQuoted} />}
             {fields.forwarded && (
@@ -376,8 +472,8 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
             onClear={() => { setTime(undefined); focusEditor(); }}
           />
 
-          {/* The text bubble floats from here, and the formatting bar, when shown, sits in the next box. */}
-          <div ref={overlay} className="relative z-10 h-0" />
+          {/* The text bubble and the "/" menu float from here, over the fields above (which are z-20). */}
+          <div ref={overlay} className="relative z-30 h-0" />
           <div ref={setToolbarHost} className="mail-format-host mail-format-up shrink-0 empty:hidden" />
 
           <footer
@@ -446,6 +542,29 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
         )}
         {dragging && <DropOverlay />}
       </section>
+  );
+
+  return (
+    <>
+      {minimized && tray && createPortal(
+        <MinimizedPill title={title} recipients={recipients} locked={locked} status={session.sendStatus}
+          onRestore={() => onMinimizedChange?.(false)} onClose={() => void session.requestClose()} />,
+        tray,
+      )}
+      {/* Expanded, the composer covers the window like a dialog: the app behind is shaded and blurred as behind Settings (same look as DialogOverlay). */}
+      {expanded && !detached && !minimized && (
+        <div aria-hidden className="pointer-events-none fixed inset-0 z-40 bg-[rgb(var(--shade-rgb)/calc(0.3*var(--sa)))] backdrop-blur-[2px] duration-200 animate-in fade-in-0" />
+      )}
+      {/* Minimizing only hides the panel: the editor keeps its text, undo history and caret. */}
+      {detached ? (
+        panelElement
+      ) : (
+        <>
+          {/* Where the panel sits when it floats; inline, its node is in the conversation instead (see `useComposerHost`). */}
+          <div ref={host.anchorRef} className="contents" />
+          {createPortal(panelElement, host.node)}
+        </>
+      )}
     </>
   );
 }

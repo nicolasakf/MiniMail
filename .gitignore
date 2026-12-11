@@ -9,3 +9,4 @@ coverage/
 !.env.example
 *.tsbuildinfo
 /Private/
+/.agents/unity/state.json

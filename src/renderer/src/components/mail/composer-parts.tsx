@@ -20,7 +20,7 @@ import { composeTimeLabel, joinMoment, sendLaterOptions, sendTimeHint, splitMome
 import { cn } from "@/lib/utils";
 import { CHIP_KEY, FLAT_KEY_IN } from "@/components/ui/keys";
 
-import { ToolButton } from "./composer-ui";
+import { Tip, ToolButton } from "./composer-ui";
 import { MessageBody } from "./message-body";
 import { QuoteToggle } from "./quote-toggle";
 
@@ -68,30 +68,32 @@ export function SendButton({ sendAt, sending, disabled, canSchedule, onSend, onS
   const label = sendAt ? "Schedule" : "Send";
   return (
     <div className="corner-squircle grain inline-flex h-9 shrink-0 items-stretch overflow-hidden rounded-xl bg-sidebar-primary text-sidebar-primary-foreground shadow-raise-1 has-[:focus-visible]:shadow-raise-1-glow">
-      <button
-        type="button"
-        disabled={disabled}
-        title={`${label} (⌘↵)`}
-        onClick={onSend}
-        className={cn("inline-flex items-center gap-2 pl-3.5 pr-3 text-sm font-medium", SEND_HALF)}
-      >
-        {sending ? <Loader2 className="size-4 animate-spin" /> : sendAt ? <Clock3 className="size-4" /> : <Send className="size-4" />}
-        {label}
-      </button>
+      <Tip tip={`${label} (⌘↵)`} disabled={disabled}>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={onSend}
+          className={cn("inline-flex items-center gap-2 pl-3.5 pr-3 text-sm font-medium", SEND_HALF)}
+        >
+          {sending ? <Loader2 className="size-4 animate-spin" /> : sendAt ? <Clock3 className="size-4" /> : <Send className="size-4" />}
+          {label}
+        </button>
+      </Tip>
       {canSchedule && (
         <DropdownMenu>
           <span aria-hidden className="groove-v my-1.5" />
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              disabled={disabled}
-              aria-label="Send later options"
-              title="Send later"
-              className={cn("grid w-8 place-items-center data-[state=open]:brightness-110", SEND_HALF)}
-            >
-              <ChevronDown className="size-4" />
-            </button>
-          </DropdownMenuTrigger>
+          <Tip tip="Send later" disabled={disabled}>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                disabled={disabled}
+                aria-label="Send later options"
+                className={cn("grid w-8 place-items-center data-[state=open]:brightness-110", SEND_HALF)}
+              >
+                <ChevronDown className="size-4" />
+              </button>
+            </DropdownMenuTrigger>
+          </Tip>
           <DropdownMenuContent
             side="top"
             align="start"
@@ -178,12 +180,16 @@ export function ScheduleNotice({ sendAt, picking, onChange, onSet, onCancelPick,
     <div className={STRIP}>
       <Clock3 className="size-4 shrink-0 text-sidebar-primary" />
       <span className="min-w-0 flex-1 truncate">Sends {composeTimeLabel(sendAt)}</span>
-      <button type="button" onClick={onChange}
-        className={cn("rounded-[10px] px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground", FLAT_KEY_IN)}>Change</button>
-      <button type="button" aria-label="Send right away instead" title="Send right away instead" onClick={onClear}
-        className={cn("rounded-full p-0.5 text-muted-foreground hover:text-foreground", FLAT_KEY_IN)}>
-        <X className="size-3.5" />
-      </button>
+      <Tip tip="Pick another time">
+        <button type="button" onClick={onChange}
+          className={cn("rounded-[10px] px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground", FLAT_KEY_IN)}>Change</button>
+      </Tip>
+      <Tip tip="Send right away instead">
+        <button type="button" aria-label="Send right away instead" onClick={onClear}
+          className={cn("rounded-full p-0.5 text-muted-foreground hover:text-foreground", FLAT_KEY_IN)}>
+          <X className="size-3.5" />
+        </button>
+      </Tip>
     </div>
   );
 }
@@ -195,10 +201,12 @@ export function ErrorNotice({ message, onDismiss }: { message: string | null; on
     <div role="alert" className="mx-3 mb-2 flex items-start gap-2 rounded-xl bg-destructive/10 px-3 py-2 text-[13px] text-destructive">
       <AlertCircle className="mt-0.5 size-4 shrink-0" />
       <p className="min-w-0 flex-1 break-words">{message}</p>
-      <button type="button" aria-label="Dismiss" onClick={onDismiss}
-        className={cn("p-0.5", CHIP_KEY)}>
-        <X className="size-3.5" />
-      </button>
+      <Tip tip="Dismiss">
+        <button type="button" aria-label="Dismiss" onClick={onDismiss}
+          className={cn("p-0.5", CHIP_KEY)}>
+          <X className="size-3.5" />
+        </button>
+      </Tip>
     </div>
   );
 }
@@ -215,14 +223,16 @@ export function AttachmentList({ files, onRemove }: { files: readonly DraftAttac
           <FileIcon filename={file.filename} className="size-5" />
           <span className="min-w-0 truncate font-medium">{file.filename}</span>
           <span className="shrink-0 text-muted-foreground">{formatBytes(attachmentBytes(file))}</span>
-          <button
-            type="button"
-            aria-label={`Remove ${file.filename}`}
-            className={cn("p-0.5 text-muted-foreground hover:text-foreground", CHIP_KEY)}
-            onClick={() => onRemove(index)}
-          >
-            <X className="size-3.5" />
-          </button>
+          <Tip tip="Remove attachment">
+            <button
+              type="button"
+              aria-label={`Remove ${file.filename}`}
+              className={cn("p-0.5 text-muted-foreground hover:text-foreground", CHIP_KEY)}
+              onClick={() => onRemove(index)}
+            >
+              <X className="size-3.5" />
+            </button>
+          </Tip>
         </li>
       ))}
     </ul>

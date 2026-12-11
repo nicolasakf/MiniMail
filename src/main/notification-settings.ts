@@ -71,8 +71,9 @@ export class NotificationSettingsStore {
   }
 
   set(next: NotificationSettings): NotificationSettings {
-    this.value = structuredClone(next);
-    this.section.write(this.value);
+    const saved = structuredClone(next);
+    this.section.write(saved);
+    this.value = saved;
     return this.get();
   }
 }

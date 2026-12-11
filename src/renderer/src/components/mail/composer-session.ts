@@ -59,6 +59,7 @@ function readAttachment(file: File): Promise<DraftAttachment> {
         filename: file.name,
         contentType: file.type || "application/octet-stream",
         contentBase64: url.slice(url.indexOf(",") + 1),
+        addedViaCli: false,
       });
     };
     reader.readAsDataURL(file);
@@ -253,14 +254,16 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     try {
       if (fields.sendAt) {
         // The scheduled copy lives here, so the server's draft goes; cancelling brings back a local draft.
-        await withTimeout(api.delivery.schedule({ ...record(), serverMessageId: undefined }, draft, fields.sendAt), SEND_TIMEOUT_MS, SLOW_SEND);
+        await withTimeout(api.delivery.schedule(record(), draft, fields.sendAt), SEND_TIMEOUT_MS, SLOW_SEND);
         toast.success("Message scheduled");
-        await removeServerDraft(seed.serverMessageId, "discarded");
+        if (api.system.demo) await removeServerDraft(seed.serverMessageId, "discarded");
       } else {
-        await withTimeout(api.mail.send(draft), SEND_TIMEOUT_MS, SLOW_SEND);
+        await withTimeout(api.mail.send(draft, { id: draftId.current, serverMessageId: seed.serverMessageId }), SEND_TIMEOUT_MS, SLOW_SEND);
         toast.success("Message sent");
-        await deleteDraft(draftId.current);
-        await removeServerDraft(seed.serverMessageId, "sent");
+        if (api.system.demo) {
+          await deleteDraft(draftId.current);
+          await removeServerDraft(seed.serverMessageId, "sent");
+        }
       }
     } catch (reason) {
       const message = messageOf(reason);

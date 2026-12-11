@@ -46,11 +46,12 @@ const fields = (): ComposerFields => ({
 describe("seedFromServerDraft", () => {
   it("opens the server draft's recipients, subject, text and files in the composer", () => {
     const file = { filename: "a.txt", contentType: "text/plain", contentBase64: "aGk=" };
-    const seed = seedFromServerDraft(message(), [file]);
+    const seed = seedFromServerDraft(message({ bcc: [{ name: "", email: "hidden@example.com" }] }), [file]);
     expect(seed).toMatchObject({
       accountId: "acc",
       to: [{ email: "ana@example.com" }],
       cc: [{ email: "bo@example.com" }],
+      bcc: [{ email: "hidden@example.com" }],
       subject: "Lunch?",
       body: "Are you free on Friday?",
       attachments: [file],

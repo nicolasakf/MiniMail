@@ -182,10 +182,34 @@ export function registerIpc(options: {
     return results;
   });
   handle(IPC.mailUnsubscribe, (ids: unknown) => service.unsubscribe(idsSchema.parse(ids)));
-  handle(IPC.mailSend, (draft: unknown) => service.send(draftSchema.parse(draft)));
+  const draftSource = z.object({ id: draftIdSchema, serverMessageId: z.string().optional() }).optional();
+  handle(IPC.mailSend, (draft: unknown, source: unknown) => {
+    const mail = draftSchema.parse(draft);
+    const from = draftSource.parse(source);
+    if (!from) return service.send(mail);
+    return drafts.duringDelivery(from.id, from.serverMessageId, async () => {
+      const revision = drafts.list().find(({ id }) => id === from.id)?.savedAt;
+      await service.send(mail);
+      if (revision !== undefined) {
+        try {
+          drafts.remove(from.id, revision);
+          publishDrafts();
+        } catch (error) {
+          reportError("drafts", "The message was sent, but its draft could not be removed", error);
+        }
+      }
+      await service.removeServerDraft(from.serverMessageId, "sent");
+    });
+  });
   handle(IPC.deliveryList, () => delivery.list());
   handle(IPC.deliverySchedule, (record: unknown, draft: unknown, when: unknown) => {
-    delivery.schedule(savedDraftSchema.parse(record), draftSchema.parse(draft), z.number().int().positive().parse(when));
+    const saved = savedDraftSchema.parse(record);
+    const mail = draftSchema.parse(draft);
+    const at = z.number().int().positive().parse(when);
+    return drafts.duringDelivery(saved.id, saved.serverMessageId, async () => {
+      delivery.schedule({ ...saved, serverMessageId: undefined }, mail, at);
+      await service.removeServerDraft(saved.serverMessageId, "discarded");
+    });
   });
   handle(IPC.deliveryCancel, (id: unknown) => delivery.cancel(draftIdSchema.parse(id)));
   handle(IPC.mailOpenAttachment, (messageId: unknown, attachmentId: unknown) => {
@@ -327,13 +351,14 @@ export function registerIpc(options: {
   const publishDrafts = () => {
     for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IPC.draftsChanged);
   };
-  handle(IPC.draftsSave, (draft: unknown) => {
-    const list = drafts.save(savedDraftSchema.parse(draft));
+  const draftVersion = z.string().nullable().optional();
+  handle(IPC.draftsSave, (draft: unknown, expected: unknown) => {
+    const list = drafts.save(savedDraftSchema.parse(draft), draftVersion.parse(expected));
     publishDrafts();
     return list;
   });
-  handle(IPC.draftsDelete, (id: unknown) => {
-    const list = drafts.remove(draftIdSchema.parse(id));
+  handle(IPC.draftsDelete, (id: unknown, expected: unknown) => {
+    const list = drafts.remove(draftIdSchema.parse(id), draftVersion.parse(expected));
     publishDrafts();
     return list;
   });

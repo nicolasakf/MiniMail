@@ -56,7 +56,7 @@ export function readAttachments(paths: string | undefined, alreadyAttached = 0, 
     total += size;
     if (total > MAX_ATTACHMENT_BYTES) throw new Error(`The files are over the ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB a message can carry`);
     const filename = basename(path);
-    files.push({ filename, contentType: contentTypeOf(filename), contentBase64: readFileSync(path).toString("base64") });
+    files.push({ filename, contentType: contentTypeOf(filename), contentBase64: readFileSync(path).toString("base64"), addedViaCli: true });
   }
   return files;
 }

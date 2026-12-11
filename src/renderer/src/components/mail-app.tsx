@@ -77,8 +77,9 @@ import { SHOWN_FOLDERS, searchLookupsFor, useMailbox } from "@/hooks/use-mailbox
 import { api } from "@/lib/api";
 import { effectiveCategoryLayout, setAppearance, useAppearance } from "@/lib/appearance";
 import { newMessageSeed, type ComposeSeed } from "@/lib/compose";
+import { hostOf, minimizeOthers, popIn, popOut, popOutAway, repliesIn, setMinimized, showExisting, type ComposeOptions } from "@/lib/composer-host";
 import { refreshContacts } from "@/lib/contact-cache";
-import { deleteDraft, listDrafts, newDraftId, removeServerDraft, saveDraft, seedFromDraft, seedFromServerDraft, useDrafts } from "@/lib/drafts";
+import { deleteDraft, listDrafts, newDraftId, removeDraft, removeServerDraft, saveDraft, seedFromDraft, seedFromServerDraft, useDrafts } from "@/lib/drafts";
 import { setDraftsPinned, usePinnedDrafts } from "@/lib/pinned-drafts";
 import { draftIdOf, draftMessage, draftThreads, isLocalDraftId, isLocalDraftThread } from "@/lib/local-drafts";
 import { contactLabel, FOLDER_TITLES } from "@/lib/format";
@@ -211,6 +212,17 @@ interface ComposeState {
   id: number;
   /** Folded into the tray at the bottom right; its editor stays mounted. */
   minimized: boolean;
+  /**
+   * The conversation (the slot of its `ThreadView`) this composer is written in, as the last card of it; null when
+   * it floats. Leaving the conversation, minimizing or expanding sets it back to null: see `lib/composer-host.ts`.
+   */
+  inlineIn: number | null;
+}
+
+/** The end of the conversation on screen, where a reply is written. `id` is new for every view that mounts. */
+interface InlineSlot {
+  id: number;
+  element: HTMLElement;
 }
 
 /** The "Top results" block: how many conversations it holds, and how long the list must be to have one. */
@@ -549,10 +561,36 @@ export function MailApp() {
   const activeComposer = composes.some((item) => !item.minimized);
   const cliRequestsAside = useRequestsAside();
   const setComposeMinimized = useCallback((id: number, minimized: boolean) => {
-    setComposes((previous) =>
-      previous.map((item) => (item.id === id ? { ...item, minimized } : minimized ? item : { ...item, minimized: true })),
-    );
+    setComposes((previous) => setMinimized(previous, id, minimized));
   }, []);
+  // The end of the conversation on screen, where a reply opens (see `lib/composer-host.ts`). One view is on screen at
+  // a time; the slot is new each time one mounts, so a composer written in one never follows into another.
+  const [inlineSlot, setInlineSlot] = useState<InlineSlot | null>(null);
+  const inlineSlotRef = useRef(inlineSlot);
+  inlineSlotRef.current = inlineSlot;
+  const slotCount = useRef(0);
+  const registerInlineSlot = useCallback(
+    (element: HTMLElement | null) => setInlineSlot(element ? { id: ++slotCount.current, element } : null),
+    [],
+  );
+  // Leaving the conversation (Back, Esc, another conversation or folder, the pane closing) pops what was written in it
+  // out into the floating composer: the same session moved, never closed, so nothing is lost or made twice.
+  const shownSlotId = inlineSlot?.id ?? null;
+  useEffect(() => {
+    setComposes((previous) => popOutAway(previous, shownSlotId));
+  }, [shownSlotId]);
+  /** The composer written at the end of the conversation on screen, if any, and the saved drafts it stands for. */
+  const inlineCompose = composes.find((item) => hostOf(item, shownSlotId) === "inline");
+  const inlineDraftIds = useMemo(
+    () => new Set(inlineCompose?.seed.draftId ? [inlineCompose.seed.draftId] : []),
+    [inlineCompose?.seed.draftId],
+  );
+  const popOutCompose = useCallback((id: number) => setComposes((previous) => popOut(previous, id)), []);
+  const popInCompose = useCallback((id: number) => {
+    const slot = inlineSlotRef.current?.id;
+    if (slot !== undefined) setComposes((previous) => popIn(previous, id, slot));
+  }, []);
+
   const closeCompose = useCallback((id: number) => {
     setComposes((previous) => previous.filter((item) => item.id !== id));
   }, []);
@@ -785,6 +823,12 @@ export function MailApp() {
     // The toolbar acts on the draft (pin, delete), so the pin is the draft's and reading it marks nothing.
     return { ...withRelatedMessages(conversation, conversationMail), pinned: openThread.pinned, unread: false };
   }, [openThread, paneDraft, conversationMail, related, storedConversation]);
+
+  // The conversation on screen (the one whose slot is registered): a floating reply to one of its messages can move into it.
+  const shownMessageIds = useMemo(
+    () => (inlineSlot ? (viewedThread ?? openThread)?.messages.map((message) => message.id) ?? [] : []),
+    [inlineSlot, viewedThread, openThread],
+  );
 
   // Keep a valid keyboard selection as the list changes underneath it.
   useEffect(() => {
@@ -1104,8 +1148,9 @@ export function MailApp() {
     perform: mailboxPerform,
     settle: (batch, timeoutMs) => actions.whenSettled(batch, timeoutMs),
     assignCategory,
+    saveCategories: async (categories, options) => setCategoryState(await api.categories.save(categories, options)),
     notifySettings: () => notifySettings,
-    updateNotify,
+    updateNotify: (change) => updateNotify(change, true),
     links: linkDeps,
     ask: askPerson,
     withdraw: takeBackRequest,
@@ -1113,12 +1158,12 @@ export function MailApp() {
     accounts: () => accounts,
     attachmentContent: api.mail.attachmentContent,
     drafts: {
-      list: listDrafts,
+      list: api.drafts.list,
       save: saveDraft,
-      // `deleteDraft` reports its own failure instead of throwing, so check that the draft is really gone.
-      remove: async (id) => {
-        await deleteDraft(id);
-        if (listDrafts().some((draft) => draft.id === id)) throw new Error("The draft could not be deleted. The Log says why.");
+      remove: removeDraft,
+      trashServer: async (id) => {
+        const [result] = await api.mail.act("trash", [id]);
+        if (result?.status !== "applied") throw new Error(result?.error ?? "The server did not confirm the change.");
       },
       newId: newDraftId,
     },
@@ -1645,18 +1690,20 @@ export function MailApp() {
   );
 
   const startCompose = useCallback(
-    (seed?: ComposeSeed) => {
+    (seed?: ComposeSeed, options?: ComposeOptions) => {
       const fallbackAccount =
         scope !== "all" ? scope : (selectedThread?.accountId ?? accounts[0]?.id ?? "");
+      // A reply asked for from the conversation on screen is written at the end of it; from anywhere else it floats.
+      const slot = options?.inline ? (inlineSlotRef.current?.id ?? null) : null;
       const open = () => {
         setComposes((previous) => {
           // A draft that is already open here comes back instead of opening twice.
           const existing = seed?.draftId ? previous.find((item) => item.seed.draftId === seed.draftId) : undefined;
-          if (existing) return previous.map((item) => ({ ...item, minimized: item.id !== existing.id }));
+          if (existing) return showExisting(previous, existing.id, slot);
           const id = Math.max(Date.now(), ...previous.map((item) => item.id + 1));
           return [
-            ...previous.map((item) => ({ ...item, minimized: true })),
-            { seed: seed ?? newMessageSeed(fallbackAccount), id, minimized: false },
+            ...minimizeOthers(previous),
+            { seed: seed ?? newMessageSeed(fallbackAccount), id, minimized: false, inlineIn: slot },
           ];
         });
       };
@@ -1853,7 +1900,8 @@ export function MailApp() {
           ],
         });
       }
-      if (listFolder !== "sent" && listFolder !== "drafts") {
+      // Priority is offered in Sent too (the people it was sent to), unlike Mute and Block.
+      if (listFolder !== "drafts") {
         // A menu opened on a row inside a multi-selection acts on the whole selection, like the bulk bar's Priority.
         const selection = checked.has(thread.id) && checked.size > 1 ? threads.filter((t) => checked.has(t.id)) : null;
         entries.push({
@@ -2174,7 +2222,10 @@ export function MailApp() {
       const press = shortcutOfPress(event, isMac);
       const typing = isTypingTarget(event.target);
       // Search (⌘K by default): with ⌘ / Ctrl it works from a text field too, and plain K stays "up".
-      if (matchesShortcut(shortcuts.search, press) && (press?.mod || !typing)) {
+      // Find (⌘F) is the conversation's own while one is on screen (its ThreadView takes it); with only a
+      // list in view it is the same search, so the two keys never compete.
+      const findIsSearch = !(paneThread && !paneSelection) && matchesShortcut(shortcuts.find, press);
+      if ((matchesShortcut(shortcuts.search, press) || findIsSearch) && (press?.mod || !typing)) {
         if (fullOpen) return; // no list on screen to search
         setItemMenu(null);
         // Already searching: the shortcut again puts the cursor back in the box with its text selected.
@@ -2452,6 +2503,8 @@ export function MailApp() {
     openMenuForSelection,
     openThread,
     fullOpen,
+    paneThread,
+    paneSelection,
     leaveFull,
     showInPane,
     openFromList,
@@ -2540,16 +2593,18 @@ export function MailApp() {
             onEdit={editCategories}
           />
         )}
+        {listFolder !== "drafts" && (
+          <PrioritySelectionMenuButton
+            threads={selectedThreads}
+            own={ownAddresses}
+            onChoose={(kind, values, on) => {
+              setPriority(kind, values, on);
+              setChecked(new Set());
+            }}
+          />
+        )}
         {listFolder !== "sent" && listFolder !== "drafts" && (
           <>
-            <PrioritySelectionMenuButton
-              threads={selectedThreads}
-              own={ownAddresses}
-              onChoose={(kind, values, on) => {
-                setPriority(kind, values, on);
-                setChecked(new Set());
-              }}
-            />
             <MuteMenuButton
               placement="bar"
               threads={selectedThreads}
@@ -2779,6 +2834,9 @@ export function MailApp() {
           onBack={() => showInPane(null)}
           onAction={(action) => actOnThread(action, paneThread)}
           onCompose={startCompose}
+          onInlineSlot={registerInlineSlot}
+          inlineComposeId={inlineCompose?.id ?? null}
+          inlineDraftIds={inlineDraftIds}
           categories={openThreadCategories}
           onMoveToCategory={(categoryId) => fileUnderCategory([paneThread.id], categoryId)}
           onEditCategories={editCategories}
@@ -2880,6 +2938,9 @@ export function MailApp() {
               if (action === "deleteForever") leaveFull(true);
             }}
             onCompose={startCompose}
+            onInlineSlot={registerInlineSlot}
+            inlineComposeId={inlineCompose?.id ?? null}
+            inlineDraftIds={inlineDraftIds}
             categories={openThreadCategories}
             onMoveToCategory={(categoryId) => fileUnderCategory([openThread.id], categoryId)}
             onEditCategories={editCategories}
@@ -3105,6 +3166,13 @@ export function MailApp() {
           key={item.id}
           seed={item.seed}
           accounts={accounts}
+          inline={hostOf(item, shownSlotId) === "inline" && inlineSlot ? { slot: inlineSlot.element, embedded: !fullOpen } : undefined}
+          onPopOut={() => popOutCompose(item.id)}
+          onPopIn={
+            !item.minimized && hostOf(item, shownSlotId) === "floating" && repliesIn(item.seed.inReplyTo?.nativeId, shownMessageIds)
+              ? () => popInCompose(item.id)
+              : undefined
+          }
           minimized={item.minimized}
           tray={composerTray}
           trayBusy={cliRequestsAside || composes.some((other) => other.minimized && other.id !== item.id)}

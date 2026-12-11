@@ -100,8 +100,8 @@ export function threadSenderLabel(thread: Thread, folder: MailFolder): string {
 
 /**
  * The people a conversation is with: everyone who wrote in it, newest first, the user's own
- * addresses left out. A conversation with nobody else (only the user wrote) falls back to its
- * newest sender.
+ * addresses left out. A conversation with nobody else (only the user wrote, as in Sent) is with
+ * whoever it was sent to, newest first; with no recipients either it falls back to its newest sender.
  */
 export function threadContacts(thread: Thread, own: readonly string[]): Contact[] {
   const mine = new Set(own.map((email) => email.trim().toLowerCase()));
@@ -109,6 +109,14 @@ export function threadContacts(thread: Thread, own: readonly string[]): Contact[
   for (const message of [...thread.messages].reverse()) {
     const key = message.from.email.trim().toLowerCase();
     if (key && !mine.has(key) && !seen.has(key)) seen.set(key, message.from);
+  }
+  if (seen.size === 0) {
+    for (const message of [...thread.messages].reverse()) {
+      for (const contact of message.to) {
+        const key = contact.email.trim().toLowerCase();
+        if (key && !mine.has(key) && !seen.has(key)) seen.set(key, contact);
+      }
+    }
   }
   return seen.size > 0 ? [...seen.values()] : [thread.latest.from];
 }

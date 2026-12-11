@@ -14,7 +14,7 @@ import { Categorizer, type StoredMail } from "./categorizer";
 import type { EventJournal } from "./event-journal";
 import { installJournal } from "./events";
 import type { EventReport } from "@shared/events";
-import { reclassifySchema } from "@shared/schemas";
+import { categoryListSchema, reclassifySchema } from "@shared/schemas";
 import { BodyStore } from "./body-store";
 import { AiKeyStore, CategoryStore, type Cipher } from "./category-store";
 import { ClassificationTable } from "./classification-table";
@@ -496,6 +496,15 @@ describe("Categorizer", () => {
     await settle();
     expect(classify).toHaveBeenCalledTimes(2);
     expect(categorizer.apply([msg({ id: "1" })], "inbox")[0].categoryId).toBe("notifications");
+  });
+
+  it("accepts an IPC snapshot of the defaults and refuses to overwrite a subsequent edit", () => {
+    const expected = categoryListSchema.parse(store.categories());
+    const edited = [{ ...expected[0]!, name: "Meetings" }, ...expected.slice(1)];
+    categorizer.saveCategories(edited, { expected });
+    expect(() => categorizer.saveCategories(expected, { expected })).toThrow("changed meanwhile");
+    expect(store.categories()[0]?.name).toBe("Meetings");
+    expect(classify).not.toHaveBeenCalled();
   });
 
   describe("saving with orphans: none", () => {

@@ -1,4 +1,4 @@
-import { categoryProblems, ruleBasedCategoryId } from "@shared/categories";
+import { categoryProblems, ruleBasedCategoryId, sameCategories } from "@shared/categories";
 import { rangeStart, reachesBack, type SortJob, type SortRange } from "@shared/sort-range";
 import type { ThreadLinkChange } from "@shared/thread-links";
 import type {
@@ -301,6 +301,9 @@ export class Categorizer {
    * unless `orphans` is "none": then they are filed under no category and nothing is sorted.
    */
   saveCategories(categories: Category[], options?: SaveCategoriesOptions): CategoryState {
+    if (options?.expected && !sameCategories(this.deps.store.categories(), options.expected)) {
+      throw new Error("Categories changed meanwhile. Run minimail categories again.");
+    }
     const problems = categoryProblems(categories);
     if (problems.length > 0) throw new Error(problems[0]);
     this.deps.store.setCategories(categories);

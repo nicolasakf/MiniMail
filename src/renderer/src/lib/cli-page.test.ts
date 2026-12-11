@@ -87,6 +87,7 @@ function deps(): import("./cli-page").PageDeps {
       return settle;
     },
     assignCategory: async (keys, categoryId) => (keys.length > 0 && categoryId !== "fail" ? "undo-category-test" : undefined),
+    saveCategories: vi.fn(async () => undefined),
     notifySettings: () => notify,
     updateNotify: async (change) => {
       notify = change(notify!);
@@ -111,6 +112,7 @@ function deps(): import("./cli-page").PageDeps {
       remove: async (id) => {
         stored = stored.filter((candidate) => candidate.id !== id);
       },
+      trashServer: vi.fn(async () => undefined),
       newId: () => `draft-${++draftSerial}`,
     },
   };
@@ -169,6 +171,17 @@ describe("a large change", () => {
 describe("settings", () => {
   const edit = (patch: import("@shared/cli-settings").SettingsPatch) => ({ kind: "settings" as const, patch });
 
+  it("sets a category filter per account, resets inheritance and undoes just the fields it changed", async () => {
+    notify!.accounts.a = { sound: true, mutedSenders: ["anna@example.com"] };
+    const categories = { mode: "only" as const, ids: ["news"] };
+    const result = await page.handlePageRequest(edit({ notifications: { accounts: { a: { categories, sound: null } } } }), deps());
+    expect(result.count).toBe(2);
+    expect(notify!.accounts.a).toEqual({ categories, mutedSenders: ["anna@example.com"] });
+    notify!.accounts.a!.folders = ["archive"];
+    undo.undoStack.undo(result.ref!);
+    expect(notify!.accounts.a).toEqual({ sound: true, folders: ["archive"], mutedSenders: ["anna@example.com"] });
+  });
+
   it("changes shortcuts, says so once in the Log as the CLI, and one Undo gives them back", async () => {
     const result = await page.handlePageRequest(edit({ shortcuts: { archive: { key: "e" }, trash: null } }), deps());
     expect(result).toMatchObject({ outcome: "applied", count: 1, ref: expect.stringContaining("undo-settings") });
@@ -212,6 +225,19 @@ describe("settings", () => {
 });
 
 describe("categories", () => {
+  it("stores a definition change with an Undo and clears assignments for a confirmed deletion", async () => {
+    const before = [{ id: "news", name: "News", criteria: "Bulk mail", hue: 10 }];
+    const after = [{ ...before[0]!, name: "Newsletters" }];
+    const io = deps();
+    const result = await page.handlePageRequest({ kind: "category-definitions", before, after }, io);
+    expect(io.saveCategories).toHaveBeenCalledWith(after, { expected: before });
+    undo.undoStack.undo(result.ref!);
+    expect(io.saveCategories).toHaveBeenLastCalledWith(before, { expected: after });
+    expect(await page.handlePageRequest({ kind: "category-definitions", before, after: [], deleted: "News" }, io))
+      .toEqual({ outcome: "applied", count: 1 });
+    expect(io.saveCategories).toHaveBeenLastCalledWith([], { expected: before, orphans: "none" });
+  });
+
   it("file conversations under a category and give the Undo", async () => {
     const result = await page.handlePageRequest(
       { kind: "category", categoryId: "receipts", threads: [{ key: "a:t1", before: null }, { key: "a:t2", before: "news" }] },
@@ -492,6 +518,7 @@ describe("drafts", () => {
         kind: "draft",
         op: "edit",
         id: made.draft!.id,
+        expected: stored[0]!.savedAt,
         changes: { to: [{ name: "", email: "bob@example.com" }], subject: "New", body: "new text", attachments: [{ ...file, filename: "more.pdf" }] },
       },
       deps(),
@@ -509,7 +536,7 @@ describe("drafts", () => {
       { kind: "draft", op: "create", compose: { mode: "new", accountId: "a", to: [{ name: "", email: "anna@example.com" }], subject: "Keep", body: "keep" } },
       deps(),
     );
-    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, changes: { body: "changed" } }, deps());
+    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, changes: { body: "changed" } }, deps());
     expect(stored[0]).toMatchObject({ subject: "Keep", body: "changed", to: [{ name: "", email: "anna@example.com" }] });
   });
 
@@ -519,7 +546,7 @@ describe("drafts", () => {
       deps(),
     );
     expect(stored[0]!.forwarded).toBeUndefined();
-    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, changes: { body: "Please read" } }, deps());
+    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, changes: { body: "Please read" } }, deps());
     expect(stored[0]!.body.startsWith("Please read")).toBe(true);
     expect(stored[0]!.body).not.toContain("FYI");
     expect(stored[0]!.body).toContain("---------- Forwarded message ----------");
@@ -528,7 +555,7 @@ describe("drafts", () => {
 
   it("deletes a draft and can bring it back", async () => {
     const made = await page.handlePageRequest({ kind: "draft", op: "create", compose: { mode: "new", accountId: "a", subject: "Bye" } }, deps());
-    const deleted = await page.handlePageRequest({ kind: "draft", op: "delete", id: made.draft!.id }, deps());
+    const deleted = await page.handlePageRequest({ kind: "draft", op: "delete", id: made.draft!.id, expected: stored[0]!.savedAt }, deps());
     expect(stored).toEqual([]);
     expect(recorded).toHaveBeenCalledWith("drafts", "Deleted a draft via CLI", "", expect.objectContaining({ context: "Bye" }));
     undo.undoStack.undo(deleted.ref!);
@@ -537,8 +564,8 @@ describe("drafts", () => {
   });
 
   it("says so when the draft is gone", async () => {
-    await expect(page.handlePageRequest({ kind: "draft", op: "edit", id: "nope", changes: { body: "x" } }, deps())).rejects.toThrow("gone");
-    await expect(page.handlePageRequest({ kind: "draft", op: "delete", id: "nope" }, deps())).rejects.toThrow("gone");
+    await expect(page.handlePageRequest({ kind: "draft", op: "edit", id: "nope", expected: "", changes: { body: "x" } }, deps())).rejects.toThrow("changed");
+    await expect(page.handlePageRequest({ kind: "draft", op: "delete", id: "nope", expected: "" }, deps())).rejects.toThrow("changed");
   });
 });
 

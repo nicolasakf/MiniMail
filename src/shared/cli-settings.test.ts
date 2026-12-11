@@ -7,7 +7,7 @@ const snapshot = (over: Partial<SettingsSnapshot> = {}): SettingsSnapshot => ({
   shortcuts: {},
   colorMode: "system",
   view: { view: "category", unreadOnly: false, shownFolders: ["inbox"] },
-  notifications: { enabled: true, folders: ["inbox"], content: "full", sound: true, whenOpen: "quiet", dockBadge: true, groupBursts: true },
+  notifications: { enabled: true, folders: ["inbox"], content: "full", sound: true, whenOpen: "quiet", dockBadge: true, groupBursts: true, categories: { mode: "all", ids: [] }, accounts: {} },
   ...over,
 });
 

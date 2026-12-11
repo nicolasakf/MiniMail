@@ -1,22 +1,25 @@
 import { isBlockedEntry, type BlockKind } from "@shared/blocklist";
-import type { ConfirmCard, ConfirmDecision, DraftChanges, DraftCompose, DraftInfo, PageRequest, PageResult, UnsubscribeOutcome } from "@shared/cli-page";
+import { draftInfo, type ConfirmCard, type ConfirmDecision, type DraftChanges, type DraftCompose, type PageRequest, type PageResult, type UnsubscribeOutcome } from "@shared/cli-page";
 import type { NotificationSettings } from "@shared/notifications";
 import type { PriorityKind } from "@shared/priority";
-import { shortcutsAfter } from "@shared/cli-settings";
+import { notificationChanges, notificationsAfter, notificationValues, shortcutsAfter } from "@shared/cli-settings";
 import { groupThreads } from "@shared/threads";
-import type { Account, DraftAttachment, MailAction, MessageSummary, SavedDraft } from "@shared/types";
+import { draftCarriesCode } from "@shared/verification-code";
+import type { Account, Category, DraftAttachment, MailAction, MessageSummary, SaveCategoriesOptions, SavedDraft } from "@shared/types";
 
 import type { ActResult } from "@/hooks/use-mailbox";
 import { getBlockList } from "@/lib/blocklist";
 import { buildReplySeed, loadForwardFiles, newMessageSeed, withForwardFiles } from "@/lib/compose";
 import { attachmentProblem } from "@/lib/composer-state";
-import { countedTargets, recordAction, recordInfo } from "@/lib/events";
+import { countedTargets, recordAction, recordInfo, reportError } from "@/lib/events";
 import { mutedCheck, withMute } from "@/lib/mute";
 import { applyColorMode, currentColorMode } from "@/lib/color-mode";
 import { setBlockedClearingPriority, setPriority } from "@/lib/priority";
 import { savedPref, savePref } from "@/lib/saved-prefs";
 import { mergeConversations, splitConversations, type LinkDeps } from "@/lib/thread-links";
 import { newUndoRef, undoStack } from "@/lib/undo-stack";
+import { seedFromServerDraft } from "@/lib/drafts";
+import { prepareRichBody } from "@/lib/rich-compose";
 
 /** How long to wait for the server to take a command before saying it is still waiting. */
 const SETTLE_MS = 20_000;
@@ -31,6 +34,7 @@ export interface PageDeps {
     categoryId: string | null,
     options: { known: ReadonlyMap<string, string | null>; via: "cli" },
   ) => Promise<string | undefined>;
+  saveCategories: (categories: Category[], options: SaveCategoriesOptions) => Promise<void>;
   /** The notification settings (where muting lives), or null until they have loaded. */
   notifySettings: () => NotificationSettings | null;
   updateNotify: (change: (current: NotificationSettings) => NotificationSettings) => Promise<void>;
@@ -48,9 +52,10 @@ export interface PageDeps {
   attachmentContent: (messageId: string, attachmentId: string) => Promise<DraftAttachment>;
   /** The drafts kept on this computer. `save` and `remove` reject when the file could not be written. */
   drafts: {
-    list: () => SavedDraft[];
-    save: (draft: SavedDraft) => Promise<void>;
-    remove: (id: string) => Promise<void>;
+    list: () => Promise<SavedDraft[]> | SavedDraft[];
+    save: (draft: SavedDraft, expected?: string | null) => Promise<void>;
+    remove: (id: string, expected?: string | null) => Promise<void>;
+    trashServer: (id: string) => Promise<void>;
     newId: () => string;
   };
 }
@@ -123,6 +128,18 @@ async function applySettings(request: Extract<PageRequest, { kind: "settings" }>
   const touched: string[] = [];
   const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
+  if (patch.notifications) {
+    const current = deps.notifySettings();
+    if (!current) throw new Error("The notification settings have not loaded yet. Try again in a moment.");
+    const { changes, undo } = notificationChanges(notificationValues(current), patch.notifications);
+    if (changes.length > 0) {
+      const notifications = patch.notifications;
+      await deps.updateNotify((now) => notificationsAfter(now, notifications));
+      undos.push(() => deps.updateNotify((now) => notificationsAfter(now, undo)));
+      touched.push(...changes.map(({ path }) => path));
+    }
+  }
+
   if (patch.shortcuts) {
     const before = savedPref("shortcuts");
     const next = shortcutsAfter(before, patch.shortcuts);
@@ -150,19 +167,6 @@ async function applySettings(request: Extract<PageRequest, { kind: "settings" }>
       touched.push("appearance.colorMode");
     }
   }
-  if (patch.notifications) {
-    const current = deps.notifySettings();
-    if (!current) throw new Error("The notification settings have not loaded yet. Try again in a moment.");
-    const given = patch.notifications as Record<string, unknown>;
-    const keys = Object.keys(given).filter((key) => !same((current as unknown as Record<string, unknown>)[key], given[key]));
-    if (keys.length > 0) {
-      const before = Object.fromEntries(keys.map((key) => [key, (current as unknown as Record<string, unknown>)[key]]));
-      await deps.updateNotify((now) => ({ ...now, ...Object.fromEntries(keys.map((key) => [key, given[key]])) }));
-      undos.push(() => deps.updateNotify((now) => ({ ...now, ...before })));
-      touched.push(...keys.map((key) => `notifications.${key}`));
-    }
-  }
-
   if (touched.length === 0) return NOTHING;
   const title = `Changed ${touched.length === 1 ? "a setting" : `${touched.length} settings`} via ${VIA}`;
   const ref = newUndoRef("settings");
@@ -179,18 +183,6 @@ async function applySettings(request: Extract<PageRequest, { kind: "settings" }>
   return { outcome: "applied", count: touched.length, ref };
 }
 
-function infoOf(draft: SavedDraft): DraftInfo {
-  return {
-    id: draft.id,
-    accountId: draft.accountId,
-    to: draft.to.map((contact) => contact.email),
-    cc: draft.cc.map((contact) => contact.email),
-    bcc: draft.bcc.map((contact) => contact.email),
-    subject: draft.subject,
-    files: (draft.attachments ?? []).map((file) => file.filename),
-  };
-}
-
 /** The draft a reply, forward or new message starts from, built the way the composer builds it. */
 async function draftFromCompose(compose: DraftCompose, deps: PageDeps): Promise<SavedDraft> {
   let seed =
@@ -199,7 +191,8 @@ async function draftFromCompose(compose: DraftCompose, deps: PageDeps): Promise<
       : buildReplySeed(compose.original, compose.mode, deps.accounts());
   // As in the composer, a forward carries the original's files only when asked to.
   if (compose.mode === "forward" && compose.original && compose.original.attachments.length > 0) {
-    seed = withForwardFiles(seed, compose.withAttachments ? await loadForwardFiles(compose.original, deps.attachmentContent) : []);
+    const files = compose.withAttachments ? await loadForwardFiles(compose.original, deps.attachmentContent) : [];
+    seed = withForwardFiles(seed, files.map((file) => ({ ...file, addedViaCli: true })));
   }
   const files = [...(seed.attachments ?? []), ...(compose.attachments ?? [])];
   const problem = attachmentProblem(files);
@@ -240,10 +233,15 @@ function editedBody(previous: SavedDraft, written: string): string {
 function changedDraft(previous: SavedDraft, changes: DraftChanges): SavedDraft {
   return {
     ...previous,
-    savedAt: new Date().toISOString(),
+    savedAt: new Date(Math.max(Date.now(), (Date.parse(previous.savedAt) || 0) + 1)).toISOString(),
     ...(changes.to ? { to: changes.to } : {}),
     ...(changes.cc ? { cc: changes.cc } : {}),
     ...(changes.bcc ? { bcc: changes.bcc } : {}),
+    pendingText: {
+      to: changes.to ? "" : previous.pendingText.to,
+      cc: changes.cc ? "" : previous.pendingText.cc,
+      bcc: changes.bcc ? "" : previous.pendingText.bcc,
+    },
     ...(changes.subject !== undefined ? { subject: changes.subject } : {}),
     ...(changes.body !== undefined ? { body: editedBody(previous, changes.body), bodyHtml: undefined } : {}),
     ...(changes.attachments && changes.attachments.length > 0 ? { attachments: [...(previous.attachments ?? []), ...changes.attachments] } : {}),
@@ -251,27 +249,58 @@ function changedDraft(previous: SavedDraft, changes: DraftChanges): SavedDraft {
 }
 
 async function draft(request: Extract<PageRequest, { kind: "draft" }>, deps: PageDeps): Promise<PageResult> {
+  if (request.op === "import") {
+    const message = request.message;
+    const files = await Promise.all(message.attachments.map((file) => deps.attachmentContent(message.id, file.id)));
+    const existing = (await deps.drafts.list()).find((draft) => draft.serverMessageId === message.id);
+    if (existing) return { outcome: "nothing", count: 0, draft: draftInfo(existing) };
+    const seed = seedFromServerDraft(message, files);
+    const imported: SavedDraft = {
+      id: deps.drafts.newId(), savedAt: new Date().toISOString(), mode: seed.mode, accountId: seed.accountId,
+      to: seed.to, cc: seed.cc, bcc: seed.bcc ?? [], subject: seed.subject, body: seed.body,
+      pendingText: { to: "", cc: "", bcc: "" }, attachments: seed.attachments, serverMessageId: message.id,
+    };
+    await deps.drafts.save(imported, null);
+    return { outcome: "applied", count: 1, draft: draftInfo(imported) };
+  }
   const ref = newUndoRef("draft");
   if (request.op === "create") {
     const created = await draftFromCompose(request.compose, deps);
     await deps.drafts.save(created);
-    recordAction("drafts", "Wrote a draft via CLI", "", { context: created.subject || "(no subject)", ref, accountId: created.accountId });
-    undoStack.push({ ref, label: "Wrote a draft", context: created.subject, run: () => void deps.drafts.remove(created.id) });
-    return { outcome: "applied", count: 1, ref, draft: infoOf(created) };
+    const context = draftCarriesCode(created) ? undefined : created.subject || "(no subject)";
+    recordAction("drafts", "Wrote a draft via CLI", "", { context, ref, accountId: created.accountId });
+    undoStack.push({ ref, label: "Wrote a draft", context, run: () => {
+      void deps.drafts.remove(created.id, created.savedAt).catch((error) => reportError("undo", "Could not undo writing a draft", error));
+    } });
+    return { outcome: "applied", count: 1, ref, draft: draftInfo(created) };
   }
-  const previous = deps.drafts.list().find((candidate) => candidate.id === request.id);
-  if (!previous) throw new Error("That draft is gone. It may have been sent or deleted in MiniMail.");
+  const previous = (await deps.drafts.list()).find((candidate) => candidate.id === request.id);
+  if (previous?.savedAt !== request.expected) throw new Error("The draft changed meanwhile. Run minimail draft list again.");
   if (request.op === "delete") {
-    await deps.drafts.remove(previous.id);
-    recordAction("drafts", "Deleted a draft via CLI", "", { context: previous.subject || "(no subject)", ref, accountId: previous.accountId });
-    undoStack.push({ ref, label: "Deleted a draft", context: previous.subject, run: () => void deps.drafts.save(previous) });
-    return { outcome: "applied", count: 1, ref, draft: infoOf(previous) };
+    await deps.drafts.remove(previous.id, request.expected);
+    if (previous.serverMessageId) {
+      try {
+        await deps.drafts.trashServer(previous.serverMessageId);
+      } catch (error) {
+        await deps.drafts.save(previous, null);
+        throw error;
+      }
+    }
+    const context = draftCarriesCode(previous) ? undefined : previous.subject || "(no subject)";
+    recordAction("drafts", "Deleted a draft via CLI", "", { context, ref, accountId: previous.accountId });
+    undoStack.push({ ref, label: "Deleted a draft", context, run: () => {
+      void deps.drafts.save({ ...previous, serverMessageId: undefined }, null).catch((error) => reportError("undo", "Could not restore the draft", error));
+    } });
+    return { outcome: "applied", count: 1, ref, draft: draftInfo(previous) };
   }
   const next = changedDraft(previous, request.changes);
-  await deps.drafts.save(next);
-  recordAction("drafts", "Changed a draft via CLI", "", { context: next.subject || "(no subject)", ref, accountId: next.accountId });
-  undoStack.push({ ref, label: "Changed a draft", context: next.subject, run: () => void deps.drafts.save(previous) });
-  return { outcome: "applied", count: 1, ref, draft: infoOf(next) };
+  await deps.drafts.save(next, request.expected);
+  const context = draftCarriesCode(next) ? undefined : next.subject || "(no subject)";
+  recordAction("drafts", "Changed a draft via CLI", "", { context, ref, accountId: next.accountId });
+  undoStack.push({ ref, label: "Changed a draft", context, run: () => {
+    void deps.drafts.save(previous, next.savedAt).catch((error) => reportError("undo", "Could not restore the previous draft", error));
+  } });
+  return { outcome: "applied", count: 1, ref, draft: draftInfo(next) };
 }
 
 /**
@@ -297,6 +326,26 @@ export async function handlePageRequest(request: PageRequest, deps: PageDeps): P
       );
       return ref ? { outcome: "applied", count: changed.length, ref } : { outcome: "failed", count: 0 };
     }
+    case "category-definitions": {
+      const { before, after, deleted } = request;
+      await deps.saveCategories(after, { expected: before, ...(deleted ? { orphans: "none" } : {}) });
+      if (deleted) {
+        recordAction("categories", "Deleted a category via CLI", "", { context: deleted });
+        return { outcome: "applied", count: 1 };
+      }
+      const ref = newUndoRef("categories");
+      recordAction("categories", "Changed category definitions via CLI", "", { ref });
+      undoStack.push({
+        ref,
+        label: "Changed category definitions",
+        run: () => {
+          const removesCategory = after.some(({ id }) => !before.some((category) => category.id === id));
+          void deps.saveCategories(before, { expected: after, ...(removesCategory ? { orphans: "none" } : {}) })
+            .catch((error) => reportError("undo", "Could not restore category definitions", error));
+        },
+      });
+      return { outcome: "applied", count: 1, ref };
+    }
     case "list": {
       if (request.list === "block") return block(request, deps);
       if (request.list === "mute") return mute(request, deps);
@@ -311,6 +360,8 @@ export async function handlePageRequest(request: PageRequest, deps: PageDeps): P
       return split(request, deps);
     case "draft":
       return draft(request, deps);
+    case "draft-body":
+      return { outcome: "applied", count: 0, draftBody: prepareRichBody(request.html, request.quoted) };
     case "confirm":
       return { outcome: "applied", count: 0, decision: await deps.ask(request.card, request.askId) };
     case "withdraw":

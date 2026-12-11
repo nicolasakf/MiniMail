@@ -75,16 +75,20 @@ export function listDrafts(): SavedDraft[] {
  * Saves a draft to disk, replacing the one with the same id. Resolves only once the file is
  * written, and rejects when it could not be, so the caller never tells the user "saved" falsely.
  */
-export async function saveDraft(draft: SavedDraft): Promise<void> {
+export async function saveDraft(draft: SavedDraft, expected?: string | null): Promise<void> {
   await ready();
-  publish(await api.drafts.save(draft));
+  publish(await api.drafts.save(draft, expected));
+}
+
+export async function removeDraft(id: string, expected?: string | null): Promise<void> {
+  await ready();
+  publish(await api.drafts.remove(id, expected));
 }
 
 /** Removes a draft from disk. Never rejects: a failure is reported to the user with a toast. */
 export async function deleteDraft(id: string): Promise<void> {
   try {
-    await ready();
-    publish(await api.drafts.remove(id));
+    await removeDraft(id);
   } catch (error) {
     toast.error(`Could not delete the draft: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -138,9 +142,10 @@ export function seedFromServerDraft(message: MessageDetail, attachments: DraftAt
     accountId: message.accountId,
     to: message.to,
     cc: message.cc,
+    bcc: message.bcc,
     subject: message.subject === "(no subject)" ? "" : message.subject,
     body: messageToText(message),
-    attachments,
+    attachments: attachments.map((file) => ({ ...file, addedViaCli: false })),
     serverMessageId: message.id,
   };
 }

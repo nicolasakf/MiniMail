@@ -203,4 +203,11 @@ describe("threadContacts", () => {
     const [thread] = groupThreads([summary("1", { from: { name: "Me", email: "me@x.com" } })]);
     expect(threadContacts(thread!, ["me@x.com"]).map((c) => c.email)).toEqual(["me@x.com"]);
   });
+  it("is with the recipients when only the user wrote, as in Sent", () => {
+    const [thread] = groupThreads([
+      summary("1", { threadId: "t", from: { name: "Me", email: "me@x.com" }, to: [{ name: "Ann", email: "ann@a.com" }], date: at(9) }),
+      summary("2", { threadId: "t", from: { name: "Me", email: "me@x.com" }, to: [{ name: "Bob", email: "bob@b.com" }, { name: "Ann", email: "ann@a.com" }], date: at(10) }),
+    ]);
+    expect(threadContacts(thread!, ["me@x.com"]).map((c) => c.email)).toEqual(["bob@b.com", "ann@a.com"]);
+  });
 });

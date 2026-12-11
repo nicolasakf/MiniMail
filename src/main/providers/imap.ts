@@ -1496,7 +1496,9 @@ export class ImapProvider implements MailProvider {
               embed && usesCidImages(body.html) && body.inline.length > 0
                 ? await this.embeddedImages(client, message.uid, body.html ?? "", body.inline)
                 : body.html;
-            opened.set(nativeId, detailFrom(summary, body, html));
+            const detail = detailFrom(summary, body, html);
+            if (folder === "drafts") detail.bcc = contactsFromEnvelope(message.envelope?.bcc);
+            opened.set(nativeId, detail);
           }
           lap("downloaded", `, ${opened.size} message(s)`);
         } finally {

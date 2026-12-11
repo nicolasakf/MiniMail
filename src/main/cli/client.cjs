@@ -54,8 +54,7 @@ function parseArgs(argv) {
     }
   }
   const [command, ...words] = positional;
-  // `draft new` and `settings edit` are one command of two words.
-  if ((command === "draft" && words.length > 0) || (command === "settings" && words[0] === "edit")) return { command: `${command} ${words[0]}`, positional: words.slice(1), flags };
+  if (((command === "draft" || command === "categories") && words.length > 0) || (command === "settings" && words[0] === "edit")) return { command: `${command} ${words[0]}`, positional: words.slice(1), flags };
   return { command: command ?? "help", positional: words, flags };
 }
 

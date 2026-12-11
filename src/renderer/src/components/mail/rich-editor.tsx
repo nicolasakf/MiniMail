@@ -10,8 +10,7 @@ import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import StarterKit from "@tiptap/starter-kit";
 import {
-  Bold, Check, ChevronDown, Droplet, Eraser, Heading1, Highlighter, ImagePlus, IndentDecrease,
-  IndentIncrease, Italic, Link2, List, ListOrdered, Quote, Strikethrough, Table2, Underline, X,
+  Check, ChevronDown, Droplet, Heading1, Highlighter, ImagePlus, IndentDecrease, IndentIncrease, Link2, Table2, X,
 } from "lucide-react";
 
 import { MAX_ATTACHMENT_BYTES, MAX_DRAFT_ATTACHMENTS, MAX_INLINE_IMAGE_BYTES } from "@shared/types";
@@ -19,8 +18,13 @@ import { MAX_ATTACHMENT_BYTES, MAX_DRAFT_ATTACHMENTS, MAX_INLINE_IMAGE_BYTES } f
 import { useGhostCompletion, type GhostCompletion } from "@/hooks/use-ghost-completion";
 import { acceptSuggestion, dismissSuggestion, GhostText } from "@/lib/ghost-text";
 import { base64Bytes, cleanEditorHtml, imageData, INLINE_IMAGE_TYPES, plainEditorHtml, webUrl } from "@/lib/rich-compose";
+import { formatLabel, type FormatId } from "@/lib/slash-menu";
+import { handleSlashKey, setSlashExtras, SlashMenuExtension, type SlashExtra } from "@/lib/slash-plugin";
 import { cn } from "@/lib/utils";
 import { reportError } from "@/lib/events";
+
+import { applySlashFormat, FORMAT_ICONS, formatChain } from "./format-commands";
+import { SlashMenu } from "./slash-menu";
 
 const Indent = Extension.create({
   name: "mailIndent",
@@ -51,7 +55,17 @@ const extensions = [
   Image.configure({ allowBase64: true }),
   Indent,
   GhostText,
+  SlashMenuExtension,
 ];
+
+/**
+ * Whether the placeholder shows: only for a document that is one empty paragraph. An empty list, heading or
+ * quote is empty too, but its marker or style sits where the placeholder would be, so it gives way.
+ */
+function placeholderShown(editor: Editor): boolean {
+  const { doc } = editor.state;
+  return editor.isEmpty && doc.childCount === 1 && doc.firstChild?.type.name === "paragraph";
+}
 
 const fonts = ["Arial", "Georgia", "Helvetica", "Times New Roman", "Verdana", "Courier New", "Trebuchet MS"];
 const sizes = [10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36];
@@ -168,7 +182,13 @@ function FormatTools({ editor, onError, panel, setPanel }: {
     return () => cancelAnimationFrame(frame);
   }, [editor, panel]);
 
-  const clear = () => run(() => editor.chain().focus().unsetAllMarks().clearNodes().resetAttributes("paragraph", "indent").run());
+  // The toolbar and the slash menu share these commands: same label, icon and effect.
+  const format = (id: FormatId, pressed?: boolean) => {
+    const Icon = FORMAT_ICONS[id];
+    return (
+      <Tool label={formatLabel(id)} pressed={pressed} onClick={() => run(() => formatChain(editor.chain().focus(), id).run())}><Icon /></Tool>
+    );
+  };
   const submit = () => {
     const href = webUrl(url, panel === "link");
     if (!href) return setUrlError(panel === "link" ? "Enter a web or mailto link." : "Enter an image or media URL.");
@@ -241,23 +261,23 @@ function FormatTools({ editor, onError, panel, setPanel }: {
 
   return (
     <div className="mail-format-bar" role="toolbar" aria-label="Message formatting">
-      <Tool label="Bold" pressed={state.bold} onClick={() => run(() => editor.chain().focus().toggleBold().run())}><Bold /></Tool>
-      <Tool label="Italic" pressed={state.italic} onClick={() => run(() => editor.chain().focus().toggleItalic().run())}><Italic /></Tool>
-      <Tool label="Underline" pressed={state.underline} onClick={() => run(() => editor.chain().focus().toggleUnderline().run())}><Underline /></Tool>
-      <Tool label="Strikethrough" pressed={state.strike} onClick={() => run(() => editor.chain().focus().toggleStrike().run())}><Strikethrough /></Tool>
+      {format("bold", state.bold)}
+      {format("italic", state.italic)}
+      {format("underline", state.underline)}
+      {format("strike", state.strike)}
       {menu("link", <Link2 />, urlFields, state.link)}
       {menu("text color", <Droplet style={{ color: state.color }} />, palette(colors, state.color,
         (value) => editor.chain().focus().setColor(value).run(), () => editor.chain().focus().unsetColor().run()))}
       {menu("highlight color", <Highlighter style={{ color: state.highlight }} />, palette(highlights, state.highlight,
         (value) => editor.chain().focus().setHighlight({ color: value }).run(), () => editor.chain().focus().unsetHighlight().run()))}
-      <Tool label="Bullet list" pressed={state.bulletList} onClick={() => run(() => editor.chain().focus().toggleBulletList().run())}><List /></Tool>
-      <Tool label="Numbered list" pressed={state.orderedList} onClick={() => run(() => editor.chain().focus().toggleOrderedList().run())}><ListOrdered /></Tool>
-      <Tool label="Quote" pressed={state.quote} onClick={() => run(() => editor.chain().focus().toggleBlockquote().run())}><Quote /></Tool>
+      {format("bulletList", state.bulletList)}
+      {format("orderedList", state.orderedList)}
+      {format("quote", state.quote)}
       <Tool label="Decrease indent" onClick={() => run(() => indent(editor, -1))}><IndentDecrease /></Tool>
       <Tool label="Increase indent" onClick={() => run(() => indent(editor, 1))}><IndentIncrease /></Tool>
       {menu("text style", <Heading1 />, <>
-        <ToolOption onClick={() => run(() => editor.chain().focus().setHeading({ level: 1 }).run())}>Heading</ToolOption>
-        <ToolOption onClick={() => run(() => editor.chain().focus().setHeading({ level: 2 }).run())}>Subheading</ToolOption>
+        <ToolOption onClick={() => run(() => formatChain(editor.chain().focus(), "heading").run())}>{formatLabel("heading")}</ToolOption>
+        <ToolOption onClick={() => run(() => formatChain(editor.chain().focus(), "subheading").run())}>{formatLabel("subheading")}</ToolOption>
         <ToolOption onClick={() => run(() => editor.chain().focus().setParagraph().run())}>Body text</ToolOption>
       </>, state.heading)}
       {menu("font", <><span className="max-w-20 truncate">{state.font || "Font"}</span><ChevronDown /></>, <>
@@ -270,7 +290,7 @@ function FormatTools({ editor, onError, panel, setPanel }: {
         <ToolOption onClick={() => run(() => editor.chain().focus().unsetFontSize().run())}>Default</ToolOption>
         {sizes.map((size) => <ToolOption key={size} onClick={() => run(() => editor.chain().focus().setFontSize(`${size}px`).run())}>{size}</ToolOption>)}
       </>)}
-      <Tool label="Clear formatting" onClick={clear}><Eraser /></Tool>
+      {format("clear")}
       {menu("image", <ImagePlus />, urlFields)}
       {menu("table", <Table2 />, state.table ? (
         <>
@@ -312,7 +332,7 @@ function FormatTools({ editor, onError, panel, setPanel }: {
   );
 }
 
-export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, initialHtml, autoFocus, showToolbar, disabled, compact, onError, onChange, label = "Message", placeholder = "Write your message…", toolbarHost, onSubmit, onEscape, completion }: {
+export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, initialHtml, autoFocus, showToolbar, disabled, compact, onError, onChange, label = "Message", placeholder = "Write your message, or type / for commands…", toolbarHost, onSubmit, onEscape, completion, slashItems }: {
   editorRef: React.RefObject<Editor | null>;
   overlayRef: React.RefObject<HTMLDivElement | null>;
   scrollRef: React.RefObject<HTMLDivElement | null>;
@@ -331,6 +351,8 @@ export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, init
    * then does not reach `onEscape`). Left out, nothing is suggested.
    */
   completion?: GhostCompletion;
+  /** Rows the "/" menu offers after the formatting ones (the composer's Attach files and signatures). */
+  slashItems?: readonly SlashExtra[];
   /**
    * Where the toolbar goes when it is shown in place (not as a bubble over a selection). An
    * element puts it there; null waits for that element to exist; undefined docks it above the text.
@@ -341,13 +363,19 @@ export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, init
   const [keyboardToolbar, setKeyboardToolbar] = useState(false);
   const submit = useRef(onSubmit);
   const escape = useRef(onEscape);
+  const openLink = useRef(() => {});
   useEffect(() => {
     submit.current = onSubmit;
     escape.current = onEscape;
+    // The same link editor as ⌘K, for the slash menu's Link.
+    openLink.current = () => {
+      if (editorRef.current?.state.selection.empty) setKeyboardToolbar(true);
+      setPanel("link");
+    };
   });
   const docked = showToolbar || keyboardToolbar;
   const [content] = useState(() => initialHtml === undefined ? plainEditorHtml(initialText) : cleanEditorHtml(initialHtml, true));
-  const updatePlaceholder = (editor: Editor) => { editor.view.dom.dataset.empty = String(editor.isEmpty); };
+  const updatePlaceholder = (editor: Editor) => { editor.view.dom.dataset.empty = String(placeholderShown(editor)); };
   const editor = useEditor({
     extensions,
     content,
@@ -364,6 +392,9 @@ export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, init
         return true;
       },
       handleKeyDown: (view, event) => {
+        // The slash menu, when open, takes its keys first: Esc, Enter and Tab are its, not the composer's.
+        const current = editorRef.current;
+        if (current && handleSlashKey(current, event, (id) => applySlashFormat(current, id, () => openLink.current()))) return true;
         // Tab keeps the suggestion on show, Esc refuses it; with none they do what they always do.
         if (event.isComposing === false) {
           if (event.key === "Tab" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && acceptSuggestion(view)) {
@@ -401,6 +432,10 @@ export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, init
   useEffect(() => {
     editor?.setEditable(!disabled, false);
   }, [disabled, editor]);
+  // The "/" menu reads its extra rows from here; every render hands over the current ones (their actions close over fresh state).
+  useEffect(() => {
+    if (editor) setSlashExtras(editor, slashItems ?? []);
+  });
   useEffect(() => {
     if (!panel) {
       if (keyboardToolbar) setKeyboardToolbar(false);
@@ -436,6 +471,10 @@ export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, init
         ? <div className="mail-format-docked"><FormatTools editor={editor} onError={onError} panel={panel} setPanel={setPanel} /></div>
         : toolbarHost && createPortal(<FormatTools editor={editor} onError={onError} panel={panel} setPanel={setPanel} />, toolbarHost))}
       <EditorContent editor={editor} />
+      {editor && !disabled && (
+        <SlashMenu editor={editor} containerRef={overlayRef}
+          onPick={(id) => applySlashFormat(editor, id, () => openLink.current())} />
+      )}
       {editor && !docked && !disabled && (
         <BubbleMenu editor={editor} pluginKey="bubbleMenu" updateDelay={0} appendTo={() => overlayRef.current!}
           options={{ placement: "bottom-start", offset: 8, shift: { padding: 12 }, flip: true, hide: true, scrollTarget: scrollRef.current ?? undefined }}

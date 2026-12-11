@@ -93,7 +93,7 @@ export interface MiniMailApi {
      * right away; one that only has a web page comes back as `manual` with the page to open.
      */
     unsubscribe(ids: string[]): Promise<UnsubscribeResult[]>;
-    send(draft: Draft): Promise<void>;
+    send(draft: Draft, source?: { id: string; serverMessageId?: string }): Promise<void>;
     /**
      * One-time codes in verification mail, by message id: the code, or null when there is none.
      * An id is missing when the lookup failed and may be tried again later.
@@ -209,8 +209,8 @@ export interface MiniMailApi {
     /** Drafts kept on this computer, most recently saved first. */
     list(): Promise<SavedDraft[]>;
     /** Writes the draft to disk (replacing the one with the same id); rejects if it could not be saved. */
-    save(draft: SavedDraft): Promise<SavedDraft[]>;
-    remove(id: string): Promise<SavedDraft[]>;
+    save(draft: SavedDraft, expected?: string | null): Promise<SavedDraft[]>;
+    remove(id: string, expected?: string | null): Promise<SavedDraft[]>;
   };
   prefs: {
     /** The view tab and list filters the app reopens with. */

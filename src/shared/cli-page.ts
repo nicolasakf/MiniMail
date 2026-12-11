@@ -1,5 +1,5 @@
 import type { SettingsPatch } from "./cli-settings";
-import type { Contact, DraftAttachment, MailAction, MessageDetail, MessageSummary } from "./types";
+import type { Category, Contact, DraftAttachment, MailAction, MessageDetail, MessageSummary, SavedDraft } from "./types";
 
 /**
  * A draft the CLI asks the page to write. A reply or forward is built by the page the way the composer
@@ -52,6 +52,7 @@ export type ConfirmCard =
       files: { filename: string; size: number }[];
       /** The agent attached files to this draft: it always asks, and "always allow" is not offered. */
       filesFromCli: boolean;
+      filesFromUnknownSource?: boolean;
       /** When it goes out, for a scheduled send; null for now. */
       sendAt: number | null;
       /** Recipients that are not on the allowed list yet: what "always allow" would add. */
@@ -69,6 +70,7 @@ export type ConfirmCard =
       unverified: boolean;
     }
   | { action: "delete"; count: number; sample: { sender: string; subject: string }[]; search: string | null }
+  | { action: "categories delete"; name: string }
   | { action: "unsubscribe"; lists: { sender: string; email: string; messages: number }[]; skipped: number }
   | { action: "invitation"; answer: "accept" | "maybe" | "decline"; title: string; when: string | null; organizer: string | null; location: string | null };
 
@@ -101,6 +103,23 @@ export interface DraftInfo {
   files: string[];
 }
 
+export function draftInfo(draft: SavedDraft): DraftInfo {
+  return {
+    id: draft.id,
+    accountId: draft.accountId,
+    to: draft.to.map(({ email }) => email),
+    cc: draft.cc.map(({ email }) => email),
+    bcc: draft.bcc.map(({ email }) => email),
+    subject: draft.subject,
+    files: (draft.attachments ?? []).map(({ filename }) => filename),
+  };
+}
+
+export interface PreparedDraftBody {
+  html: string;
+  inline: DraftAttachment[];
+}
+
 /**
  * What the main process asks the page to do for the CLI. The page does it with the same code as a
  * click (the mail actions, the lists, the undo stack), so each thing the CLI does has a Log row marked
@@ -113,6 +132,7 @@ export type PageRequest =
   | { kind: "mail"; action: MailAction; rows: MessageSummary[]; settleMs?: number }
   /** File conversations under a category (or none). `before` is where each is now, for the Undo. */
   | { kind: "category"; categoryId: string | null; threads: { key: string; before: string | null }[] }
+  | { kind: "category-definitions"; before: Category[]; after: Category[]; deleted?: string }
   /**
    * Block, mark as priority or mute senders, domains or conversations. Blocking also moves the mail
    * already here from them to the Trash (`trash`), as one action with the block.
@@ -138,8 +158,10 @@ export type PageRequest =
   | { kind: "split"; rows: MessageSummary[]; which: string[] | null }
   /** Write, change or delete a draft. They live on this computer; nothing is sent. */
   | { kind: "draft"; op: "create"; compose: DraftCompose }
-  | { kind: "draft"; op: "edit"; id: string; changes: DraftChanges }
-  | { kind: "draft"; op: "delete"; id: string }
+  | { kind: "draft"; op: "edit"; id: string; expected: string; changes: DraftChanges }
+  | { kind: "draft"; op: "delete"; id: string; expected: string }
+  | { kind: "draft"; op: "import"; message: MessageDetail }
+  | { kind: "draft-body"; html: string; quoted: string }
   /** Change settings the way the Settings pages do. The main process has validated the patch against `settingsEditSchema`. */
   | { kind: "settings"; patch: SettingsPatch }
   /** Ask the person, with a card in the app, before something that cannot be taken back. */
@@ -162,6 +184,7 @@ export interface PageResult {
   ref?: string;
   /** The draft that was written, changed or deleted. */
   draft?: DraftInfo;
+  draftBody?: PreparedDraftBody;
   /** The person's answer to a card. */
   decision?: ConfirmDecision;
   unsubscribe?: UnsubscribeOutcome;

@@ -101,7 +101,7 @@ describe("classifications in the mail database", () => {
     const newer = JSON.stringify({ version: 2, categories: [] });
     writeFileSync(file, newer);
     const { store } = launch();
-    store.setCategories(store.categories());
+    expect(() => store.setCategories(store.categories())).toThrow(/newer|reads up to/i);
     expect(readFileSync(file, "utf8")).toBe(newer);
     expect(reported.length).toBeGreaterThan(0);
   });

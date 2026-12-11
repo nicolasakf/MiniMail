@@ -39,7 +39,7 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-async function update(change: (current: NotificationSettings) => NotificationSettings): Promise<void> {
+async function update(change: (current: NotificationSettings) => NotificationSettings, strict = false): Promise<void> {
   const before = current;
   if (!before) return;
   const next = change(before);
@@ -50,6 +50,7 @@ async function update(change: (current: NotificationSettings) => NotificationSet
   } catch (error) {
     if (current === next) publish(before);
     toast.error(error instanceof Error ? error.message : String(error));
+    if (strict) throw error;
   }
 }
 

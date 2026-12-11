@@ -178,6 +178,7 @@ const draftFilesSchema = z.array(z.object({
   contentType: z.string(),
   contentBase64: z.string(),
   contentId: z.string().regex(/^[a-z0-9-]+@minimail\.local$/).optional(),
+  addedViaCli: z.boolean().optional(),
 })).max(MAX_DRAFT_ATTACHMENTS).refine(
   (files) => files.reduce((sum, file) => sum + Math.floor(file.contentBase64.length * 3 / 4)
     - (file.contentBase64.endsWith("==") ? 2 : file.contentBase64.endsWith("=") ? 1 : 0), 0) <= MAX_ATTACHMENT_BYTES,
@@ -443,7 +444,10 @@ export const sortFoldersSchema = z
   .transform((folders) => SORT_FOLDERS.filter((folder) => folders.includes(folder)));
 
 /** What saving the categories does with mail filed under a deleted one. */
-export const saveCategoriesOptionsSchema = z.object({ orphans: z.literal("none").optional() }).optional();
+export const saveCategoriesOptionsSchema = z.object({
+  orphans: z.literal("none").optional(),
+  expected: z.array(categorySchema).optional(),
+}).optional();
 
 const isoDate = z
   .string()

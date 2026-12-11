@@ -12,6 +12,7 @@ import { FLAT_KEY } from "@/components/ui/keys";
 
 import { AccountMark } from "./account-mark";
 import type { ComposerSession } from "./composer-session";
+import { Tip } from "./composer-ui";
 import { RecipientField } from "./recipient-field";
 
 /**
@@ -36,6 +37,7 @@ function FromPicker({ accounts, value, onChange }: {
   const selected = accounts.find((account) => account.id === value);
   return (
     <DropdownMenu>
+      <Tip tip="Send from another account" side="bottom">
       <DropdownMenuTrigger asChild>
         <button
           type="button"
@@ -54,6 +56,7 @@ function FromPicker({ accounts, value, onChange }: {
           <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
         </button>
       </DropdownMenuTrigger>
+      </Tip>
       <DropdownMenuContent align="start" className="w-72">
         {accounts.map((account) => (
           <DropdownMenuItem key={account.id} onSelect={() => onChange(account.id)}>
@@ -75,11 +78,13 @@ function FromPicker({ accounts, value, onChange }: {
 const LINK_BUTTON = "rounded-[10px] px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground";
 
 /** From, To, Cc, Bcc and Subject. Suggestions drop over the body, so this sits above it and clips nothing. */
-export function ComposerFields({ session, accounts, focusTo }: {
+export function ComposerFields({ session, accounts, focusTo, onTabToBody }: {
   session: ComposerSession;
   accounts: readonly Account[];
   /** Whether the To box takes focus when the composer opens (a reply starts in the body instead). */
   focusTo: boolean;
+  /** Tab from the Subject: the cursor goes to the message. */
+  onTabToBody: () => void;
 }) {
   const { fields, set } = session;
   const contacts = useContactIndex();
@@ -108,10 +113,10 @@ export function ComposerFields({ session, accounts, focusTo }: {
           trailing={
             <span className="flex gap-0.5">
               {!fields.showCc && (
-                <button type="button" className={LINK_BUTTON} onClick={() => { setRevealed("cc"); set.setShowCc(true); }}>Cc</button>
+                <Tip tip="Add Cc recipients" side="bottom"><button type="button" tabIndex={-1} className={LINK_BUTTON} onClick={() => { setRevealed("cc"); set.setShowCc(true); }}>Cc</button></Tip>
               )}
               {!fields.showBcc && (
-                <button type="button" className={LINK_BUTTON} onClick={() => { setRevealed("bcc"); set.setShowBcc(true); }}>Bcc</button>
+                <Tip tip="Add Bcc recipients" side="bottom"><button type="button" tabIndex={-1} className={LINK_BUTTON} onClick={() => { setRevealed("bcc"); set.setShowBcc(true); }}>Bcc</button></Tip>
               )}
             </span>
           }
@@ -121,13 +126,13 @@ export function ComposerFields({ session, accounts, focusTo }: {
       {fields.showCc && (
         <FieldRow label="Cc">
           <RecipientField label="Cc" value={fields.cc} onChange={set.setCc} text={fields.ccText}
-            onTextChange={set.setCcText} contacts={contacts} accounts={accounts} autoFocus={revealed === "cc"} />
+            onTextChange={set.setCcText} contacts={contacts} accounts={accounts} autoFocus={revealed === "cc"} tabStop={false} />
         </FieldRow>
       )}
       {fields.showBcc && (
         <FieldRow label="Bcc">
           <RecipientField label="Bcc" value={fields.bcc} onChange={set.setBcc} text={fields.bccText}
-            onTextChange={set.setBccText} contacts={contacts} accounts={accounts} autoFocus={revealed === "bcc"} />
+            onTextChange={set.setBccText} contacts={contacts} accounts={accounts} autoFocus={revealed === "bcc"} tabStop={false} />
         </FieldRow>
       )}
 
@@ -138,6 +143,13 @@ export function ComposerFields({ session, accounts, focusTo }: {
           autoComplete="off"
           className="h-11 w-full bg-transparent text-sm font-medium outline-none placeholder:text-muted-foreground"
           onChange={(event) => set.setSubject(event.target.value)}
+          onKeyDown={(event) => {
+            // To, Subject, message: the next stop is the text, whatever sits between them in the page.
+            if (event.key === "Tab" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              onTabToBody();
+            }
+          }}
         />
       </FieldRow>
     </div>

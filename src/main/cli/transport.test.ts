@@ -130,6 +130,11 @@ describe("the command line", () => {
     expect(client.parseArgs(["settings", "--schema"])).toEqual({ command: "settings", positional: [], flags: { schema: true } });
   });
 
+  it("reads category subcommands while keeping categories alone as the read command", () => {
+    expect(client.parseArgs(["categories", "reorder", "news", "receipts"])).toEqual({ command: "categories reorder", positional: ["news", "receipts"], flags: {} });
+    expect(client.parseArgs(["categories"])).toEqual({ command: "categories", positional: [], flags: {} });
+  });
+
   it("keeps every value of an option given twice, one per line", () => {
     expect(client.parseArgs(["draft", "new", "--attach", "a.pdf", "--attach", "b.pdf"]).flags).toEqual({ attach: "a.pdf\nb.pdf" });
   });

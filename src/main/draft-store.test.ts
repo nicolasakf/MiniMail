@@ -64,6 +64,39 @@ describe("DraftStore", () => {
     expect(new DraftStore(file, fakeCipher()).list()).toEqual([old]);
   });
 
+  it("keeps version 1 attachments without inventing their origin, and keeps new origin records on disk", () => {
+    const fileAttachment = { filename: "plans.txt", contentType: "text/plain", contentBase64: "YQ==" };
+    const old = { ...draft("old"), attachments: [fileAttachment] };
+    const data = fakeCipher().encryptString(JSON.stringify([old])).toString("base64");
+    writeFileSync(file, JSON.stringify({ version: 1, data }));
+    const store = new DraftStore(file, fakeCipher());
+    expect(store.list()).toEqual([old]);
+    store.save({ ...draft("new"), attachments: [{ ...fileAttachment, addedViaCli: true }] });
+    expect(JSON.parse(readFileSync(file, "utf8")).version).toBe(2);
+    expect(new DraftStore(file, fakeCipher()).list().find(({ id }) => id === "new")?.attachments?.[0]?.addedViaCli).toBe(true);
+  });
+
+  it("refuses a stale update or deletion of an existing draft", () => {
+    const store = new DraftStore(file, fakeCipher());
+    const previous = draft("a");
+    const current = draft("a", "2026-11-02T10:00:00.000Z", "Newer text");
+    store.save(previous);
+    store.save(current, previous.savedAt);
+    expect(() => store.save(previous, previous.savedAt)).toThrow("changed");
+    expect(() => store.remove("a", previous.savedAt)).toThrow("changed");
+    expect(store.list()).toEqual([current]);
+  });
+
+  it("keeps a draft and its server copy from being sent at the same time", async () => {
+    const store = new DraftStore(file, fakeCipher());
+    let finish!: () => void;
+    const first = store.duringDelivery("draft-1", "a|drafts|9", () => new Promise<void>((resolve) => { finish = resolve; }));
+    await expect(store.duringDelivery("draft-2", "a|drafts|9", async () => undefined)).rejects.toThrow("already being sent");
+    finish();
+    await first;
+    await expect(store.duringDelivery("draft-2", "a|drafts|9", async () => undefined)).resolves.toBeUndefined();
+  });
+
   it("keeps a forwarded original across a relaunch", () => {
     const forwarded = { header: "Forwarded", html: "<table></table>", text: "orig", from: { name: "", email: "sam@x.com" } };
     new DraftStore(file, fakeCipher()).save({ ...draft("g"), mode: "forward", forwarded });

@@ -18,7 +18,7 @@ import type { Account, MailAction, MailActionResult, MailFolder, MessageDetail, 
 
 import { scopeOf } from "../main/mail-search";
 import { askThroughPage } from "../main/cli/ask";
-import { abortableSleep, CliDrafts, handleCliRequest, UndoRefs, type CliContext } from "../main/cli/commands";
+import { abortableSleep, handleCliRequest, UndoRefs, type CliContext } from "../main/cli/commands";
 import { CliJobs } from "../main/cli/jobs";
 import { cliPaths, installLauncher } from "../main/cli/launcher";
 import { CliOutbox } from "../main/cli/outbox";
@@ -105,13 +105,14 @@ function syntheticMailbox() {
     ask,
     withdraw: noop,
     assignCategory: unexpected,
+    saveCategories: unexpected,
     notifySettings: () => DEFAULT_NOTIFICATION_SETTINGS,
     updateNotify: unexpected,
     links: { notifySettings: () => DEFAULT_NOTIFICATION_SETTINGS, updateNotify: unexpected, changed: noop },
     unsubscribe: unexpected,
     accounts: () => [account],
     attachmentContent: unexpected,
-    drafts: { list: () => [], save: unexpected, remove: unexpected, newId: unexpected },
+    drafts: { list: () => [], save: unexpected, remove: unexpected, trashServer: unexpected, newId: unexpected },
   };
   const bridge = new PageBridge({
     ensurePage: unexpected,
@@ -131,7 +132,6 @@ function syntheticMailbox() {
   const ctx: CliContext = {
     settings: () => settings,
     undos: new UndoRefs(),
-    drafts: new CliDrafts(),
     outbox: new CliOutbox(),
     jobs: new CliJobs(),
     record: noop,
@@ -172,7 +172,7 @@ function syntheticMailbox() {
       attachment: unexpected,
       saveFile: unexpected,
       conversation: unexpected,
-      draft: unexpected,
+      savedDrafts: unexpected,
       send: unexpected,
       changeSettings: unexpected,
       respond: unexpected,

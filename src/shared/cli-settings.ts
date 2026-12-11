@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { NOTIFY_FOLDERS, WHEN_OPEN_CHOICES } from "./notifications";
+import { MAX_NOTIFICATION_IDS, NOTIFY_FOLDERS, WHEN_OPEN_CHOICES, type AccountNotificationSettings, type NotificationSettings } from "./notifications";
 import { formatShortcutText, parseShortcutText } from "./shortcut-text";
 import { assignShortcut, resolveShortcuts, SHORTCUT_COMMANDS, type Shortcut, type ShortcutId, type ShortcutOverrides } from "./shortcuts";
 import type { ColorMode, MailView, ShownFolder } from "./types";
@@ -19,6 +19,27 @@ const SHOWN_FOLDERS = ["inbox", "archive", "trash", "spam"] as const satisfies r
 const NOTIFICATION_CONTENT = ["full", "sender", "hidden"] as const;
 
 const unique = (values: readonly string[]): boolean => new Set(values).size === values.length;
+
+const notificationFields = {
+  enabled: z.boolean().describe("Whether new mail notifies."),
+  folders: z.array(z.enum(NOTIFY_FOLDERS)).max(NOTIFY_FOLDERS.length).refine(unique, "A folder is listed twice"),
+  categories: z.strictObject({
+    mode: z.enum(["all", "only", "except"]),
+    ids: z.array(z.string().min(1).max(64)).max(MAX_NOTIFICATION_IDS).refine(unique, "A category is listed twice"),
+  }).describe("Which categories notify. Use IDs from minimail categories, or __none__ for uncategorized mail."),
+  content: z.enum(NOTIFICATION_CONTENT),
+  sound: z.boolean(),
+  whenOpen: z.enum(WHEN_OPEN_CHOICES),
+};
+
+const accountNotifications = z.strictObject({
+  enabled: notificationFields.enabled.nullable().optional(),
+  folders: notificationFields.folders.nullable().optional(),
+  categories: notificationFields.categories.nullable().optional(),
+  content: notificationFields.content.nullable().optional(),
+  sound: notificationFields.sound.nullable().optional(),
+  whenOpen: notificationFields.whenOpen.nullable().optional(),
+});
 
 /** What `settings edit --json` takes. Every part is optional and only what is given changes. Anything else is refused. */
 export const settingsEditSchema = z
@@ -49,20 +70,28 @@ export const settingsEditSchema = z
       .optional(),
     notifications: z
       .strictObject({
-        enabled: z.boolean().describe("The master switch for notifications of new mail.").optional(),
-        folders: z.array(z.enum(NOTIFY_FOLDERS)).max(NOTIFY_FOLDERS.length).refine(unique, "A folder is listed twice").describe("The folders whose arriving mail notifies.").optional(),
-        content: z.enum(NOTIFICATION_CONTENT).describe("What a notification shows of the message: everything, the sender only, or nothing.").optional(),
-        sound: z.boolean().describe("Play the system sound with each notification.").optional(),
-        whenOpen: z.enum(WHEN_OPEN_CHOICES).describe("What new mail does while MiniMail is the window in front: nothing, a toast, or the system notification.").optional(),
+        enabled: notificationFields.enabled.optional(),
+        folders: notificationFields.folders.optional(),
+        categories: notificationFields.categories.optional(),
+        content: notificationFields.content.optional(),
+        sound: notificationFields.sound.optional(),
+        whenOpen: notificationFields.whenOpen.optional(),
         dockBadge: z.boolean().describe("Show the number of unread Inbox messages on the Dock icon.").optional(),
         groupBursts: z.boolean().describe("Fold several messages that arrive together into one notification.").optional(),
+        accounts: z.record(z.string().min(1).max(128), accountNotifications)
+          .describe("Overrides keyed by the account ID from minimail accounts. Set a field to null to follow the default again.")
+          .optional(),
       })
-      .describe("The notification choices that apply to every account.")
+      .describe("Notification defaults and account overrides.")
       .optional(),
   })
   .describe("The settings the CLI may change. Give only what should change.");
 
 export type SettingsEdit = z.infer<typeof settingsEditSchema>;
+type NotificationPatch = NonNullable<SettingsEdit["notifications"]>;
+type AccountNotificationPatch = z.infer<typeof accountNotifications>;
+type NotificationSnapshot = Pick<NotificationSettings, keyof Omit<NotificationPatch, "accounts">>
+  & { accounts: Record<string, Partial<Pick<AccountNotificationSettings, keyof AccountNotificationPatch>>> };
 
 /** The JSON Schema of `settingsEditSchema`, for an agent that wants to know what it may send. */
 export function settingsEditJsonSchema(): Record<string, unknown> {
@@ -74,7 +103,7 @@ export interface SettingsPatch {
   shortcuts?: Partial<Record<ShortcutId, Shortcut | null | "default">>;
   appearance?: { colorMode?: ColorMode };
   view?: { view?: MailView; unreadOnly?: boolean; shownFolders?: ShownFolder[] };
-  notifications?: NonNullable<SettingsEdit["notifications"]>;
+  notifications?: NotificationPatch;
 }
 
 /** Reads the shortcuts of a valid edit. The errors name the setting, for whoever wrote the JSON. */
@@ -107,7 +136,17 @@ export interface SettingsSnapshot {
   shortcuts: ShortcutOverrides;
   colorMode: ColorMode;
   view: { view: MailView; unreadOnly: boolean; shownFolders: ShownFolder[] };
-  notifications: NonNullable<SettingsEdit["notifications"]> & { enabled: boolean; folders: string[]; content: string; sound: boolean; whenOpen: string; dockBadge: boolean; groupBursts: boolean };
+  notifications: NotificationSnapshot;
+}
+
+/** The notification fields editable through the settings command. Sender lists have their own commands. */
+export function notificationValues(settings: NotificationSettings): NotificationSnapshot {
+  const { enabled, folders, categories, content, sound, whenOpen, dockBadge, groupBursts } = settings;
+  const accounts = Object.fromEntries(Object.entries(settings.accounts).flatMap(([id, own]) => {
+    const { mutedSenders: _muted, ...values } = own;
+    return Object.keys(values).length ? [[id, values]] : [];
+  }));
+  return { enabled, folders, categories, content, sound, whenOpen, dockBadge, groupBursts, accounts };
 }
 
 /** The settings in the shape `settings edit` takes: shortcuts as the keys they answer to now (null for none). */
@@ -144,12 +183,55 @@ export interface SettingChange {
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
+type AccountField = keyof AccountNotificationPatch;
+
+/** Changes only the overrides named in the patch, leaving each account's other choices in place. */
+export function notificationsAfter(settings: NotificationSettings, patch: NotificationPatch): NotificationSettings {
+  const { accounts: edits, ...defaults } = patch;
+  if (!edits) return { ...settings, ...defaults };
+  const accounts = new Map(Object.entries(settings.accounts));
+  for (const [id, changes] of Object.entries(edits)) {
+    const own = new Map(Object.entries(accounts.get(id) ?? {}));
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === null) own.delete(key);
+      else own.set(key, value);
+    }
+    if (own.size) accounts.set(id, Object.fromEntries(own));
+    else accounts.delete(id);
+  }
+  return { ...settings, ...defaults, accounts: Object.fromEntries(accounts) };
+}
+
+export function notificationChanges(before: NotificationSnapshot, patch: NotificationPatch): { changes: SettingChange[]; undo: NotificationPatch } {
+  const { accounts, ...defaults } = patch;
+  const undo: NotificationPatch = {};
+  const changes: SettingChange[] = [];
+  for (const key of Object.keys(defaults) as (keyof typeof defaults)[]) {
+    if (same(before[key], defaults[key])) continue;
+    changes.push({ path: `notifications.${key}`, from: before[key], to: defaults[key] });
+    Object.assign(undo, { [key]: before[key] });
+  }
+  const accountUndo = Object.entries(accounts ?? {}).flatMap(([id, edit]) => {
+    const previous = Object.hasOwn(before.accounts, id) ? before.accounts[id] : undefined;
+    const entries = (Object.keys(edit) as AccountField[]).flatMap((key) => {
+      const from = previous?.[key] ?? null;
+      const to = edit[key];
+      if (same(from, to)) return [];
+      changes.push({ path: `notifications.accounts.${id}.${key}`, from, to });
+      return [[key, from] as const];
+    });
+    return entries.length ? [[id, Object.fromEntries(entries)] as const] : [];
+  });
+  if (accountUndo.length) undo.accounts = Object.fromEntries(accountUndo);
+  return { changes, undo };
+}
+
 /**
  * What a patch would change, setting by setting. A shortcut that another command loses by it is a change too, since
  * it ends up without keys.
  */
 export function changesOf(snapshot: SettingsSnapshot, patch: SettingsPatch): SettingChange[] {
-  const before = valuesOf(snapshot) as { shortcuts: Record<string, string | null>; appearance: Record<string, unknown>; view: Record<string, unknown>; notifications: Record<string, unknown> };
+  const before = valuesOf(snapshot) as { shortcuts: Record<string, string | null>; appearance: Record<string, unknown>; view: Record<string, unknown> };
   const changes: SettingChange[] = [];
   if (patch.shortcuts) {
     const after = valuesOf({ ...snapshot, shortcuts: shortcutsAfter(snapshot.shortcuts, patch.shortcuts) }) as { shortcuts: Record<string, string | null> };
@@ -159,12 +241,13 @@ export function changesOf(snapshot: SettingsSnapshot, patch: SettingsPatch): Set
       if (!same(from, to)) changes.push({ path: `shortcuts.${command.id}`, from, to });
     }
   }
-  for (const section of ["appearance", "view", "notifications"] as const) {
+  for (const section of ["appearance", "view"] as const) {
     const given = (patch[section] ?? {}) as Record<string, unknown>;
     for (const [key, to] of Object.entries(given)) {
       const from = before[section][key];
       if (to !== undefined && !same(from, to)) changes.push({ path: `${section}.${key}`, from, to });
     }
   }
+  if (patch.notifications) changes.push(...notificationChanges(snapshot.notifications, patch.notifications).changes);
   return changes;
 }

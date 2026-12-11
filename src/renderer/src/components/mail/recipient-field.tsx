@@ -30,6 +30,8 @@ interface RecipientFieldProps {
   /** The user's own accounts, suggested too; the contacts leave them out. */
   accounts: readonly Account[];
   autoFocus?: boolean;
+  /** False takes the box and its chips out of the Tab sequence (Cc and Bcc); a click still reaches them. */
+  tabStop?: boolean;
   placeholder?: string;
   /** Shown at the right of the box (the Cc / Bcc toggle). */
   trailing?: React.ReactNode;
@@ -71,6 +73,7 @@ export function RecipientField({
   contacts,
   accounts,
   autoFocus,
+  tabStop = true,
   placeholder,
   trailing,
 }: RecipientFieldProps) {
@@ -145,6 +148,30 @@ export function RecipientField({
     inputRef.current?.focus();
   };
 
+  /**
+   * Turns a chip back into text: the chip goes and its address is put in the box, cursor at the end, to be
+   * changed. Whatever was half-typed in the box is kept as chips first, so it is not lost.
+   */
+  const editAt = (index: number) => {
+    const contact = value[index];
+    if (!contact) return;
+    const rest = value.filter((_, position) => position !== index);
+    const { contacts: found, invalid } = parseRecipients(text);
+    for (const typed of [...found, ...invalid.map((invalidText) => ({ name: "", email: invalidText }))]) {
+      if (!hasEmail(rest, typed.email)) rest.push(typed);
+    }
+    onChange(rest);
+    onTextChange(contact.email);
+    setHighlight(0);
+    setDismissed(true); // the suggestions wait for the next keystroke
+    requestAnimationFrame(() => {
+      const input = inputRef.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    });
+  };
+
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     switch (event.key) {
@@ -213,16 +240,16 @@ export function RecipientField({
         const chip = (
         <span
           key={valid ? contact.email.toLowerCase() : undefined}
-          tabIndex={0}
+          tabIndex={tabStop ? 0 : -1}
           title={valid ? contact.email : undefined}
           aria-invalid={!valid || undefined}
           aria-label={
             valid
-              ? `${contactLabel(contact)} <${contact.email}>. Press Backspace to remove.`
-              : `${contact.email}, not a valid email address. Press Backspace to remove.`
+              ? `${contactLabel(contact)} <${contact.email}>. Press Enter to edit or Backspace to remove.`
+              : `${contact.email}, not a valid email address. Press Enter to edit or Backspace to remove.`
           }
           className={cn(
-            "corner-squircle group/chip inline-flex h-7 max-w-[260px] items-center gap-1.5 rounded-full plate-3 pl-1 pr-1.5 text-[13px] outline-none transition-colors focus-visible:shadow-raise-3-glow",
+            "corner-squircle group/chip inline-flex h-7 max-w-[260px] cursor-text items-center gap-1.5 rounded-full plate-3 pl-1 pr-1.5 text-[13px] outline-none transition-colors focus-visible:shadow-raise-3-glow",
             !valid && "bg-destructive/15 text-destructive focus-visible:bg-destructive/25",
           )}
           onKeyDown={(event) => {
@@ -230,11 +257,17 @@ export function RecipientField({
               event.preventDefault();
               event.stopPropagation();
               removeAt(index);
-            } else if (event.key === "ArrowRight" || event.key === "Enter") {
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              event.stopPropagation();
+              editAt(index);
+            } else if (event.key === "ArrowRight") {
               event.preventDefault();
               inputRef.current?.focus();
             }
           }}
+          // A click undoes the chip and lets the address be edited.
+          onClick={() => editAt(index)}
         >
           {account ? (
             <AccountMark account={account} size={20} />
@@ -261,7 +294,10 @@ export function RecipientField({
               CHIP_KEY,
               valid ? "text-muted-foreground" : "text-destructive",
             )}
-            onClick={() => removeAt(index)}
+            onClick={(event) => {
+              event.stopPropagation(); // the X removes; only the rest of the chip edits
+              removeAt(index);
+            }}
           >
             <X className="size-3" />
           </button>
@@ -279,6 +315,7 @@ export function RecipientField({
       <input
         ref={inputRef}
         value={text}
+        tabIndex={tabStop ? undefined : -1}
         autoFocus={autoFocus}
         aria-label={label}
         role="combobox"

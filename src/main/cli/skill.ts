@@ -57,9 +57,11 @@ Run it as \`minimail <command>\`. If the shell says \`minimail\` is not found (t
 - Read a whole conversation: \`minimail thread <message-id>\` lists every stored message of it, oldest first (each row has a \`threadId\`), then \`minimail show\` reads their text
 - Wait for a message to arrive: \`minimail wait from:github.com --timeout 5m\`
 - Tidy up when asked: \`minimail archive <message-id>...\`, \`minimail mark-read <message-id>...\`, \`minimail category Receipts <message-id>...\`
+- Manage definitions with \`minimail categories\` and its \`create\`, \`edit\`, \`reorder\` and \`delete\` commands. Deletion asks in the app.
 - Change many at once: \`minimail archive --search "from:news@example.com before:2025-01-01" --dry-run\` counts first; without \`--dry-run\`, more than 100 run in the background (\`minimail jobs --wait\`) and one \`minimail undo <ref>\` takes it all back
 - Write a reply for the user to review: \`minimail draft reply <message-id> --body "..."\`, then send it with \`minimail send <draft-id>\` only when the user asked, and check \`minimail outbox --wait\` before saying it went
-- Change a setting (shortcuts, color mode, what the lists show, notifications): \`minimail settings\` shows the values as JSON, \`minimail settings --schema\` says what is accepted, and \`minimail settings edit --json '{"view": {"unreadOnly": true}}' --dry-run\` checks a change before it is made
+- Find existing drafts with \`minimail draft list\` or \`minimail list drafts\`. Use \`draft edit\`, \`draft delete\` or \`send\` only when the user asked.
+- Change a setting (shortcuts, color mode, what the lists show, and notification defaults and overrides): \`minimail settings\` shows the values as JSON, \`minimail settings --schema\` says what is accepted, and \`minimail settings edit --json '{"view": {"unreadOnly": true}}' --dry-run\` checks a change before it is made
 - Show something to the user: \`minimail open <message-id>\`. To show several messages, use one list the user can click through instead of opening them one after another: \`minimail view <message-id>... --title "Subscriptions to check"\` (or \`minimail view --search "from:stripe.com" --title "Stripe"\`)
 `;
 }

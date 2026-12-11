@@ -72,6 +72,7 @@ import { SenderAvatar } from "./sender-avatar";
 import { noteShownError } from "@/lib/events";
 import { seedFromDraft, useDrafts } from "@/lib/drafts";
 import { draftIdOf, draftsForThread, isLocalDraftId } from "@/lib/local-drafts";
+import { scrollToReveal, type ComposeOptions } from "@/lib/composer-host";
 
 interface ThreadViewProps {
   /** Opening found that the server no longer has these messages. */
@@ -82,7 +83,17 @@ interface ThreadViewProps {
   accounts: readonly Account[];
   onBack: () => void;
   onAction: (action: MailAction) => void;
-  onCompose: (seed: ComposeSeed) => void;
+  /** Opens a composer; a reply passes `inline` so it opens at the end of this conversation (see `onInlineSlot`). */
+  onCompose: (seed: ComposeSeed, options?: ComposeOptions) => void;
+  /**
+   * The element at the end of the conversation where an inline composer is drawn (null when this view goes away).
+   * The app owns the composer and moves its panel in here; this view only keeps room for it.
+   */
+  onInlineSlot?: (slot: HTMLElement | null) => void;
+  /** The composer drawn in the slot now, if any: the view scrolls to each one that appears. */
+  inlineComposeId?: number | null;
+  /** Saved drafts that are open as the inline composer, so they are not also listed as a draft card. */
+  inlineDraftIds?: ReadonlySet<string>;
   /** The categories the conversation can be moved to; without them (or in Sent and Drafts) there is no category menu. */
   categories?: readonly Category[];
   /** Files the conversation under a category, or under none (`null`). */
@@ -598,6 +609,9 @@ export function ThreadView({
   onBack,
   onAction,
   onCompose,
+  onInlineSlot,
+  inlineComposeId = null,
+  inlineDraftIds,
   categories,
   onMoveToCategory,
   onEditCategories,
@@ -640,6 +654,15 @@ export function ThreadView({
   /** The scrolling column and the list of messages inside it, to keep the newest message centered. */
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  /** The end of the conversation, where an inline composer is drawn (see `onInlineSlot`). */
+  const slotRef = useRef<HTMLDivElement>(null);
+  const slotCallback = useRef(onInlineSlot);
+  slotCallback.current = onInlineSlot;
+  /** Hands the element up once when this view mounts and once when it goes (a stable callback, so never twice in a row). */
+  const registerSlot = useCallback((element: HTMLDivElement | null) => {
+    slotRef.current = element;
+    slotCallback.current?.(element);
+  }, []);
   /** Set once the reader scrolls or clicks: from then on the view is theirs and is not moved again. */
   const userMoved = useRef(false);
   const openedAt = useRef(mailActions.manualVersion);
@@ -729,7 +752,8 @@ export function ThreadView({
     if (!scroller || !list) return;
     userMoved.current = false;
     const center = () => {
-      const last = list.lastElementChild;
+      // A composer written in the conversation is the last card; before it, the newest message.
+      const last = slotRef.current?.firstElementChild ? slotRef.current : list.lastElementChild;
       if (userMoved.current || !last) return;
       const box = scroller.getBoundingClientRect();
       const rect = last.getBoundingClientRect();
@@ -741,6 +765,7 @@ export function ThreadView({
     const observer = new ResizeObserver(center);
     observer.observe(list);
     observer.observe(scroller);
+    if (slotRef.current) observer.observe(slotRef.current);
     const stop = () => {
       userMoved.current = true;
     };
@@ -758,6 +783,22 @@ export function ThreadView({
   const stopCentering = useCallback(() => {
     userMoved.current = true;
   }, []);
+  // A reply opened in this conversation appears after the last message: bring it into view. The view is the
+  // reader's from then on, so the newest message is not centered again over it.
+  useEffect(() => {
+    if (inlineComposeId === null) return;
+    userMoved.current = true;
+    const frame = requestAnimationFrame(() => {
+      const scroller = scrollRef.current;
+      const slot = slotRef.current;
+      if (!scroller || !slot) return;
+      const card = slot.getBoundingClientRect();
+      const view = scroller.getBoundingClientRect();
+      const top = scrollToReveal(card, view, scroller.scrollTop);
+      if (top !== scroller.scrollTop) scroller.scrollTo({ top, behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [inlineComposeId]);
   const { count: findCount, index: findIndex, step } = useThreadFind({
     open: findOpen,
     query: findQuery,
@@ -859,12 +900,14 @@ export function ThreadView({
     });
     return [...replies, ...own].sort((a, b) => a.savedAt.localeCompare(b.savedAt));
   }, [savedDrafts, thread]);
-  const priorityShown = folder !== "sent" && folder !== "drafts";
+  // Priority is offered in Sent too (the people it was sent to); Mute, Block and Unsubscribe are not.
+  const priorityShown = folder !== "drafts";
+  const filterShown = folder !== "sent" && folder !== "drafts";
   const categoryMenuBefore = useMemo(
     () => actions.find(({ action }) => MOVE_ACTIONS.has(action))?.action ?? null,
     [actions],
   );
-  const filterMenus = priorityShown ? (
+  const filterMenus = filterShown ? (
     <>
       {onMute && <MuteMenuButton threads={threadList} own={ownAddresses} onMute={onMute} />}
       {onBlock && <BlockMenuButton threads={threadList} own={ownAddresses} onBlock={onBlock} />}
@@ -929,7 +972,7 @@ export function ThreadView({
   const startCompose = (mode: "reply" | "replyAll" | "forward") => {
     if (!latest) return;
     if (mode === "forward" && latest.attachments.length > 0) setForwardAsking(latest.id);
-    else onCompose(replySeed(latest, mode));
+    else onCompose(replySeed(latest, mode), { inline: true });
   };
 
   // Reply, Reply all and Forward by their shortcuts (once the full message has loaded).
@@ -1035,9 +1078,7 @@ export function ThreadView({
                   onEdit={onEditCategories}
                 />
               )}
-              {action === categoryMenuBefore && categories && onMoveToCategory && priorityShown && (
-                <PriorityMenuButton thread={thread} own={ownAddresses} />
-              )}
+              {action === categoryMenuBefore && priorityShown && <PriorityMenuButton thread={thread} own={ownAddresses} />}
               {action === categoryMenuBefore && filterMenus}
               {action === categoryMenuBefore && <span className="groove-v mx-1.5 h-5" />}
               <ToolbarButton
@@ -1050,7 +1091,6 @@ export function ThreadView({
               </ToolbarButton>
             </Fragment>
           ))}
-          {categoryMenuBefore === null && filterMenus}
           {categories && onMoveToCategory && categoryMenuBefore === null && (
             <CategoryMenuButton
               categories={categories}
@@ -1059,9 +1099,8 @@ export function ThreadView({
               onEdit={onEditCategories}
             />
           )}
-          {priorityShown && (categoryMenuBefore === null || !(categories && onMoveToCategory)) && (
-            <PriorityMenuButton thread={thread} own={ownAddresses} />
-          )}
+          {categoryMenuBefore === null && priorityShown && <PriorityMenuButton thread={thread} own={ownAddresses} />}
+          {categoryMenuBefore === null && filterMenus}
           <FolderBadge folder={folder} />
         </div>
         <div className="flex items-center gap-1">
@@ -1084,7 +1123,7 @@ export function ThreadView({
             onDismiss={() => setForwardAsking(null)}
             onForward={(files) => {
               setForwardAsking(null);
-              if (forwardAsk) onCompose(withForwardFiles(replySeed(forwardAsk, "forward"), files));
+              if (forwardAsk) onCompose(withForwardFiles(replySeed(forwardAsk, "forward"), files), { inline: true });
             }}
           >
             <ToolbarButton label="Forward" hint={shortcutHint(shortcuts.forward)} onClick={() => startCompose("forward")}>
@@ -1236,11 +1275,11 @@ export function ThreadView({
                 );
               })}
               {/* A draft written for this conversation closes it, as the next thing to say. */}
-              {draftsHere.map((draft) => (
+              {draftsHere.filter((draft) => !inlineDraftIds?.has(draft.id)).map((draft) => (
                 <button
                   key={draft.id}
                   type="button"
-                  onClick={() => onCompose(seedFromDraft(draft))}
+                  onClick={() => onCompose(seedFromDraft(draft), { inline: true })}
                   className="corner-squircle flex w-full cursor-pointer items-center gap-3 rounded-2xl p-4 text-left shadow-raise-3 hover:plate-1 hover:shadow-raise-1"
                 >
                   <Pencil className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -1252,6 +1291,8 @@ export function ThreadView({
                 </button>
               ))}
             </div>
+            {/* Where a reply is written: the composer's own panel is moved in here, as one more card of the conversation. */}
+            <div ref={registerSlot} className="scroll-mt-4 empty:hidden mt-3" data-inline-composer />
             {!finished && !error && <LoadingNote slow={slow} />}
           </div>
         </div>

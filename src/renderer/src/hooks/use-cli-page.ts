@@ -17,6 +17,7 @@ export function useCliPage(deps: PageDeps): void {
       perform: (...args) => latest.current.perform(...args),
       settle: (...args) => latest.current.settle(...args),
       assignCategory: (...args) => latest.current.assignCategory(...args),
+      saveCategories: (...args) => latest.current.saveCategories(...args),
       notifySettings: () => latest.current.notifySettings(),
       updateNotify: (change) => latest.current.updateNotify(change),
       links: {
@@ -31,8 +32,9 @@ export function useCliPage(deps: PageDeps): void {
       attachmentContent: (messageId, attachmentId) => latest.current.attachmentContent(messageId, attachmentId),
       drafts: {
         list: () => latest.current.drafts.list(),
-        save: (draft) => latest.current.drafts.save(draft),
-        remove: (id) => latest.current.drafts.remove(id),
+        save: (...args) => latest.current.drafts.save(...args),
+        remove: (...args) => latest.current.drafts.remove(...args),
+        trashServer: (id) => latest.current.drafts.trashServer(id),
         newId: () => latest.current.drafts.newId(),
       },
     };

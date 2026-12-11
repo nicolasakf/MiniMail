@@ -69,6 +69,7 @@ const messageSchema = z.object({
   from: recipientSchema.nullish(),
   toRecipients: z.array(recipientSchema).nullish(),
   ccRecipients: z.array(recipientSchema).nullish(),
+  bccRecipients: z.array(recipientSchema).nullish(),
   replyTo: z.array(recipientSchema).nullish(),
   receivedDateTime: z.string().nullish(),
   sentDateTime: z.string().nullish(),
@@ -164,6 +165,7 @@ const folderCountSchema = z.object({ totalItemCount: z.number() });
 const PAGE_MAX = 100;
 
 type GraphMessage = z.infer<typeof messageSchema>;
+type DownloadedMessage = { summary: MessageSummary; body: StoredBody; bcc?: Contact[] };
 
 const LIST_FIELDS = [
   "id",
@@ -772,7 +774,7 @@ export class GraphProvider implements MailProvider {
   async get(folder: MailFolder, nativeIds: string[]): Promise<MessageDetail[]> {
     // A message downloaded before is read from the saved text, with the list's row for what changes (the flags).
     // An invitation is always asked for again: the answer to it can be given in another app.
-    const opened = new Map<string, { summary: MessageSummary; body: StoredBody }>();
+    const opened = new Map<string, DownloadedMessage>();
     const toDownload: string[] = [];
     for (const nativeId of nativeIds) {
       const row = this.rowOf(folder, nativeId);
@@ -787,8 +789,10 @@ export class GraphProvider implements MailProvider {
     return this.inBatches(
       nativeIds.filter((nativeId) => opened.has(nativeId)),
       async (nativeId) => {
-        const { summary, body } = opened.get(nativeId)!;
-        return detailFrom(summary, body, await this.embeddedImages(nativeId, body.html, body.inline));
+        const { summary, body, bcc } = opened.get(nativeId)!;
+        const detail = detailFrom(summary, body, await this.embeddedImages(nativeId, body.html, body.inline));
+        if (bcc) detail.bcc = bcc;
+        return detail;
       },
     );
   }
@@ -808,10 +812,11 @@ export class GraphProvider implements MailProvider {
     folder: MailFolder,
     nativeIds: readonly string[],
     lane: Lane = "foreground",
-  ): Promise<Map<string, { summary: MessageSummary; body: StoredBody }>> {
-    const found = new Map<string, { summary: MessageSummary; body: StoredBody }>();
+  ): Promise<Map<string, DownloadedMessage>> {
+    const found = new Map<string, DownloadedMessage>();
+    const bccField = folder === "drafts" ? ",bccRecipients" : "";
     const select =
-      `${LIST_FIELDS},body,ccRecipients,replyTo&$expand=attachments($select=id,name,contentType,size,isInline),${EXPAND_LAST_VERB}`;
+      `${LIST_FIELDS},body,ccRecipients,replyTo${bccField}&$expand=attachments($select=id,name,contentType,size,isInline),${EXPAND_LAST_VERB}`;
     await this.inBatches(nativeIds, async (nativeId) => {
       let raw: unknown;
       try {
@@ -865,7 +870,10 @@ export class GraphProvider implements MailProvider {
         inline,
       };
       this.bodies?.put(folder, nativeId, "", body, lane === "background" && folder !== "pinned" ? Date.parse(summary.date) : undefined);
-      found.set(nativeId, { summary, body });
+      found.set(nativeId, {
+        summary, body,
+        ...(folder === "drafts" ? { bcc: (message.bccRecipients ?? []).map(toContact) } : {}),
+      });
     });
     return found;
   }

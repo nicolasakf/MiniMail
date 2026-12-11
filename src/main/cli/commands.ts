@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
 import {
@@ -16,11 +17,13 @@ import {
   type CliSettings,
 } from "@shared/cli";
 import { commandHelp, draftHelp, topicCommand } from "@shared/cli-docs";
+import { sameCategories } from "@shared/categories";
 import type { ContactEntry } from "@shared/contacts";
-import type { ConfirmCard, ConfirmDecision, DraftInfo, PageRequest, PageResult } from "@shared/cli-page";
+import { draftInfo, type ConfirmCard, type ConfirmDecision, type DraftInfo, type PageRequest, type PageResult } from "@shared/cli-page";
 import { parseMessageId } from "@shared/ids";
 import { isValidAddress, parseRecipients } from "@shared/recipients";
-import type { OpenConversationRequest } from "@shared/notifications";
+import { categoryListSchema, draftSchema } from "@shared/schemas";
+import { NO_CATEGORY, type OpenConversationRequest } from "@shared/notifications";
 import { MAIL_WINDOW } from "@shared/mail-window";
 import { changesOf, resolveEdit, settingsEditJsonSchema, settingsEditSchema, valuesOf, type SettingsSnapshot } from "@shared/cli-settings";
 import { SHORTCUT_COMMANDS, shortcutHint } from "@shared/shortcuts";
@@ -30,7 +33,8 @@ import { viewTitle } from "@shared/search-views";
 import { listKey, messageUnsubscribe, unsubscribeAllowedIn } from "@shared/unsubscribe";
 import type { BlockList } from "@shared/blocklist";
 import type { PriorityList } from "@shared/priority";
-import type { AttachmentInfo, Account, Category, Contact, DraftAttachment, InvitationResponse, ListQuery, ListResult, MailAction, MailFolder, MessageDetail, MessageSummary, SavedDraft } from "@shared/types";
+import type { Account, Category, Contact, Draft, DraftAttachment, InvitationResponse, ListQuery, ListResult, MailAction, MailFolder, MessageDetail, MessageSummary, SavedDraft } from "@shared/types";
+import { draftCarriesCode } from "@shared/verification-code";
 
 import { reportError, wasReported } from "../events";
 import type { StoredScope } from "../mail-search";
@@ -39,7 +43,7 @@ import { readAttachment } from "./attachment-text";
 import { readAttachments } from "./draft-files";
 import type { CliJobs } from "./jobs";
 import { isPending, type CliOutbox } from "./outbox";
-import { draftDigest, parseWhen } from "./send";
+import { draftDigest, draftRecipients, draftToSend, parseWhen } from "./send";
 import { attachmentCarriesCode, attachmentTextForCli, codeOf, detailCarriesCode, fieldsOf, maskLinks, headersForCli, messageForCli, pickFields, rowCarriesCode, rowForCli, searchable, UNTRUSTED_NOTE, withheld, type Shaping } from "./redact";
 
 /** What a `minimail` call sends: the words after the command, split into positional ones and `--flags`. */
@@ -120,10 +124,10 @@ export interface CliBackend {
    * wait for the page's answer (`Infinity` for no limit).
    */
   page(request: PageRequest, answerTimeoutMs?: number): Promise<PageResult>;
-  /** The draft saved on this computer with this id, as it is now. */
-  draft(id: string): SavedDraft | undefined;
+  /** The drafts saved on this computer, as they are now. */
+  savedDrafts(): SavedDraft[];
   /** Sends the draft, or schedules it for `at`, and takes it out of Drafts. Rejects when the server refuses. */
-  send(draft: SavedDraft, at: number | null): Promise<void>;
+  send(saved: SavedDraft, at: number | null, draft: Draft): Promise<void>;
   /** Asks the person with a card in the app. "no-answer" when nobody answered in time. */
   /** Asks the person. A message to send waits as long as it takes; `signal` takes the question back. */
   confirm(card: ConfirmCard, signal?: AbortSignal): Promise<ConfirmDecision | "no-answer">;
@@ -160,63 +164,11 @@ export class UndoRefs {
   }
 }
 
-/**
- * The drafts the CLI wrote since MiniMail started. It only changes those: a draft the person wrote, or
- * one from an earlier launch, is not the CLI's to edit, delete or (later) send. Kept in memory on purpose.
- */
-export class CliDrafts {
-  private readonly entries = new Map<string, { info: DraftInfo; files: number; bytes: number; attached: boolean; deleted: boolean }>();
-
-  /**
-   * Remembers a draft the CLI just wrote or changed; `added` is what it attached this time and
-   * `carried` the files of a forwarded message it chose to include, which count the same.
-   */
-  record(info: DraftInfo, added: readonly DraftAttachment[] = [], carried: readonly AttachmentInfo[] = []): void {
-    const before = this.entries.get(info.id);
-    const bytes = (before?.bytes ?? 0)
-      + added.reduce((sum, file) => sum + Buffer.byteLength(file.contentBase64, "base64"), 0)
-      + carried.reduce((sum, file) => sum + file.size, 0);
-    this.entries.set(info.id, {
-      info,
-      files: info.files.length,
-      bytes,
-      attached: (before?.attached ?? false) || added.length > 0 || carried.length > 0,
-      deleted: false,
-    });
-  }
-
-  has(id: string): boolean {
-    return this.entries.has(id);
-  }
-
-  /** How many files and bytes are on the draft already. */
-  size(id: string): { files: number; bytes: number } {
-    const entry = this.entries.get(id);
-    return { files: entry?.files ?? 0, bytes: entry?.bytes ?? 0 };
-  }
-
-  /** The CLI attached a file to this draft at some point (it always asks before sending one like that). */
-  hasCliFiles(id: string): boolean {
-    return this.entries.get(id)?.attached ?? false;
-  }
-
-  markDeleted(id: string): void {
-    const entry = this.entries.get(id);
-    if (entry) entry.deleted = true;
-  }
-
-  list(): DraftInfo[] {
-    return [...this.entries.values()].filter((entry) => !entry.deleted).map((entry) => entry.info);
-  }
-}
-
 export interface CliContext {
   settings: () => CliSettings;
   backend: CliBackend;
   /** What the CLI changed and may undo. */
   undos: UndoRefs;
-  /** The drafts the CLI wrote. */
-  drafts: CliDrafts;
   /** What became of each `send`, which returns before the person answers. */
   outbox: CliOutbox;
   /** The large changes running in the background, and how each ended. */
@@ -336,14 +288,17 @@ function codesVisible(ctx: CliContext): boolean {
 }
 
 /** What the agent should keep in mind about this answer: what was left out of it, and where it can ask for more. */
-function limitsOf(ctx: CliContext, shown: readonly object[]): { limits?: string[] } {
+function limitsOf(ctx: CliContext, shown: readonly object[], drafts = false): { limits?: string[] } {
   const settings = ctx.settings();
   const limits: string[] = [];
   if (settings.hideLinks) limits.push("Links in mail text show as [link host]. Do not try to get them another way: the person can allow full links in Settings, CLI.");
   const hidden = shown.filter((item) => "withheld" in item).length;
   if (hidden > 0) {
-    const how = settings.ask.code === "ask" ? "`minimail code <message-id>` asks the person for the code." : "`minimail open <message-id>` lets the person read it themselves.";
-    limits.push(`${hidden === 1 ? "1 message was" : `${hidden} messages were`} withheld because of a sign-in code. ${how}`);
+    if (drafts) limits.push(`${plural(hidden, "draft")} withheld because of sign-in codes. The person can read their drafts in MiniMail.`);
+    else {
+      const how = settings.ask.code === "ask" ? "`minimail code <message-id>` asks the person for the code." : "`minimail open <message-id>` lets the person read it themselves.";
+      limits.push(`${hidden === 1 ? "1 message was" : `${hidden} messages were`} withheld because of a sign-in code. ${how}`);
+    }
   }
   return limits.length > 0 ? { limits } : {};
 }
@@ -515,8 +470,62 @@ async function categories(ctx: CliContext) {
   return {
     categories: ctx.backend
       .categories()
-      .map((category) => ({ id: category.id, name: category.name, description: category.criteria })),
+      .map((category) => ({ id: category.id, name: category.name, description: category.criteria, hue: category.hue, icon: category.icon ?? null })),
   };
+}
+
+type CategoryCommand = "categories create" | "categories edit" | "categories reorder" | "categories delete";
+
+async function changeCategories(ctx: CliContext, command: CategoryCommand, args: Args) {
+  const before = ctx.backend.categories();
+  const [idOrName, ...rest] = args.positional;
+  if (!idOrName || (command !== "categories reorder" && rest.length)) usage(cliCommand(command)!.usage);
+  const index = before.findIndex(({ id }) => id === idOrName);
+  let after = [...before];
+  let deleted: Category | undefined;
+  switch (command) {
+    case "categories create":
+    case "categories edit": {
+      const creating = command === "categories create";
+      if (!creating && index < 0) throw new CliError("not-found", "Unknown category ID. Run minimail categories.");
+      const previous = creating ? { id: randomUUID(), name: idOrName, criteria: "", hue: 210 } : before[index]!;
+      const hue = flagText(args, "hue");
+      const icon = flagText(args, "icon") ?? previous.icon;
+      if (hue !== undefined && !hue.trim()) usage("--hue needs a number of degrees.");
+      const next = {
+        id: previous.id,
+        name: flagText(args, "name") ?? previous.name,
+        criteria: flagText(args, "criteria") ?? previous.criteria,
+        hue: hue === undefined ? previous.hue : Number(hue),
+        ...(icon && icon !== "none" ? { icon } : {}),
+      };
+      if (creating) after.push(next);
+      else after[index] = next;
+      break;
+    }
+    case "categories reorder": {
+      const byId = new Map(before.map((category) => [category.id, category]));
+      const ids = args.positional;
+      if (ids.length !== byId.size || new Set(ids).size !== ids.length || ids.some((id) => !byId.has(id))) {
+        usage("Give every category ID once, in the new order. Run minimail categories for the IDs.");
+      }
+      after = ids.map((id) => byId.get(id)!);
+      break;
+    }
+    case "categories delete":
+      if (index < 0) throw new CliError("not-found", "Unknown category ID. Run minimail categories.");
+      [deleted] = after.splice(index, 1);
+      break;
+  }
+  const valid = categoryListSchema.safeParse(after);
+  if (!valid.success) usage(valid.error.issues.map(({ path, message }) => [path.join("."), message].filter(Boolean).join(": ")).join("\n"));
+  if (sameCategories(before, valid.data)) return { done: command, outcome: "nothing", count: 0 };
+  if (deleted) {
+    await askFirst(ctx, { action: "categories delete", name: deleted.name }, "deleting the category");
+    if (!cliCommandAllowed(ctx.settings(), command)) throw new CliError("disabled", "Deleting categories through the CLI was turned off meanwhile.");
+  }
+  const result = await ctx.backend.page({ kind: "category-definitions", before, after: valid.data, ...(deleted ? { deleted: deleted.name } : {}) });
+  return changed(ctx, command, result, { categories: valid.data });
 }
 
 async function contacts(ctx: CliContext, args: Args) {
@@ -601,7 +610,25 @@ async function editSettings(ctx: CliContext, args: Args) {
   const resolved = resolveEdit(parsed.data);
   if ("errors" in resolved) usage(`Not accepted, nothing was changed:\n${resolved.errors.map((line) => `  ${line}`).join("\n")}`);
   if (Object.keys(resolved.patch).length === 0) usage("Nothing to change: the JSON names no setting. `minimail settings --schema` says what is accepted.");
-  const changes = changesOf(ctx.backend.settings().editable, resolved.patch);
+  const current = ctx.backend.settings().editable;
+  const notifications = resolved.patch.notifications;
+  if (notifications) {
+    const accounts = new Set(ctx.backend.accounts().map(({ id }) => id));
+    const categories = new Set([NO_CATEGORY, ...ctx.backend.categories().map(({ id }) => id)]);
+    const errors: string[] = [];
+    const checkCategories = (path: string, ids: readonly string[], previous: readonly string[] = []) => {
+      for (const id of ids) if (!categories.has(id) && !previous.includes(id)) errors.push(`${path}: Unknown category ID "${id}".`);
+    };
+    checkCategories("notifications.categories.ids", notifications.categories?.ids ?? [], current.notifications.categories.ids);
+    for (const [id, own] of Object.entries(notifications.accounts ?? {})) {
+      const previous = Object.hasOwn(current.notifications.accounts, id) ? current.notifications.accounts[id] : undefined;
+      const path = `notifications.accounts.${id}`;
+      if (!accounts.has(id) && !previous) errors.push(`${path}: Unknown account ID "${id}".`);
+      checkCategories(`${path}.categories.ids`, own.categories?.ids ?? [], previous?.categories?.ids);
+    }
+    if (errors.length > 0) usage(`Not accepted, nothing was changed:\n${errors.map((line) => `  ${line}`).join("\n")}`);
+  }
+  const changes = changesOf(current, resolved.patch);
   if (args.flags["dry-run"] === true) return { done: "settings edit", dryRun: true, changes, note: "Nothing was changed." };
   if (changes.length === 0) return { done: "settings edit", outcome: "nothing", count: 0, changes, note: "Everything asked is already so." };
   const result = await ctx.backend.page({ kind: "settings", patch: resolved.patch });
@@ -1329,9 +1356,10 @@ function accountForNew(ctx: CliContext, args: Args): string {
 }
 
 function draftAnswer(ctx: CliContext, done: string, result: PageResult, extra: Record<string, unknown> = {}) {
-  const info = result.draft;
+  const saved = result.draft && savedDraft(ctx, result.draft.id);
+  const info = result.draft && draftInfoForCli(ctx, result.draft, saved ? draftCarriesCode(saved) : false);
   return changed(ctx, done, result, {
-    ...(info ? { draft: info } : {}),
+    ...(info ? { draft: info, ...limitsOf(ctx, [info], true) } : {}),
     note: "The draft is in MiniMail's Drafts for the person to look over. Nothing has been sent.",
     ...extra,
   });
@@ -1376,33 +1404,72 @@ async function draftWrite(ctx: CliContext, command: "draft new" | "draft reply" 
       ...(withAttachments ? { withAttachments } : {}),
     },
   });
-  if (result.draft) ctx.drafts.record(result.draft, attachments, withAttachments ? original?.attachments : []);
   return draftAnswer(ctx, command, result);
 }
 
-function ownDraft(ctx: CliContext, id: string | undefined): string {
-  if (!id) usage("Say which draft: the id the draft command gave (draft list shows them)");
-  if (!ctx.drafts.has(id)) throw new CliError("not-found", "The CLI only changes drafts it wrote since MiniMail started. Run `minimail draft list` to see them.");
+function savedDraft(ctx: CliContext, id: string): SavedDraft | undefined {
+  return ctx.backend.savedDrafts().find((draft) => draft.id === id || draft.serverMessageId === id);
+}
+
+function draftId(args: Args): string {
+  const [id, ...rest] = args.positional;
+  if (!id || rest.length) usage("Give one draft ID from minimail draft list or minimail list drafts.");
   return id;
 }
 
+function isServerDraft(id: string): boolean {
+  return parseMessageId(id)?.folder === "drafts";
+}
+
+function draftNotFound(): never {
+  throw new CliError("not-found", "That draft is gone. It may have been sent or deleted. Run minimail draft list.");
+}
+
+async function getDraft(ctx: CliContext, id: string): Promise<SavedDraft> {
+  const local = savedDraft(ctx, id);
+  if (local) return local;
+  if (!isServerDraft(id)) draftNotFound();
+  const [message] = await ctx.backend.get([id]);
+  if (!message || message.folder !== "drafts") draftNotFound();
+  if (await carriesCode(ctx, message)) usage("That server draft contains a sign-in code. Open it in MiniMail.");
+  const result = await ctx.backend.page({ kind: "draft", op: "import", message });
+  const imported = result.draft && savedDraft(ctx, result.draft.id);
+  if (!imported) draftNotFound();
+  return imported;
+}
+
+function draftInfoForCli(ctx: CliContext, info: DraftInfo, sensitive: boolean) {
+  if (sensitive && !codesVisible(ctx)) return { id: info.id, accountId: info.accountId, withheld: "sign-in-code" };
+  return { ...info, subject: hideLinksIn(ctx, info.subject), files: info.files.map((file) => hideLinksIn(ctx, file)) };
+}
+
+function listDrafts(ctx: CliContext) {
+  const drafts = ctx.backend.savedDrafts().map((draft) => draftInfoForCli(ctx, draftInfo(draft), draftCarriesCode(draft)));
+  ctx.record(`Read ${plural(drafts.length, "draft")} via CLI`, "draft list");
+  return { drafts, ...limitsOf(ctx, drafts, true) };
+}
+
 async function draftEdit(ctx: CliContext, args: Args) {
-  const id = ownDraft(ctx, args.positional[0]);
-  const size = ctx.drafts.size(id);
+  const requested = draftId(args);
   const to = recipientsOf(args, "to");
   const cc = recipientsOf(args, "cc");
   const bcc = recipientsOf(args, "bcc");
-  const attachments = filesOf(args, size.files, size.bytes);
+  const attach = flagText(args, "attach");
   const subject = flagText(args, "subject");
   const body = flagText(args, "body");
-  if (!to && !cc && !bcc && subject === undefined && body === undefined && attachments.length === 0) {
+  if (!to && !cc && !bcc && subject === undefined && body === undefined && !attach?.trim()) {
     usage("Say what to change: --to, --cc, --bcc, --subject, --body or --attach");
   }
+  const previous = await getDraft(ctx, requested);
+  const { id } = previous;
+  const files = previous.attachments ?? [];
+  const attachments = filesOf(args, files.length, files.reduce((size, file) => size + Buffer.byteLength(file.contentBase64, "base64"), 0));
   const takenBack = takeBackRequest(ctx, id);
   const result = await ctx.backend.page({
     kind: "draft",
     op: "edit",
     id,
+    expected: previous.savedAt,
     changes: {
       ...(to ? { to } : {}),
       ...(cc ? { cc } : {}),
@@ -1412,16 +1479,23 @@ async function draftEdit(ctx: CliContext, args: Args) {
       ...(attachments.length > 0 ? { attachments } : {}),
     },
   });
-  if (result.draft) ctx.drafts.record(result.draft, attachments);
   return draftAnswer(ctx, "draft edit", result, takenBack ? { requestWithdrawn: true, note: "Its send request was taken back, since the draft changed. Nothing has been sent: `send` it again if it should still go." } : {});
 }
 
 async function draftDelete(ctx: CliContext, args: Args) {
-  const id = ownDraft(ctx, args.positional[0]);
+  const requested = draftId(args);
+  const previous = savedDraft(ctx, requested);
+  if (!previous) {
+    if (!isServerDraft(requested)) draftNotFound();
+    const { rows } = await rowsOf(ctx, [requested]);
+    const result = await ctx.backend.page({ kind: "mail", action: "trash", rows });
+    return changed(ctx, "draft delete", result);
+  }
+  const { id } = previous;
   const takenBack = takeBackRequest(ctx, id);
-  const result = await ctx.backend.page({ kind: "draft", op: "delete", id });
-  ctx.drafts.markDeleted(id);
-  return changed(ctx, "draft delete", result, { ...(result.draft ? { draft: result.draft } : {}), ...(takenBack ? { requestWithdrawn: true } : {}) });
+  const result = await ctx.backend.page({ kind: "draft", op: "delete", id, expected: previous.savedAt });
+  const draft = result.draft && draftInfoForCli(ctx, result.draft, draftCarriesCode(previous));
+  return changed(ctx, "draft delete", result, { ...(draft ? { draft, ...limitsOf(ctx, [draft], true) } : {}), ...(takenBack ? { requestWithdrawn: true } : {}) });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1452,47 +1526,52 @@ function takeBackRequest(ctx: CliContext, id: string): boolean {
 }
 
 async function send(ctx: CliContext, args: Args) {
-  const id = ownDraft(ctx, args.positional[0]);
-  const saved = ctx.backend.draft(id);
-  if (!saved) throw new CliError("not-found", "That draft is gone. It may have been sent or deleted in MiniMail.");
-  if (saved.bodyHtml) usage("This draft was formatted in MiniMail's editor, which the CLI cannot send as it is. Send it from MiniMail.");
-  const to = names(saved.to);
-  const everyone = [...new Set([...to, ...names(saved.cc), ...names(saved.bcc)].map((email) => email.toLowerCase()))];
+  const saved = await getDraft(ctx, draftId(args));
+  const { id } = saved;
+  const sensitive = draftCarriesCode(saved);
+  if (!codesVisible(ctx) && sensitive) usage("That draft contains a sign-in code. Open it in MiniMail.");
+  const recipients = draftRecipients(saved);
+  const to = names(recipients.to);
+  const cc = names(recipients.cc);
+  const bcc = names(recipients.bcc);
+  const everyone = [...new Set([...to, ...cc, ...bcc].map((email) => email.toLowerCase()))];
+  if (recipients.invalid.length > 0) usage("The draft has invalid recipient addresses. Fix them in MiniMail or with draft edit.");
   if (to.length === 0) usage("The draft has no one in To. Add someone with `draft edit --to`.");
-  const invalid = everyone.filter((email) => !isValidAddress(email));
-  if (invalid.length > 0) usage(`Not a valid address: ${invalid.join(", ")}`);
   if (!ctx.backend.accounts().some((account) => account.id === saved.accountId)) usage("The account this draft is written from is no longer connected.");
   const whenText = flagText(args, "at");
-  let at: number | null = null;
+  let at: number | null = saved.sendAt ?? null;
   if (whenText !== undefined) {
     try {
-      at = parseWhen(whenText, ctx.now());
+      at = whenText.trim().toLowerCase() === "now" ? null : parseWhen(whenText, ctx.now());
     } catch (error) {
       // Said back to the caller as a mistake in the time it gave.
       throw new CliError("usage", error instanceof Error ? error.message : String(error));
     }
   }
+  if (at !== null && at <= ctx.now()) usage("The draft's send time has passed. Choose another time with --at, or use --at now.");
 
   const settings = ctx.settings();
-  const filesFromCli = ctx.drafts.hasCliFiles(id);
+  const filesFromCli = (saved.attachments ?? []).some((file) => file.addedViaCli);
+  const filesFromUnknownSource = (saved.attachments ?? []).some((file) => file.addedViaCli === undefined);
   const unknown = everyone.filter((email) => !recipientAllowed(settings.allowedRecipients, email));
   // Files the agent added always ask, whatever is allowed: what leaves with them is not what the person sees in the list.
-  const mustAsk = filesFromCli || (settings.ask.send === "ask" && unknown.length > 0);
+  const mustAsk = filesFromCli || filesFromUnknownSource || (settings.ask.send === "ask" && unknown.length > 0);
   const subject = saved.subject.trim() || "(no subject)";
   const scheduled = at !== null ? { scheduledFor: new Date(at).toISOString() } : {};
-  const signal = ctx.outbox.start({ draftId: id, subject, to: everyone, ...scheduled }, mustAsk ? "waiting" : "sending");
+  const visibleSubject = sensitive ? "Sign-in draft" : hideLinksIn(ctx, subject);
+  const signal = ctx.outbox.start({ draftId: id, subject: visibleSubject, to: everyone, ...scheduled }, mustAsk ? "waiting" : "sending");
   if (!signal) throw new CliError("failed", "This draft is already waiting for the person's answer in MiniMail, or is being sent. Do not send it again.");
-  const answer = { done: "send", ...scheduled, to: everyone, subject, asked: mustAsk };
+  const answer = { done: "send", draftId: id, ...scheduled, to: everyone, subject: visibleSubject, asked: mustAsk, ...limitsOf(ctx, []) };
 
   if (!mustAsk) {
     try {
-      await deliver(ctx, saved, at, everyone);
+      await ctx.outbox.inTurn(() => deliver(ctx, saved, at, everyone, false));
     } catch (error) {
       ctx.outbox.set(id, "failed", error instanceof Error ? error.message : String(error));
       throw error;
     }
     // Sent without being asked: the person is told, so a send they did not approve never goes unseen.
-    ctx.backend.notify(at === null ? "Sent via CLI" : "Scheduled via CLI", `To ${to.join(", ")}: ${subject}`);
+    ctx.backend.notify(at === null ? "Sent via CLI" : "Scheduled via CLI", `To ${to.join(", ")}: ${sensitive ? visibleSubject : subject}`);
     return {
       ...answer,
       sent: at === null,
@@ -1501,20 +1580,21 @@ async function send(ctx: CliContext, args: Args) {
     };
   }
 
-  const canAlways = !filesFromCli && settings.ask.send === "ask";
+  const canAlways = !filesFromCli && !filesFromUnknownSource && settings.ask.send === "ask";
   const whole = [saved.body, saved.quoted ?? "", saved.forwarded ? `${saved.forwarded.header}\n\n${saved.forwarded.text}` : ""].filter((part) => part.trim()).join("\n\n");
   const card: ConfirmCard = {
     action: "send",
     draftId: id,
     from: ctx.backend.accounts().find((account) => account.id === saved.accountId)?.email ?? saved.accountId,
     to,
-    cc: names(saved.cc),
-    bcc: names(saved.bcc),
+    cc,
+    bcc,
     subject,
     preview: whole.slice(0, SEND_PREVIEW_CHARS),
     previewHidden: Math.max(0, whole.length - SEND_PREVIEW_CHARS),
     files: (saved.attachments ?? []).map((file) => ({ filename: file.filename, size: Buffer.byteLength(file.contentBase64, "base64") })),
     filesFromCli,
+    ...(filesFromUnknownSource ? { filesFromUnknownSource } : {}),
     sendAt: at,
     newRecipients: canAlways ? unknown : [],
     canAlways,
@@ -1529,11 +1609,22 @@ async function send(ctx: CliContext, args: Args) {
   };
 }
 
-async function deliver(ctx: CliContext, saved: SavedDraft, at: number | null, everyone: string[]): Promise<void> {
-  await ctx.backend.send(saved, at);
-  ctx.drafts.markDeleted(saved.id);
+async function deliver(ctx: CliContext, saved: SavedDraft, at: number | null, everyone: string[], approved: boolean): Promise<void> {
+  const prepared = saved.bodyHtml === undefined ? undefined
+    : (await ctx.backend.page({ kind: "draft-body", html: saved.bodyHtml, quoted: saved.quoted ?? "" })).draftBody;
+  if (saved.bodyHtml !== undefined && !prepared) throw new Error("MiniMail could not prepare the formatted draft.");
+  const current = savedDraft(ctx, saved.id);
+  if (!current || draftDigest(current) !== draftDigest(saved)) throw new Error("The draft changed before it could be sent.");
+  const settings = ctx.settings();
+  if (!cliCommandAllowed(settings, "send")) throw new Error("Sending through the CLI was turned off meanwhile.");
+  if (!approved && settings.ask.send === "ask" && everyone.some((email) => !recipientAllowed(settings.allowedRecipients, email))) {
+    throw new Error("The send now requires approval. Run minimail send again to ask.");
+  }
+  const sensitive = draftCarriesCode(saved);
+  if (sensitive && !codesVisible(ctx)) throw new Error("The draft contains a sign-in code that is now withheld.");
+  await ctx.backend.send(current, at, draftSchema.parse(draftToSend(current, prepared)));
   ctx.outbox.set(saved.id, at === null ? "sent" : "scheduled");
-  const subject = saved.subject.trim() || "(no subject)";
+  const subject = sensitive ? "Sign-in draft" : saved.subject.trim() || "(no subject)";
   ctx.record(at === null ? "Sent a message via CLI" : "Scheduled a message via CLI", "send", `${subject}\nTo: ${everyone.join(", ")}`);
 }
 
@@ -1565,7 +1656,7 @@ async function askThenSend(
     ctx.outbox.set(id, "sending");
     await ctx.outbox.inTurn(async () => {
       // What was approved is this draft. If anything changed while it waited, it is not sent.
-      const now = ctx.backend.draft(id);
+      const now = savedDraft(ctx, id);
       if (!now || draftDigest(now) !== digest) return refuse("The draft changed while it waited.");
       if (!cliCommandAllowed(ctx.settings(), "send")) return refuse("Sending through the CLI was turned off meanwhile.");
       // Only what the card offered can be added, whatever came back.
@@ -1577,7 +1668,7 @@ async function askThenSend(
         }));
       }
       // The time chosen can pass while the card waits for an answer; the person said yes, so it goes out now.
-      await deliver(ctx, now, at !== null && at <= ctx.now() + LATE_SEND_MS ? null : at, everyone);
+      await deliver(ctx, now, at !== null && at <= ctx.now() + LATE_SEND_MS ? null : at, everyone, true);
     });
   } catch (error) {
     failed(error instanceof Error ? error.message : String(error));
@@ -1769,6 +1860,11 @@ export async function handleCliRequest(raw: unknown, ctx: CliContext, signal: Ab
         return { ok: true, data: await wait(ctx, args, signal) };
       case "categories":
         return { ok: true, data: await categories(ctx) };
+      case "categories create":
+      case "categories edit":
+      case "categories reorder":
+      case "categories delete":
+        return { ok: true, data: await changeCategories(ctx, command.id, args) };
       case "contacts":
         return { ok: true, data: await contacts(ctx, args) };
       case "lists":
@@ -1789,7 +1885,7 @@ export async function handleCliRequest(raw: unknown, ctx: CliContext, signal: Ab
       case "draft delete":
         return { ok: true, data: await draftDelete(ctx, args) };
       case "draft list":
-        return { ok: true, data: { drafts: ctx.drafts.list() } };
+        return { ok: true, data: listDrafts(ctx) };
       case "save-attachment":
         return { ok: true, data: await saveAttachment(ctx, args) };
       case "code":

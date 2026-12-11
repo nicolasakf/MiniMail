@@ -1,3 +1,5 @@
+import type { SavedDraft } from "./types";
+
 /**
  * Finding a one-time code (OTP, 2FA, "confirm your email" PIN) in the text of an email.
  *
@@ -144,6 +146,13 @@ export function extractVerificationCode(source: CodeSource): string | null {
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
+/** Screens draft text and both HTML parts without sending any draft to a model. */
+export function draftCarriesCode(draft: Pick<SavedDraft, "subject" | "body" | "quoted" | "bodyHtml" | "forwarded">): boolean {
+  const text = [draft.body, draft.quoted, draft.forwarded?.header, draft.forwarded?.text].filter(Boolean).join("\n");
+  return [text, draft.bodyHtml ? htmlToText(draft.bodyHtml) : "", draft.forwarded ? htmlToText(draft.forwarded.html) : ""]
+    .some((body) => extractVerificationCode({ subject: draft.subject, text: body }) !== null);
+}
 
 /** A rough HTML to text conversion, good enough to read a short transactional email. */
 export function htmlToText(html: string): string {

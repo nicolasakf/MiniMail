@@ -14,7 +14,8 @@ import {
   type SavedDraft,
 } from "@shared/types";
 
-import { isValidAddress, parseRecipients } from "./compose";
+import type { ResolvedRecipients } from "@shared/recipients";
+export { resolveRecipients } from "@shared/recipients";
 import { base64Bytes } from "./rich-compose";
 
 /** Everything the user can change in the composer. */
@@ -91,48 +92,6 @@ export function hasContent(fields: ComposerFields, bodyText: string): boolean {
       // A picture, rule or table has no text but is still something the user made.
       /<(?:table|hr|img)\b/i.test(fields.bodyHtml ?? ""),
   );
-}
-
-/** The same address once, in the order first given. */
-export function uniqueContacts(contacts: readonly Contact[]): Contact[] {
-  const seen = new Set<string>();
-  return contacts.filter((contact) => {
-    const key = contact.email.toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-export interface ResolvedRecipients {
-  to: Contact[];
-  cc: Contact[];
-  bcc: Contact[];
-  /** Typed text that is not an address. */
-  invalid: string[];
-}
-
-/** The chips plus whatever complete addresses were typed and not yet turned into chips. */
-export function resolveRecipients(fields: ComposerFields): ResolvedRecipients {
-  const to = parseRecipients(fields.toText);
-  const cc = parseRecipients(fields.ccText);
-  const bcc = parseRecipients(fields.bccText);
-  // A chip can hold something that is not an address (it is shown in red); it never gets sent to.
-  const bad = (list: readonly Contact[]) => list.filter((contact) => !isValidAddress(contact.email));
-  const good = (list: readonly Contact[]) => list.filter((contact) => isValidAddress(contact.email));
-  return {
-    to: uniqueContacts([...good(fields.to), ...to.contacts]),
-    cc: uniqueContacts([...good(fields.cc), ...cc.contacts]),
-    bcc: uniqueContacts([...good(fields.bcc), ...bcc.contacts]),
-    invalid: [
-      ...bad(fields.to).map((contact) => contact.email),
-      ...to.invalid,
-      ...bad(fields.cc).map((contact) => contact.email),
-      ...cc.invalid,
-      ...bad(fields.bcc).map((contact) => contact.email),
-      ...bcc.invalid,
-    ],
-  };
 }
 
 /** What stops this message from being sent as it is, in the words shown to the user; null if nothing does. */

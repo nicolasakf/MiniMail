@@ -71,6 +71,20 @@ describe("buildRows", () => {
     event(NOW - EVENT_RETENTION_MS - HOUR, { title: "Too old", level: "error" }),
   ];
 
+  it("keeps only the events holding every word searched, in any case and order", () => {
+    const found = [
+      event(NOW - HOUR, { title: "Sync failed", detail: "Timeout on imap.example.com", area: "sync" }),
+      event(NOW - 2 * HOUR, { title: "Move failed", context: "Invoice from Dana", area: "move", level: "action" }),
+    ];
+    const titles = (search: string) => buildRows(found, false, NOW, search).flatMap((row) => (row.kind === "event" ? [row.event.title] : []));
+    expect(titles("")).toEqual(["Sync failed", "Move failed"]);
+    expect(titles("TIMEOUT imap")).toEqual(["Sync failed"]);
+    expect(titles("dana invoice")).toEqual(["Move failed"]);
+    expect(titles("failed")).toHaveLength(2);
+    expect(titles("nothing like this")).toEqual([]);
+    expect(buildRows(found, false, NOW, "nothing like this")).toEqual([]); // no day heading is left alone
+  });
+
   it("shows only errors when asked, with a heading per day", () => {
     const rows = buildRows(events, true, NOW);
     expect(rows.map((row) => (row.kind === "day" ? `# ${row.label}` : row.event.title))).toEqual(["# Today", "A", "# Yesterday", "C"]);

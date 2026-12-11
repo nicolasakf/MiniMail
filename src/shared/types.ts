@@ -175,6 +175,8 @@ export interface SortEstimateRequest extends SortOptions {
 export interface SaveCategoriesOptions {
   /** "none" files them under no category; omitted sends them back to the classifier. */
   orphans?: "none";
+  /** Refuse a CLI change or Undo if the list was edited while the command was in flight. */
+  expected?: Category[];
 }
 
 export interface SortAccountProgress {
@@ -316,6 +318,8 @@ export interface Invitation {
 
 export interface MessageDetail extends MessageSummary {
   cc: Contact[];
+  /** Only read from the account's Drafts folder so the composer can keep its recipients. */
+  bcc?: Contact[];
   replyTo: Contact | null;
   /** RFC 5322 Message-ID, used to thread replies. */
   messageId: string | null;
@@ -366,6 +370,8 @@ export interface DraftAttachment {
   contentBase64: string;
   /** Present for an inline image referenced by the HTML body. */
   contentId?: string;
+  /** Absent in older drafts, whose attachment origin is unknown. */
+  addedViaCli?: boolean;
 }
 
 /** Largest total size of the files attached to one message. */

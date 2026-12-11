@@ -49,7 +49,7 @@ describe("draftToSend", () => {
 
 describe("draftDigest", () => {
   it("is the same for the same draft, whatever else about the record changed", () => {
-    expect(draftDigest(saved())).toBe(draftDigest(saved({ savedAt: "2027-01-01T00:00:00.000Z", pendingText: { to: "x", cc: "", bcc: "" } })));
+    expect(draftDigest(saved())).toBe(draftDigest(saved({ savedAt: "2027-01-01T00:00:00.000Z" })));
   });
 
   it("changes with anything that goes out: a recipient (a hidden copy too), the subject, the text, a file", () => {

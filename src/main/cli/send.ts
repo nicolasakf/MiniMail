@@ -2,20 +2,29 @@ import { createHash } from "node:crypto";
 
 import { composeText } from "@shared/compose-text";
 import { composeForward } from "@shared/forward";
+import { resolveRecipients } from "@shared/recipients";
+import type { PreparedDraftBody } from "@shared/cli-page";
 import type { Draft, SavedDraft } from "@shared/types";
 
+export function draftRecipients(saved: SavedDraft) {
+  const { to, cc, bcc } = saved.pendingText;
+  return resolveRecipients({ ...saved, toText: to, ccText: cc, bccText: bcc });
+}
+
 /** The message a saved draft turns into when it goes out: the same text the composer would send. */
-export function draftToSend(saved: SavedDraft): Draft {
-  const forward = saved.forwarded ? composeForward(saved.body, undefined, saved.forwarded) : null;
-  const files = [...(saved.attachments ?? []), ...(forward?.inline ?? [])];
+export function draftToSend(saved: SavedDraft, rich?: PreparedDraftBody): Draft {
+  const { to, cc, bcc } = draftRecipients(saved);
+  const forward = saved.forwarded ? composeForward(saved.body, rich?.html, saved.forwarded) : null;
+  const html = forward?.html ?? rich?.html;
+  const files = [...(saved.attachments ?? []), ...(rich?.inline ?? []), ...(forward?.inline ?? [])];
   return {
     accountId: saved.accountId,
-    to: saved.to,
-    cc: saved.cc,
-    bcc: saved.bcc,
+    to,
+    cc,
+    bcc,
     subject: saved.subject.trim() || "(no subject)",
     text: forward?.text ?? composeText(saved.body, saved.quoted),
-    ...(forward ? { html: forward.html } : {}),
+    ...(html !== undefined ? { html } : {}),
     ...(files.length > 0 ? { attachments: files } : {}),
     ...(saved.inReplyTo ? { inReplyTo: saved.inReplyTo } : {}),
   };
@@ -28,19 +37,27 @@ export function draftToSend(saved: SavedDraft): Draft {
  */
 export function draftDigest(saved: SavedDraft): string {
   const hash = createHash("sha256");
+  const { to, cc, bcc, invalid } = draftRecipients(saved);
+  const addresses = (contacts: typeof to) => contacts.map(({ email, name }) => [email.toLowerCase(), name]);
   hash.update(
     JSON.stringify({
       accountId: saved.accountId,
-      to: saved.to.map((contact) => contact.email.toLowerCase()),
-      cc: saved.cc.map((contact) => contact.email.toLowerCase()),
-      bcc: saved.bcc.map((contact) => contact.email.toLowerCase()),
+      to: addresses(to),
+      cc: addresses(cc),
+      bcc: addresses(bcc),
+      invalid,
       subject: saved.subject,
       body: saved.body,
       quoted: saved.quoted ?? "",
       bodyHtml: saved.bodyHtml ?? "",
       forwarded: saved.forwarded ? [saved.forwarded.header, saved.forwarded.html, saved.forwarded.text] : null,
-      inReplyTo: saved.inReplyTo?.messageId ?? "",
-      files: (saved.attachments ?? []).map((file) => [file.filename, createHash("sha256").update(file.contentBase64).digest("hex")]),
+      inReplyTo: saved.inReplyTo,
+      sendAt: saved.sendAt,
+      serverMessageId: saved.serverMessageId,
+      files: (saved.attachments ?? []).map((file) => [
+        file.filename, file.contentType, file.contentId, file.addedViaCli,
+        createHash("sha256").update(file.contentBase64).digest("hex"),
+      ]),
     }),
   );
   return hash.digest("hex");

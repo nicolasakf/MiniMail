@@ -21,7 +21,7 @@ import { migrate } from "../migrate";
 import type { SettingsSection } from "../settings-file";
 
 /** The version of the `cli` section of `settings.json`. */
-const CLI_SETTINGS_VERSION = 4;
+const CLI_SETTINGS_VERSION = 5;
 
 /**
  * Version 2 added how each command that cannot be undone behaves (`ask`) and the recipients that may be
@@ -44,6 +44,10 @@ const STEPS = {
   3: (payload: unknown): unknown => {
     const saved = payload as { ask?: Record<string, unknown> };
     return { ...saved, trustedSenders: [], ask: { ...(typeof saved.ask === "object" && saved.ask !== null ? saved.ask : {}), code: "off", delete: "ask", "save-attachment": "ask" } };
+  },
+  4: (payload: unknown): unknown => {
+    const saved = payload as { ask?: Record<string, unknown> };
+    return { ...saved, ask: { ...(typeof saved.ask === "object" && saved.ask !== null ? saved.ask : {}), "categories delete": "ask" } };
   },
 } as const;
 
@@ -114,7 +118,8 @@ function clean(settings: CliSettings): CliSettings {
  * What the person allowed the CLI to do, kept in the `cli` section of `settings.json` (no mail data and
  * no secrets). A section that is missing, which is every file written before the CLI existed, means
  * the defaults: off. An older section is upgraded step by step when it is read (version 1 to 2 adds the
- * ask-first choices, 2 to 3 the link for the terminal, 3 to 4 the choices about sign-in codes and deleting). A section saved by a newer version of the app is left as it is: the defaults are
+ * ask-first choices, 2 to 3 the link for the terminal, 3 to 4 the choices about sign-in codes and deleting,
+ * 4 to 5 category deletion). A section saved by a newer version of the app is left as it is: the defaults are
  * used, and changes are refused instead of overwriting it.
  */
 export class CliSettingsStore {

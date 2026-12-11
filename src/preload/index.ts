@@ -49,7 +49,7 @@ const api: MiniMailApi = {
       return () => ipcRenderer.removeListener(IPC.mailHistoryChanged, handler);
     },
     unsubscribe: (ids) => invoke(IPC.mailUnsubscribe, ids),
-    send: (draft) => invoke(IPC.mailSend, draft),
+    send: (draft, source) => invoke(IPC.mailSend, draft, source),
     contacts: () => invoke(IPC.mailContacts),
     openAttachment: (messageId, attachmentId) => invoke(IPC.mailOpenAttachment, messageId, attachmentId),
     saveAttachment: (messageId, attachmentId) => invoke(IPC.mailSaveAttachment, messageId, attachmentId),
@@ -130,8 +130,8 @@ const api: MiniMailApi = {
       return () => ipcRenderer.removeListener(IPC.draftsChanged, handler);
     },
     list: () => invoke(IPC.draftsList),
-    save: (draft) => invoke(IPC.draftsSave, draft),
-    remove: (id) => invoke(IPC.draftsDelete, id),
+    save: (draft, expected) => invoke(IPC.draftsSave, draft, expected),
+    remove: (id, expected) => invoke(IPC.draftsDelete, id, expected),
   },
   prefs: {
     get: () => invoke(IPC.prefsGet),

@@ -44,13 +44,20 @@ export function setBlocked(kind: BlockKind, values: readonly string[], blocked: 
 
 /**
  * The addresses and domains a Block command on these conversations would act on: their newest
- * sender. The user's own addresses and domains are left out, so nobody blocks themselves.
+ * sender, or the recipients of the newest message when the user wrote it (Sent). The user's own
+ * addresses and domains are left out, so nobody blocks themselves.
  */
 export function blockTargets(
   threads: readonly Pick<Thread, "latest">[],
   own: readonly string[],
 ): { senders: string[]; domains: string[] } {
-  return emailTargets(threads.map(({ latest }) => latest.from.email), own);
+  const mine = new Set(own.map(blockKey));
+  return emailTargets(
+    threads.flatMap(({ latest }) =>
+      mine.has(blockKey(latest.from.email)) && latest.to.length > 0 ? latest.to.map((contact) => contact.email) : [latest.from.email],
+    ),
+    own,
+  );
 }
 
 /** The addresses and domains of these addresses, the user's own left out. */
