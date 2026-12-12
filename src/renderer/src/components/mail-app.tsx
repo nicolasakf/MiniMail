@@ -39,6 +39,7 @@ import { ScheduledMail } from "@/components/mail/scheduled-mail";
 import { categoryMenuIcon } from "@/components/mail/category-icon";
 import { ItemMenu, type MenuEntry } from "@/components/mail/item-menu";
 import { MentionButton, mentionEntry } from "@/components/mail/mention-button";
+import { mentionThreads } from "@/lib/mention";
 import { useMention } from "@/hooks/use-mention";
 import { PriorityChip } from "@/components/mail/priority-card";
 import { DrillHeader, FOCUS_SEARCH_EVENT, GroupHeader, ListHeader, VIEWS, type MailView } from "@/components/mail/list-header";
@@ -2071,7 +2072,7 @@ export function MailApp() {
       }
       // Mention to AI follows Merge and Split, in Sent too but not in Drafts. A menu opened on a row inside a multi-selection acts on the whole selection.
       if (listFolder !== "drafts") {
-        entries.push(mentionEntry(mentionState, checked.has(thread.id) && checked.size > 1 ? threads.filter((t) => checked.has(t.id)) : [thread]));
+        entries.push(mentionEntry(mentionState, checked.has(thread.id) && checked.size > 1 ? threads.filter((t) => checked.has(t.id)) : [thread], shortcutHint(shortcuts.openInApp)));
       }
       // Spam, trash and delete go last, set apart from the everyday commands; Block follows Spam.
       const danger = actions.filter((a) => isDanger(a.action)).map(actionEntry);
@@ -2517,6 +2518,14 @@ export function MailApp() {
         case "menu":
           openMenuForSelection();
           break;
+        case "openInApp": {
+          // The same command as the Mention button's face: the app used last, on the selection or the open
+          // conversation. Greyed out there means nothing here (and not in Drafts).
+          if (event.repeat || !mentionState.ready || !mentionState.face || targetFolder === "drafts") break;
+          const mentioned = bulk ? threads.filter((thread) => checked.has(thread.id)) : target ? [target] : [];
+          if (mentioned.length > 0) void mentionThreads(mentioned, mentionState.face);
+          break;
+        }
         default:
           return;
       }
@@ -2550,6 +2559,7 @@ export function MailApp() {
     selectAll,
     openGroup,
     openMenuForSelection,
+    mentionState,
     openThread,
     fullOpen,
     paneThread,

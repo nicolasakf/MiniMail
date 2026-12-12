@@ -44,7 +44,7 @@ opens the app used last, the arrow lists the installed apps, and choosing one op
 shared by the email view's toolbar and the bulk bar; the context menu has one entry, "Open in <app used last>", with every app by name in a sub-menu, `mentionEntry`).
 It comes after Unsubscribe, Merge and Split, before the divider; it is offered in Sent, not in Drafts. On purpose it has **no
 CLI command** (an agent mentioning mail to itself makes no sense), **no Undo** (nothing in the mail changes) and **no Settings
-page**: the last app used is the whole choice (`UiPrefs.mentionApp`).
+page**: the last app used is the whole choice (`UiPrefs.mentionApp`). **⌘L** (`openInApp`, "Open in last used app", rebindable like the others) does what the face does, on the selection or the open conversation (the key handler in `mail-app.tsx`); it shows as the hint on the face's tooltip and on the context menu entry.
 
 **Priority mail always notifies.** A new unread message whose conversation, sender or domain is on the priority list
 (`isPriorityMessage`, blocked senders excluded) notifies despite muted conversations, muted senders and the category

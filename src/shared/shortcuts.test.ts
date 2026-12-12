@@ -32,6 +32,17 @@ describe("the default shortcuts", () => {
     expect(shortcutHint(DEFAULT_SHORTCUTS.spam)).toBe("S S");
   });
 
+  it("opens the app used last with ⌘L", () => {
+    expect(shortcutHint(DEFAULT_SHORTCUTS.openInApp)).toBe("⌘L");
+    expect(commandForPress(DEFAULT_SHORTCUTS, shortcutOfPress(press("l", { metaKey: true }), true))).toBe("openInApp");
+  });
+
+  it("leaves it without a key when the person already gave ⌘L to something else", () => {
+    const shortcuts = resolveShortcuts({ search: { key: "l", mod: true } });
+    expect(shortcuts.search).toEqual({ key: "l", mod: true });
+    expect(shortcuts.openInApp).toBeNull();
+  });
+
   it("gives no key two commands, and none a fixed key", () => {
     SHORTCUT_COMMANDS.forEach((command, index) => {
       expect(isAssignable(command.default), command.id).toBe(true);

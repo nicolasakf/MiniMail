@@ -47,6 +47,7 @@ const COMMANDS = [
   { id: "unreadOnly", group: "app", label: "Show unread only", default: { key: "u", mod: true } },
   { id: "markAllRead", group: "app", label: "Mark all as read", default: { key: "u", mod: true, shift: true } },
   { id: "settings", group: "app", label: "Settings", default: { key: ",", mod: true } },
+  { id: "openInApp", group: "app", label: "Open in last used app", default: { key: "l", mod: true } },
 ] as const satisfies readonly { id: string; group: ShortcutGroup; label: string; default: Shortcut; confirmable?: boolean }[];
 
 export type ShortcutId = (typeof COMMANDS)[number]["id"];
