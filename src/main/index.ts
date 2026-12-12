@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { promises as dns } from "node:dns";
 
-import { app, BrowserWindow, dialog, net, Notification, powerMonitor, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, Menu, MenuItem, net, Notification, powerMonitor, safeStorage, shell } from "electron";
 import { autoUpdater } from "electron-updater";
 
 import { cliCommandAllowed } from "@shared/cli";
@@ -34,6 +34,7 @@ import { InvitationAnswers } from "./invitation-answers";
 import { checkCodeModel, createCodeFallback } from "./code-fallback";
 import { Completer } from "./completion";
 import { Categorizer } from "./categorizer";
+import { extractVerificationCode, VERIFICATION_CATEGORY_ID } from "@shared/verification-code";
 import { VerificationCodes } from "./verification-codes";
 import { AiKeyStore, CategoryStore } from "./category-store";
 import { ClassificationTable } from "./classification-table";
@@ -74,6 +75,7 @@ import { RowStore } from "./row-store";
 import { OfflineSettingsStore } from "./offline-settings";
 import { MailService } from "./service";
 import { UpdateSettingsStore } from "./update-settings";
+import { isUpdateBusy, type UpdateState } from "@shared/updates";
 import { Updater } from "./updater";
 import { AccountStore } from "./store";
 
@@ -152,6 +154,8 @@ let delivery: ComposeDelivery | null = null;
 let notifier: Notifier | null = null;
 let attachmentFiles: AttachmentFiles | null = null;
 let updater: Updater | null = null;
+/** Brings the "Check for Updates…" menu item in step with the update state. */
+let refreshUpdateMenu: (() => void) | null = null;
 /** The bundle id of the packaged app (`appId` in electron-builder.yml). */
 const MAC_BUNDLE_ID = "com.nicolasakf.minimail";
 
@@ -346,11 +350,21 @@ function showMainWindow(): void {
 }
 
 /** Shows new mail as a toast in the window; false when there is no page to show it in. */
-function showToast({ title, body, open }: { title: string; body: string; open?: OpenConversationRequest }): boolean {
+function showToast({
+  title,
+  body,
+  open,
+  code,
+}: {
+  title: string;
+  body: string;
+  open?: OpenConversationRequest;
+  code?: string;
+}): boolean {
   const window = mainWindow;
   if (!window || window.isDestroyed() || window.webContents.isLoading()) return false;
   recordInfo("notifications", "Showed a toast", "", { context: `${title} — ${body}` });
-  window.webContents.send(IPC.notificationsToast, { title, body, ...(open ? { open } : {}) });
+  window.webContents.send(IPC.notificationsToast, { title, body, ...(open ? { open } : {}), ...(code ? { code } : {}) });
   return true;
 }
 
@@ -368,6 +382,28 @@ function showInPage(channel: string, request: unknown): void {
 /** Opens a conversation in the window. */
 function openConversation(request: OpenConversationRequest): void {
   showInPage(IPC.mailOpenConversation, request);
+}
+
+/**
+ * Adds "Check for Updates…" under "About MiniMail" in the app menu (macOS). It asks the page to run the check, so the
+ * toasts are the ones of the buttons. Greyed out while a step is under way and in a development run.
+ */
+function addUpdateMenuItem(state: () => UpdateState): () => void {
+  if (process.platform !== "darwin") return () => {};
+  const menu =
+    Menu.getApplicationMenu() ??
+    Menu.buildFromTemplate([{ role: "appMenu" }, { role: "fileMenu" }, { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" }]);
+  const item = new MenuItem({
+    id: "check-for-updates",
+    label: "Check for Updates…",
+    click: () => showInPage(IPC.updatesCheckRequested, undefined),
+  });
+  menu.items[0]?.submenu?.insert(1, item);
+  Menu.setApplicationMenu(menu);
+  return () => {
+    const current = state();
+    item.enabled = current.status !== "unsupported" && !isUpdateBusy(current.status);
+  };
 }
 
 /** The temporary lists the CLI opened; the stored mail's search reads them for `view:`. */
@@ -398,7 +434,15 @@ function startPolling(): void {
   }, POLL_INTERVAL_MS);
 }
 
-app.setName("MiniMail");
+// Development-only isolated profile (e.g. `npm run dev:fresh`): keeps data, session, logs, Keychain item
+// and CLI files completely separate from the main installed MiniMail instance.
+const isolatedUserData = !app.isPackaged ? process.env["MINIMAIL_USER_DATA"]?.trim() || null : null;
+app.setName(isolatedUserData ? process.env["MINIMAIL_APP_NAME"]?.trim() || "MiniMail Sandbox" : "MiniMail");
+if (isolatedUserData) {
+  app.setPath("userData", isolatedUserData);
+  app.setPath("sessionData", join(isolatedUserData, "session"));
+  app.setPath("logs", join(isolatedUserData, "logs"));
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -503,7 +547,7 @@ if (!app.requestSingleInstanceLock()) {
     history.onRunEnd = () => categorizer.resume(true);
     service.onRowsChanged = () => mainWindow?.webContents.send(IPC.mailHistoryChanged, history!.state());
     attachmentFiles = new AttachmentFiles({
-      tempRoot: join(app.getPath("temp"), "minimail-attachments"),
+      tempRoot: isolatedUserData ? join(isolatedUserData, "temp-attachments") : join(app.getPath("temp"), "minimail-attachments"),
       openPath: (path) => shell.openPath(path),
       showInFolder: (path) => shell.showItemInFolder(path),
       chooseSavePath: async (suggestedName) => {
@@ -558,6 +602,12 @@ if (!app.requestSingleInstanceLock()) {
       setBadge: setDockBadge,
       show: showNotification,
       toast: showToast,
+      code: async (message) => {
+        if (message.categoryId === VERIFICATION_CATEGORY_ID) {
+          return (await codes.get([message.id]))[message.id] ?? null;
+        }
+        return extractVerificationCode({ subject: message.subject, text: message.snippet });
+      },
     });
     const drafts = new DraftStore(join(userData, "drafts.json"), safeStorage);
     delivery = new ComposeDelivery(
@@ -700,7 +750,7 @@ if (!app.requestSingleInstanceLock()) {
       store: cliSettings,
       server: cliServer,
       paths,
-      home: homedir(),
+      home: isolatedUserData ? join(isolatedUserData, "home") : homedir(),
       executable: process.execPath,
       appBundle: appBundleOf(process.execPath, app.isPackaged),
       // Messages that wait are taken back once the CLI may no longer send.
@@ -714,8 +764,13 @@ if (!app.requestSingleInstanceLock()) {
       currentVersion: app.getVersion(),
       supported: app.isPackaged,
       settings: new UpdateSettingsStore(settings.section("updates")),
-      onChange: (state) => mainWindow?.webContents.send(IPC.updatesChanged, state),
+      onChange: (state) => {
+        mainWindow?.webContents.send(IPC.updatesChanged, state);
+        refreshUpdateMenu?.();
+      },
     });
+    refreshUpdateMenu = addUpdateMenuItem(() => updater!.state());
+    refreshUpdateMenu();
     registerIpc({
       service,
       attachmentFiles,

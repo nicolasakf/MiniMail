@@ -129,7 +129,7 @@ export function SettingsSegmentedField<T extends string>({
       className={compact ? "shrink-0" : "w-full"}
     >
       <TabsList
-        className={cn("h-9", compact ? "inline-grid grid-flow-col auto-cols-fr" : "grid w-full")}
+        className={cn("h-9 content-center", compact ? "inline-grid grid-flow-col auto-cols-fr" : "grid w-full")}
         style={compact ? undefined : { gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
       >
         {options.map((option) => (

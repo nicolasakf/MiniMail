@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import { MENTION_APP_IDS, MENTION_LINK_BUDGET, mentionFit, mentionLink, mentionPrompt, openInLabel, parseMentionApp } from "./mention";
+import {
+  MENTION_APP_IDS,
+  MENTION_LINK_BUDGET,
+  mentionFit,
+  mentionLink,
+  mentionPrompt,
+  mentionSearchFits,
+  mentionSearchPrompt,
+  openInLabel,
+  parseMentionApp,
+  searchInLabel,
+} from "./mention";
 
 describe("mentionPrompt", () => {
   it("is the command and the quoted ids, nothing else", () => {
@@ -52,6 +63,25 @@ describe("mentionFit", () => {
 describe("openInLabel", () => {
   it("names the app the click opens", () => {
     expect(openInLabel("Cursor")).toBe("Open in Cursor");
+  });
+});
+
+describe("searchInLabel", () => {
+  it("names the app the search runs with", () => {
+    expect(searchInLabel("Claude")).toBe("Search with Claude");
+  });
+});
+
+describe("mentionSearchPrompt", () => {
+  it("starts with the skill command, keeps the person's query and asks for minimail view", () => {
+    expect(mentionSearchPrompt("  emails from Mark Vasu  ")).toBe(
+      "/minimail Search my mail for: emails from Mark Vasu. Show the matching conversations in MiniMail with `minimail view`.",
+    );
+  });
+
+  it("checks whether a query fits in the link budget", () => {
+    expect(mentionSearchFits("emails from Mark Vasu")).toBe(true);
+    expect(mentionSearchFits("a".repeat(MENTION_LINK_BUDGET))).toBe(false);
   });
 });
 

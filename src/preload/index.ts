@@ -176,6 +176,11 @@ const api: MiniMailApi = {
       ipcRenderer.on(IPC.updatesChanged, handler);
       return () => ipcRenderer.removeListener(IPC.updatesChanged, handler);
     },
+    onCheckRequested: (listener) => {
+      const handler = () => listener();
+      ipcRenderer.on(IPC.updatesCheckRequested, handler);
+      return () => ipcRenderer.removeListener(IPC.updatesCheckRequested, handler);
+    },
   },
   cli: {
     get: () => invoke(IPC.cliGet),
@@ -209,6 +214,7 @@ const api: MiniMailApi = {
   mention: {
     apps: () => invoke(IPC.mentionApps),
     open: (app, messageIds) => invoke(IPC.mentionOpen, { app, messageIds }),
+    search: (app, query) => invoke(IPC.mentionSearch, { app, query }),
   },
   system: {
     openExternal: (url) => invoke(IPC.openExternal, url),

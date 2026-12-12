@@ -14,7 +14,7 @@ import { useIsMac } from "@/hooks/use-platform";
 import { useShortcutHints } from "@/hooks/use-shortcut-hints";
 import { useShortcuts } from "@/hooks/use-shortcuts";
 import { useUpdateState } from "@/hooks/use-update-state";
-import { FOLDER_TITLES } from "@/lib/format";
+import { FOLDER_TITLES, historyLabel } from "@/lib/format";
 import { runUpdateStep } from "@/lib/updates";
 import { cn } from "@/lib/utils";
 
@@ -187,21 +187,6 @@ function AccountSyncList({
       })}
     </ul>
   );
-}
-
-/** "Downloading older mail: 1,200 of 8,000", over every account that is; previews are counted apart. */
-function historyLabel(history: HistoryState["accounts"]): string {
-  const count = (what: string, accounts: HistoryState["accounts"]) => {
-    if (accounts.length === 0) return [];
-    const done = accounts.reduce((sum, account) => sum + account.done, 0);
-    const total = accounts.reduce((sum, account) => sum + account.total, 0);
-    return [`${what}: ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`];
-  };
-  return [
-    ...count("Downloading mail from other folders", history.filter((account) => account.folders)),
-    ...count("Downloading older mail", history.filter((account) => !account.previews && !account.folders)),
-    ...count("Downloading previews of older mail", history.filter((account) => account.previews)),
-  ].join(". ");
 }
 
 function storedSortLabel({ done, total }: { done: number; total: number }): string {

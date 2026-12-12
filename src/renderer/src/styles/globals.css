@@ -78,6 +78,15 @@ body,
   max-width: 22rem;
 }
 
+.toaster [data-sonner-toast].mail-toast.mail-toast-code {
+  max-width: 28rem;
+}
+
+.toaster [data-sonner-toast].mail-toast [data-button] {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .toaster [data-sonner-toast].mail-toast [data-content] {
   min-width: 0;
   overflow-wrap: anywhere;

@@ -45,11 +45,11 @@ export interface MentionState {
   note?: string;
 }
 
-/** The state of "Mention to AI", the same in every place it is offered. */
-export function useMention(): MentionState {
+/** The state of "Mention to AI" (or "Search with AI"), the same in every place it is offered. */
+export function useMention(command: "thread" | "search" = "thread"): MentionState {
   const apps = useSyncExternalStore(subscribe, () => installed);
   const last = useSyncExternalStore(subscribeLast, () => savedPref("mentionApp"));
-  const cli = useCliCommandAllowed("thread");
+  const cli = useCliCommandAllowed(command);
   useEffect(() => {
     load();
     // An app installed while MiniMail is open shows when the window is next in front.
@@ -61,7 +61,11 @@ export function useMention(): MentionState {
   const face = list.find((app) => app.id === last) ?? list[0] ?? null;
   const ready = cli === true && face !== null;
   let note: string | undefined;
-  if (cli === false) note = "Turn on the CLI in Settings so the agent can read the conversation.";
-  else if (apps !== null && apps.length === 0) note = "Install Claude, Codex or Cursor to use this.";
+  if (cli === false) {
+    note =
+      command === "search"
+        ? "Turn on the CLI in Settings so the agent can search your mail."
+        : "Turn on the CLI in Settings so the agent can read the conversation.";
+  } else if (apps !== null && apps.length === 0) note = "Install Claude, ChatGPT or Cursor to use this.";
   return { apps: list, face, ready, ...(note ? { note } : {}) };
 }

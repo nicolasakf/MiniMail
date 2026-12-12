@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { FOLDER_TITLES } from "@/lib/format";
 
+import { MentionSearchButton } from "./mention-button";
+
 /** First-run screen shown until at least one account is connected. */
 export function NoAccounts({ onAdd, demo }: { onAdd: () => void; demo: boolean }) {
   return (
@@ -71,17 +73,21 @@ function EmptyMessage({
   folder,
   query,
   unreadOnly = false,
+  downloading = null,
 }: {
   /** Null for a list that is not a folder (the mail behind a Dashboard click). */
   folder: MailFolder | null;
   query: string;
   unreadOnly?: boolean;
+  /** Non-null while mail for this view is still downloading; text gives progress when known. */
+  downloading?: string | null;
 }) {
   if (query) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
         <Search className="size-8 text-muted-foreground" />
         <p className="text-sm text-muted-foreground">No mail matches “{query}”.</p>
+        <MentionSearchButton query={query} placement="empty" />
       </div>
     );
   }
@@ -91,6 +97,17 @@ function EmptyMessage({
         <CircleCheck className="size-10 text-muted-foreground" />
         <p className="text-sm font-medium">No unread mail</p>
         <p className="text-xs text-muted-foreground">Turn off the unread filter to see everything.</p>
+      </div>
+    );
+  }
+  if (downloading !== null) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
+        <Loader2 className="size-8 animate-spin text-muted-foreground" />
+        <p className="text-sm font-medium">Downloading your mail</p>
+        <p className="text-xs text-muted-foreground">
+          {downloading || "Your messages will appear here as they arrive."}
+        </p>
       </div>
     );
   }

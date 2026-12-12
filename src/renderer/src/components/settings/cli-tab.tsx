@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 
-import { X } from "lucide-react";
+import { Check, X } from "lucide-react";
 
 import {
   CLI_COMMANDS,
@@ -85,6 +85,81 @@ export function CliAllowField({ id, state, update }: { id: string; state: CliSta
         </div>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/**
+ * Persistent status and switches for the agent skill files (`~/.claude/skills` and `~/.agents/skills`),
+ * so the person can see which agents have the skill installed and toggle each target at any time.
+ */
+export function CliSkillsSection({
+  state,
+  update,
+  compact = false,
+}: {
+  state: CliState;
+  update: Change;
+  /** Compact mode for the setup guide (omits the section heading). */
+  compact?: boolean;
+}) {
+  const { settings, skills } = state;
+  const toggle = (id: SkillTargetId, on: boolean) =>
+    void update((current) => ({
+      ...current,
+      skillTargets: on
+        ? current.skillTargets.includes(id)
+          ? current.skillTargets
+          : [...current.skillTargets, id]
+        : current.skillTargets.filter((target) => target !== id),
+    }));
+
+  return (
+    <section className="space-y-2">
+      {!compact && (
+        <div className="space-y-0.5">
+          <SettingsSectionTitle title="Agent skills" />
+          <p className="text-xs text-muted-foreground">
+            Skill files teach coding agents to use <code className="font-mono">minimail</code>. Standard Claude Desktop chat cannot run local commands.
+          </p>
+        </div>
+      )}
+      <div className="[&>*+*]:edge-t">
+        {skills.map((skill) => {
+          const wanted = settings.skillTargets.includes(skill.id);
+          const conflict = settings.enabled && wanted && !skill.installed;
+          return (
+            <div key={skill.id} className="flex items-center justify-between gap-4 py-2">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-sm font-medium">{skill.label}</p>
+                <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+                  <code className="font-mono">{skill.folder}</code>
+                  <span aria-hidden>·</span>
+                  {skill.installed ? (
+                    <span className="inline-flex items-center gap-1 text-foreground">
+                      <Check className="size-3 text-success" />
+                      Installed
+                    </span>
+                  ) : conflict ? (
+                    <span role="alert" className="text-destructive">
+                      Not installed (a file of your own may already be there)
+                    </span>
+                  ) : skill.detected ? (
+                    <span>Detected, not installed</span>
+                  ) : (
+                    <span>Not installed</span>
+                  )}
+                </p>
+              </div>
+              <Switch
+                aria-label={`Install skill for ${skill.label}`}
+                checked={wanted}
+                onCheckedChange={(on) => toggle(skill.id, on)}
+              />
+            </div>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
@@ -491,6 +566,8 @@ export function CliTab() {
             The link was not added. The Log says why (a file of your own may already be there).
           </p>
         )}
+        <Separator />
+        <CliSkillsSection state={state} update={update} />
         <Separator />
         {CLI_GROUPS.map((group) => (
           <Group key={group.id} group={group} settings={settings} update={update} />

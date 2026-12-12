@@ -5,7 +5,7 @@ import { Check, ChevronRight, CircleAlert, TriangleAlert } from "lucide-react";
 import type { Account, AiStatus, Category, CategoryState } from "@shared/types";
 
 import { Button } from "@/components/ui/button";
-import { CliAllowField } from "@/components/settings/cli-tab";
+import { CliAllowField, CliSkillsSection } from "@/components/settings/cli-tab";
 import { SettingsSwitchField } from "@/components/settings/fields";
 import { OlderMailField } from "@/components/settings/older-mail-field";
 import { SystemNotificationsNote } from "@/components/settings/system-notifications-note";
@@ -175,6 +175,11 @@ function AgentStep() {
         <p className="corner-squircle rounded-xl shadow-pressed px-3 py-2 text-xs text-muted-foreground">Browser demo: nothing is installed on this computer.</p>
       )}
       <CliAllowField id="onboarding-cli" state={state} update={update} />
+      {state?.settings.enabled && (
+        <div className="corner-squircle plate-2 rounded-2xl px-3.5 py-2">
+          <CliSkillsSection state={state} update={update} compact />
+        </div>
+      )}
       <p className="text-xs text-muted-foreground">Everything about it is in Settings, under CLI.</p>
     </div>
   );

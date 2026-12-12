@@ -47,6 +47,7 @@ import {
   uiPrefsPatchSchema,
   cliSettingsSchema,
   mentionRequestSchema,
+  mentionSearchRequestSchema,
   pageReplySchema,
 } from "@shared/schemas";
 import { MOVE_DESTINATION } from "@shared/threads";
@@ -419,6 +420,10 @@ export function registerIpc(options: {
   handle(IPC.mentionOpen, (request: unknown) => {
     const { app, messageIds } = mentionRequestSchema.parse(request);
     return mention.open(app, messageIds);
+  });
+  handle(IPC.mentionSearch, (request: unknown) => {
+    const { app, query } = mentionSearchRequestSchema.parse(request);
+    return mention.search(app, query);
   });
 
   handle(IPC.eventsList, () => journal.list());

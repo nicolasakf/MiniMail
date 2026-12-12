@@ -24,3 +24,20 @@ export async function mentionThreads(threads: readonly Thread[], app: MentionApp
   savePref("mentionApp", app.id);
   recordAction("mention", `Mentioned ${ids.length === 1 ? "a conversation" : `${ids.length} conversations`} in ${app.label}`, "", { context: subjectsOf(threads) });
 }
+
+/**
+ * "Search with AI": opens the app with a prompt asking it to search for the person's typed query through the CLI
+ * and show the matching conversations in MiniMail via `minimail view`. Shares the last-used app with Mention.
+ */
+export async function mentionSearch(query: string, app: MentionApp): Promise<void> {
+  const trimmed = query.trim();
+  if (!trimmed) return;
+  try {
+    await api.mention.search(app.id, trimmed);
+  } catch (error) {
+    toast.error(`Could not open ${mentionAppLabel(app.id)}`, { description: error instanceof Error ? error.message : String(error) });
+    return;
+  }
+  savePref("mentionApp", app.id);
+  recordAction("mention", `Searched mail with ${app.label}`, "", { context: trimmed });
+}

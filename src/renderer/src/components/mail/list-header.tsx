@@ -43,6 +43,7 @@ import { cn } from "@/lib/utils";
 
 import { AccountMark } from "./account-mark";
 import { GroupTile } from "./group-row";
+import { MentionSearchButton } from "./mention-button";
 import { SearchBox } from "./search-box";
 
 /**
@@ -548,18 +549,21 @@ function HeaderActions({
         results={results}
       />
       {searchOpen ? (
-        <SearchBox
-          inputRef={searchRef}
-          query={query}
-          onQueryChange={onQueryChange}
-          onClose={() => {
-            onQueryChange("");
-            onSearchOpenChange(false);
-          }}
-          onEnterList={onEnterList}
-          categories={searchCategories}
-          accounts={searchAccounts}
-        />
+        <>
+          <SearchBox
+            inputRef={searchRef}
+            query={query}
+            onQueryChange={onQueryChange}
+            onClose={() => {
+              onQueryChange("");
+              onSearchOpenChange(false);
+            }}
+            onEnterList={onEnterList}
+            categories={searchCategories}
+            accounts={searchAccounts}
+          />
+          <MentionSearchButton query={query} placement="header" />
+        </>
       ) : (
         <>
           <HeaderIconButton

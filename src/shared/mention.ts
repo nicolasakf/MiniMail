@@ -6,11 +6,12 @@
  */
 
 export const MENTION_LABEL = "Mention to AI";
+export const MENTION_SEARCH_LABEL = "Search with AI";
 
 /** The apps that open with a prompt already typed in, each by the link its own code reads (nothing is typed into them). */
 export const MENTION_APPS = [
   { id: "claude", label: "Claude", scheme: "claude" },
-  { id: "codex", label: "Codex", scheme: "codex" },
+  { id: "codex", label: "ChatGPT", scheme: "codex" },
   { id: "cursor", label: "Cursor", scheme: "cursor" },
 ] as const;
 
@@ -33,6 +34,11 @@ export function openInLabel(appLabel: string): string {
   return `Open in ${appLabel}`;
 }
 
+/** What the search button and its menu items say: "Search with Cursor". */
+export function searchInLabel(appLabel: string): string {
+  return `Search with ${appLabel}`;
+}
+
 export function mentionAppLabel(id: MentionAppId): string {
   return MENTION_APPS.find((app) => app.id === id)?.label ?? id;
 }
@@ -47,6 +53,15 @@ const COMMAND = "/minimail thread";
 /** What is typed into the app: one command naming the conversations by the id of a message in each. */
 export function mentionPrompt(messageIds: readonly string[]): string {
   return `${COMMAND} ${messageIds.map(quoted).join(" ")}`;
+}
+
+/**
+ * What is typed into the app for an AI search: the person's own typed query (never mail text), asking the agent
+ * to search through the CLI and open the matching conversations back in MiniMail via `minimail view`.
+ */
+export function mentionSearchPrompt(query: string): string {
+  const clean = query.trim().replace(/\s+/g, " ");
+  return `/minimail Search my mail for: ${clean}. Show the matching conversations in MiniMail with \`minimail view\`.`;
 }
 
 /** The link that opens `app` with `prompt` typed in (it waits for the person; nothing is sent). */
@@ -79,4 +94,9 @@ export function mentionFit(messageIds: readonly string[]): number {
     fit += 1;
   }
   return fit;
+}
+
+/** Whether a search prompt fits in one link without being cut off by the receiving app. */
+export function mentionSearchFits(query: string): boolean {
+  return encodeURIComponent(mentionSearchPrompt(query)).length <= MENTION_LINK_BUDGET;
 }

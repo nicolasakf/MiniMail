@@ -1877,6 +1877,9 @@ export function createDemoApi(): MiniMailApi {
         return { status: "unsupported", currentVersion: "demo" };
       },
       async dismiss() {},
+      onCheckRequested() {
+        return () => {};
+      },
       async settings() {
         return { ...demoUpdates };
       },
@@ -1917,6 +1920,9 @@ export function createDemoApi(): MiniMailApi {
         return MENTION_APPS.map(({ id, label }) => ({ id, label }));
       },
       async open() {
+        return undefined;
+      },
+      async search() {
         return undefined;
       },
     },

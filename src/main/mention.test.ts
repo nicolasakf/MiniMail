@@ -37,7 +37,7 @@ describe("Mention.open", () => {
 
   it("refuses an app that is not installed, and opens nothing", async () => {
     const { service, open } = mention();
-    await expect(service.open("codex", ["a|inbox|1"])).rejects.toThrow("Codex is not installed");
+    await expect(service.open("codex", ["a|inbox|1"])).rejects.toThrow("ChatGPT is not installed");
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -45,6 +45,31 @@ describe("Mention.open", () => {
     const { service, open } = mention();
     const ids = Array.from({ length: 400 }, (_, n) => `0b5d7c1e-4f2a-4c1e-9d3b-1a2b3c4d5e6f|inbox|${n}`);
     await expect(service.open("claude", ids)).rejects.toThrow(/Too many conversations for one mention: \d+ fit in a link to Claude, 400 were selected/);
+    expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe("Mention.search", () => {
+  it("opens the app's link with the search prompt", async () => {
+    const { service, open } = mention();
+    await service.search("claude", "emails from Mark Vasu");
+    expect(open).toHaveBeenCalledOnce();
+    const url = new URL(open.mock.calls[0]![0]);
+    expect(url.protocol).toBe("claude:");
+    expect(url.searchParams.get("q")).toBe(
+      "/minimail Search my mail for: emails from Mark Vasu. Show the matching conversations in MiniMail with `minimail view`.",
+    );
+  });
+
+  it("refuses an app that is not installed, and opens nothing", async () => {
+    const { service, open } = mention();
+    await expect(service.search("codex", "invoices")).rejects.toThrow("ChatGPT is not installed");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("refuses a search that exceeds the link budget", async () => {
+    const { service, open } = mention();
+    await expect(service.search("cursor", "x".repeat(9500))).rejects.toThrow("That search is too long to open in Cursor.");
     expect(open).not.toHaveBeenCalled();
   });
 });

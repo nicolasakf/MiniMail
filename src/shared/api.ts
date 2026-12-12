@@ -267,6 +267,8 @@ export interface MiniMailApi {
     setSettings(settings: UpdateSettings): Promise<UpdateSettings>;
     /** The state changed (found a version, progress, done). Returns the way to stop listening. */
     onChanged(listener: (state: UpdateState) => void): () => void;
+    /** "Check for Updates…" in the app menu was chosen: the page runs the check and shows how it ended. */
+    onCheckRequested(listener: () => void): () => void;
   };
   cli: {
     /** What the CLI may do, whether it is running, and where its skill is installed. */
@@ -295,13 +297,18 @@ export interface MiniMailApi {
     onChanged(listener: (events: AppEvent[]) => void): () => void;
   };
   mention: {
-    /** The supported coding agents installed on this computer (Claude, Codex, Cursor), with their icons. */
+    /** The supported coding agents installed on this computer (Claude, ChatGPT, Cursor), with their icons. */
     apps(): Promise<MentionApp[]>;
     /**
      * Opens the app with a prompt typed in that points at the conversations of these messages; the person adds what
      * they want and sends it. Rejects, saying why, when the app is missing or too many conversations were given.
      */
     open(app: MentionAppId, messageIds: string[]): Promise<void>;
+    /**
+     * Opens the app with a prompt typed in that asks the agent to search mail for the person's typed query and
+     * show matching conversations in MiniMail with `minimail view`.
+     */
+    search(app: MentionAppId, query: string): Promise<void>;
   };
   system: {
     openExternal(url: string): Promise<void>;

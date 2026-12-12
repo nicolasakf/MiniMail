@@ -19,6 +19,8 @@ export interface ShownNotification {
   silent: boolean;
   /** The conversation to open when the notification is clicked; absent for a group or a sample. */
   open?: OpenConversationRequest;
+  /** A one-time sign-in code found in the message, for in-app toasts when full content is shown. */
+  code?: string;
 }
 
 export interface NotifierDeps {
@@ -41,6 +43,8 @@ export interface NotifierDeps {
   toast: (notification: ShownNotification) => boolean;
   /** Sets the Dock badge; 0 clears it. */
   setBadge: (count: number) => void;
+  /** Looks up a one-time sign-in code for an in-app toast when full content is shown. */
+  code?: (message: MessageSummary) => Promise<string | null>;
   now?: () => Date;
 }
 
@@ -219,8 +223,8 @@ export class Notifier {
       if (whenOpen === "toast") toasts.push(message);
       return whenOpen === "notification";
     });
-    if (toasts.length > 0) this.deliver(toasts, settings, (notification) => this.deps.toast(notification));
-    if (system.length > 0) this.deliver(system, settings);
+    if (toasts.length > 0) await this.deliver(toasts, settings, (notification) => this.deps.toast(notification));
+    if (system.length > 0) await this.deliver(system, settings);
   }
 
   /**
@@ -252,21 +256,40 @@ export class Notifier {
   }
 
   /** Shows the messages as system notifications, or through `present` when it is given and takes them. */
-  private deliver(
+  private async deliver(
     messages: MessageSummary[],
     settings: NotificationSettings,
     present?: (notification: ShownNotification) => boolean,
-  ): void {
+  ): Promise<void> {
     const show = (notification: ShownNotification): void => {
       if (!present?.(notification)) this.deps.show(notification);
     };
     const sounds = (batch: MessageSummary[]) =>
       batch.some((message) => settingsForAccount(settings, message.accountId).sound);
+    const codeFor = async (message: MessageSummary): Promise<string | null> => {
+      if (!present || !this.deps.code) return null;
+      if (settingsForAccount(settings, message.accountId).content !== "full") return null;
+      try {
+        return await this.deps.code(message);
+      } catch (error) {
+        reportError("notifications", "Could not read a verification code for a toast", error);
+        return null;
+      }
+    };
+    const showEach = async (batch: MessageSummary[]): Promise<void> => {
+      const codes = await Promise.all(batch.map(codeFor));
+      for (const [index, message] of batch.entries()) {
+        const code = codes[index];
+        show({
+          ...this.describe(message, settings),
+          silent: !sounds([message]),
+          ...(code ? { code } : {}),
+        });
+      }
+    };
     const grouped = settings.groupBursts ? messages.length >= BURST_SIZE : messages.length > MAX_INDIVIDUAL;
     if (!grouped) {
-      for (const message of messages) {
-        show({ ...this.describe(message, settings), silent: !sounds([message]) });
-      }
+      await showEach(messages);
       return;
     }
     const showBurst = (batch: MessageSummary[]) => {
@@ -283,9 +306,7 @@ export class Notifier {
       });
     };
     if (settings.groupBursts) return showBurst(messages);
-    for (const message of messages.slice(-MAX_INDIVIDUAL)) {
-      show({ ...this.describe(message, settings), silent: !sounds([message]) });
-    }
+    await showEach(messages.slice(-MAX_INDIVIDUAL));
     showBurst(messages.slice(0, -MAX_INDIVIDUAL));
   }
 

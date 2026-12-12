@@ -1,5 +1,5 @@
 import type { Thread } from "@shared/threads";
-import type { Account, Contact, MailFolder } from "@shared/types";
+import type { Account, Contact, HistoryState, MailFolder } from "@shared/types";
 
 const TIME_FORMAT = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
 const SHORT_DATE_FORMAT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
@@ -135,3 +135,18 @@ export const FOLDER_TITLES: Record<MailFolder, string> = {
   spam: "Spam",
   trash: "Trash",
 };
+
+/** "Downloading older mail: 1,200 of 8,000", over every account that is; previews and other folders are counted apart. */
+export function historyLabel(history: HistoryState["accounts"]): string {
+  const count = (what: string, accounts: HistoryState["accounts"]) => {
+    if (accounts.length === 0) return [];
+    const done = accounts.reduce((sum, account) => sum + account.done, 0);
+    const total = accounts.reduce((sum, account) => sum + account.total, 0);
+    return [`${what}: ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`];
+  };
+  return [
+    ...count("Downloading mail from other folders", history.filter((account) => account.folders)),
+    ...count("Downloading older mail", history.filter((account) => !account.previews && !account.folders)),
+    ...count("Downloading previews of older mail", history.filter((account) => account.previews)),
+  ].join(". ");
+}

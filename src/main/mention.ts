@@ -1,4 +1,14 @@
-import { MENTION_APPS, mentionAppLabel, mentionFit, mentionLink, mentionPrompt, type MentionApp, type MentionAppId } from "@shared/mention";
+import {
+  MENTION_APPS,
+  mentionAppLabel,
+  mentionFit,
+  mentionLink,
+  mentionPrompt,
+  mentionSearchFits,
+  mentionSearchPrompt,
+  type MentionApp,
+  type MentionAppId,
+} from "@shared/mention";
 
 export interface MentionDeps {
   /** Whether an app on this computer opens `scheme://` links. */
@@ -34,5 +44,13 @@ export class Mention {
       );
     }
     await this.deps.open(mentionLink(app, mentionPrompt(ids)));
+  }
+
+  /** Opens the app with a prompt asking it to search for the person's typed query and show results via `minimail view`. */
+  async search(app: MentionAppId, query: string): Promise<void> {
+    const label = mentionAppLabel(app);
+    if (!(await this.apps()).some((installed) => installed.id === app)) throw new Error(`${label} is not installed on this computer.`);
+    if (!mentionSearchFits(query)) throw new Error(`That search is too long to open in ${label}.`);
+    await this.deps.open(mentionLink(app, mentionSearchPrompt(query)));
   }
 }

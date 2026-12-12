@@ -85,7 +85,7 @@ import { refreshContacts } from "@/lib/contact-cache";
 import { deleteDraft, listDrafts, newDraftId, removeDraft, removeServerDraft, saveDraft, seedFromDraft, seedFromServerDraft, useDrafts } from "@/lib/drafts";
 import { setDraftsPinned, usePinnedDrafts } from "@/lib/pinned-drafts";
 import { draftIdOf, draftMessage, draftThreads, isLocalDraftId, isLocalDraftThread } from "@/lib/local-drafts";
-import { contactLabel, FOLDER_TITLES } from "@/lib/format";
+import { contactLabel, FOLDER_TITLES, historyLabel } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
 import { DELETE_FOREVER_CONFIRM } from "@/lib/delete-confirm";
 import { unsubscribeButton, unsubscribeConfirm } from "@/lib/unsubscribe-confirm";
@@ -958,7 +958,24 @@ export function MailApp() {
   // New mail while the window is in front, for an account that asked for a toast instead of a system notification.
   useEffect(
     () =>
-      api.notifications.onToast(({ title, body, open }) => {
+      api.notifications.onToast(({ title, body, open, code }) => {
+        if (code) {
+          toast(title, {
+            className: "mail-toast mail-toast-code",
+            description: body || undefined,
+            action: {
+              label: `Copy ${code}`,
+              onClick: () => {
+                navigator.clipboard.writeText(code).then(
+                  () => toast.success("Code copied"),
+                  () => toast.error("Could not copy the code."),
+                );
+              },
+            },
+            ...(open ? { cancel: { label: "Open", onClick: () => openRequested(open) } } : {}),
+          });
+          return;
+        }
         toast(title, {
           className: "mail-toast",
           description: body || undefined,
@@ -3126,7 +3143,21 @@ export function MailApp() {
             ) : loading && allThreads.length === 0 ? (
               <ListSkeleton />
             ) : listThreads.length === 0 && !(folder === "sent" && scheduledCount) ? (
-              <EmptyList folder={folder} query={query} unreadOnly={unreadOnly} older={olderList} />
+              <EmptyList
+                folder={folder}
+                query={query}
+                unreadOnly={unreadOnly}
+                downloading={(() => {
+                  const scoped =
+                    folder !== "drafts" && folder !== "pinned"
+                      ? scope === "all"
+                        ? history.accounts
+                        : history.accounts.filter((entry) => entry.accountId === scope)
+                      : [];
+                  return syncing || scoped.length > 0 ? historyLabel(scoped) : null;
+                })()}
+                older={olderList}
+              />
             ) : (
               <>
                 {activeDomain ? (

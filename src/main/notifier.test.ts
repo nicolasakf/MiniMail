@@ -46,6 +46,8 @@ function setup(initial: Partial<NotificationSettings> = {}) {
   let focused = false;
   let awake = true;
   const priority = new Set<string>();
+  const codes = new Map<string, string>();
+  const codeLookup = vi.fn(async (item: MessageSummary) => codes.get(item.id) ?? null);
   const notifier = new Notifier({
     settings: () => settings,
     isPriority: (item) => priority.has(item.from.email),
@@ -61,6 +63,7 @@ function setup(initial: Partial<NotificationSettings> = {}) {
       return pageOpen;
     },
     setBadge: (count) => badge.push(count),
+    code: codeLookup,
     now: () => new Date(clock),
   });
   return {
@@ -69,8 +72,11 @@ function setup(initial: Partial<NotificationSettings> = {}) {
     shown,
     toasts,
     badge,
+    codeLookup,
     /** Marks these sender addresses as priority. */
     priority: (...emails: string[]) => emails.forEach((email) => priority.add(email)),
+    /** Registers a verification code for a message id. */
+    code: (id: string, value: string) => codes.set(id, value),
     set: (patch: Partial<NotificationSettings>) => (settings = { ...settings, ...patch }),
     focus: (value: boolean) => (focused = value),
     sleep: (value: boolean) => (awake = !value),
@@ -423,6 +429,41 @@ describe("Notifier", () => {
       setBadge: () => undefined,
     });
     expect(await refused.test()).toEqual({ status: "not-allowed" });
+  });
+
+  it("includes a verification code on an in-app toast when full content is shown, and leaves it off otherwise", async () => {
+    const t = setup({ whenOpen: "toast", content: "full" });
+    t.focus(true);
+    await t.check();
+
+    const m1 = message("1");
+    t.code(m1.id, "482910");
+    t.folders.inbox = [m1];
+    await t.check();
+    expect(t.toasts).toHaveLength(1);
+    expect(t.toasts[0]?.code).toBe("482910");
+
+    // When notification content is hidden or sender-only, the code is not looked up or sent.
+    t.set({ content: "hidden" });
+    t.codeLookup.mockClear();
+    const m2 = message("2");
+    t.code(m2.id, "991122");
+    t.folders.inbox = [m2, m1];
+    await t.check();
+    expect(t.toasts).toHaveLength(2);
+    expect(t.toasts[1]?.code).toBeUndefined();
+    expect(t.codeLookup).not.toHaveBeenCalled();
+
+    // System notifications (window not focused) never look up or carry a toast code.
+    t.set({ content: "full" });
+    t.focus(false);
+    const m3 = message("3");
+    t.code(m3.id, "776655");
+    t.folders.inbox = [m3, m2, m1];
+    await t.check();
+    expect(t.shown).toHaveLength(1);
+    expect(t.shown[0]?.code).toBeUndefined();
+    expect(t.codeLookup).not.toHaveBeenCalled();
   });
 });
 

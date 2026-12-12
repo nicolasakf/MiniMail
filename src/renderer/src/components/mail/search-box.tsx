@@ -17,9 +17,13 @@ import {
 import type { Account, Category } from "@shared/types";
 
 import { useContactIndex } from "@/hooks/use-contact-index";
+import { useMention } from "@/hooks/use-mention";
 import { useRecentSearches } from "@/hooks/use-recent-searches";
 import { CHIP_KEY } from "@/components/ui/keys";
+import { mentionSearch } from "@/lib/mention";
 import { cn } from "@/lib/utils";
+
+import { canMentionSearch } from "./mention-button";
 
 /** One line of the list under the box: a field (`from:`) or a value for the field being typed. */
 interface Choice {
@@ -58,6 +62,7 @@ interface SearchBoxProps {
  */
 export function SearchBox({ inputRef, query, onQueryChange, onClose, onEnterList, categories, accounts }: SearchBoxProps) {
   const contacts = useContactIndex();
+  const mention = useMention("search");
   const { chips, draft } = useMemo(() => splitSearch(query), [query]);
   const [caret, setCaret] = useState(draft.length);
   const [highlight, setHighlight] = useState(0);
@@ -280,6 +285,12 @@ export function SearchBox({ inputRef, query, onQueryChange, onClose, onEnterList
               } else if (open && !showRecent && plain && (event.key === "Enter" || event.key === "Tab")) {
                 event.preventDefault();
                 pick(choices[active]);
+              } else if (event.key === "Enter" && plain && !event.repeat && !event.nativeEvent.isComposing) {
+                if (canMentionSearch(query) && mention.ready && mention.face) {
+                  event.preventDefault();
+                  remember(query);
+                  void mentionSearch(query, mention.face);
+                }
               } else if (event.key === "Backspace" && plain && draft === "" && chips.length > 0) {
                 // Backspace in the empty box takes the last chip back into the text to edit it.
                 event.preventDefault();

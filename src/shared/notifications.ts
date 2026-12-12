@@ -38,6 +38,8 @@ export interface NotificationToast {
   body: string;
   /** The conversation the toast opens; absent for a group of messages. */
   open?: OpenConversationRequest;
+  /** A one-time sign-in code in the message, when one was found and notification content is shown. */
+  code?: string;
 }
 
 /** Stands for mail that sits in no category, in the category filter. */

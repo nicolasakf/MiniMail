@@ -280,6 +280,12 @@ export const mentionRequestSchema = z.object({
   messageIds: z.array(z.string().min(1).max(2048).regex(/^[^\u0000-\u001f\u007f]+$/, "A message id has no control characters")).min(1),
 });
 
+/** What the page sends to run the person's search in a coding agent. */
+export const mentionSearchRequestSchema = z.object({
+  app: z.enum(MENTION_APP_IDS),
+  query: z.string().trim().min(1).regex(/^[^\u0000-\u001f\u007f]+$/, "A search has no control characters"),
+});
+
 /** Any subset of the saved choices; what is left out keeps its value. */
 export const uiPrefsPatchSchema: z.ZodType<Partial<UiPrefs>> = z
   .object({

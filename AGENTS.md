@@ -37,7 +37,7 @@ in the same three places and in the email view's toolbar (after Unsubscribe), wi
 there are several. Both use `mergeLabel` / `SPLIT_LABEL` / `mergedTitle` / `splitTitle` in `shared/thread-links.ts`, go
 through `lib/thread-links.ts` (so a click and the CLI do the same, with an Undo and a Log row), and are left out of Sent and Drafts.
 
-**Mention to AI** opens a coding agent (Claude, Codex or Cursor, whichever is installed) with a prompt already typed in
+**Mention to AI** opens a coding agent (Claude, ChatGPT or Cursor, whichever is installed) with a prompt already typed in
 that names the conversations (see "Mention to AI" below). It is a **split button** shaped like the composer's Send but in the panel's own color (the app's logo only, a groove, an arrow;
 `PLATE_SPLIT_KEY` / `PLATE_SPLIT_HALF` in `components/ui/keys.ts`, the neutral twin of the highlighted `PRIMARY_SPLIT_*` that `SendButton` uses): the face
 opens the app used last, the arrow lists the installed apps, and choosing one opens it and puts it on the face (the tooltip and the arrow's items say "Open in Cursor", `openInLabel`; `MentionButton` in `components/mail/mention-button.tsx`,
@@ -61,7 +61,7 @@ so a new place for these commands must too.
 `main/mention.ts` (`Mention`), `shared/mention.ts` (the apps, the prompt, the links), `hooks/use-mention.ts`, `lib/mention.ts`.
 
 - **Nothing is typed into another app.** Each app opens with the prompt filled in through a link its own code reads:
-  `claude://code/new?q=`, `codex://threads/new?prompt=` (the Codex app is inside ChatGPT.app and owns `codex://`) and
+  `claude://code/new?q=`, `codex://threads/new?prompt=` (the id stays `codex`, since it is saved in `UiPrefs.mentionApp`; the app is ChatGPT.app, which owns `codex://` and shows its Codex section) and
   `cursor://anysphere.cursor-deeplink/prompt?text=`. The person reads it, adds what they want and sends it; nothing is sent
   for them. These formats were read from the installed apps' code (December 2026), not from their documentation: look again
   when an app changes. An app is installed when the system has a handler for its scheme (`app.getApplicationNameForProtocol`), and a
@@ -263,6 +263,9 @@ the Advanced page.
   without `latest-mac.yml` is invisible to every installed copy.
 - **Not mail actions.** Updating is not undoable and not a mail command, so it has no entry in the context menu, the
   toolbars or `CLI_COMMANDS`.
+- **The app menu has "Check for Updates…"** under "About MiniMail" (macOS only; `addUpdateMenuItem` in `main/index.ts`). It
+  sends `updatesCheckRequested` to the page, which runs `runUpdateStep("check")` (`update-toasts.tsx`), so the toasts are the
+  buttons' own. It is greyed out in a development run and while a step is under way.
 
 ## Nothing syncs while the computer sleeps
 

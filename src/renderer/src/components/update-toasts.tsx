@@ -63,5 +63,8 @@ export function UpdateToasts() {
     });
   }, [state]);
 
+  // "Check for Updates…" in the app menu: the same check as the buttons, with the same toasts.
+  useEffect(() => api.updates.onCheckRequested(() => void runUpdateStep("check")), []);
+
   return null;
 }
