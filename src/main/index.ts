@@ -21,6 +21,7 @@ import { askThroughPage } from "./cli/ask";
 import { notificationValues } from "@shared/cli-settings";
 import { abortableSleep, handleCliRequest, UndoRefs, type CliBackend } from "./cli/commands";
 import { CliController } from "./cli/controller";
+import { Mention } from "./mention";
 import { AttachmentStore } from "./cli/attachment-save";
 import { CliJobs } from "./cli/jobs";
 import { CliOutbox } from "./cli/outbox";
@@ -742,6 +743,11 @@ if (!app.requestSingleInstanceLock()) {
       pageBridge: bridge,
       updater,
       history,
+      mention: new Mention({
+        installed: (scheme) => app.getApplicationNameForProtocol(`${scheme}://`) !== "",
+        // Only links `Mention` builds from its own list of schemes arrive here, never one the page chose.
+        open: (url) => shell.openExternal(url),
+      }),
     });
 
     registerComposerWindows(() => mainWindow, rendererUrl, protectNavigation);

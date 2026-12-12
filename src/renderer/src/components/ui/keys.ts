@@ -19,3 +19,22 @@ export const ICON_TOGGLE =
 
 /** The small round X inside a chip or a banner: flat, raised when pointed at, sunk while held. */
 export const CHIP_KEY = "press-sink rounded-full transition-[box-shadow,transform] hover:plate-3 focus-visible:shadow-glow";
+
+/**
+ * The key that is a button and its arrow in one raised piece in the highlight color, a groove between the two halves
+ * (Send in the composer, Mention to AI). The caller gives it a height (`h-9`) and puts a `PRIMARY_SPLIT_HALF` button on each side.
+ */
+export const PRIMARY_SPLIT_KEY =
+  "corner-squircle grain inline-flex shrink-0 items-stretch overflow-hidden rounded-xl bg-sidebar-primary text-sidebar-primary-foreground shadow-raise-1 has-[:focus-visible]:shadow-raise-1-glow";
+
+/** Each half of a `PRIMARY_SPLIT_KEY`: it brightens like Compose when pointed at and sinks while held. */
+export const PRIMARY_SPLIT_HALF =
+  "outline-none transition-[box-shadow,filter] hover:brightness-110 focus-visible:brightness-110 active:shadow-pressed disabled:pointer-events-none disabled:opacity-60";
+
+/** The same split key in the panel's own color, for a command that is not the main one (Mention to AI). */
+export const PLATE_SPLIT_KEY =
+  "corner-squircle plate-1 inline-flex shrink-0 items-stretch overflow-hidden rounded-xl text-foreground has-[:focus-visible]:shadow-raise-1-glow";
+
+/** Each half of a `PLATE_SPLIT_KEY`: a light wash when pointed at or open, sunk while held. */
+export const PLATE_SPLIT_HALF =
+  "outline-none transition-[box-shadow,background-color] hover:bg-foreground/[0.07] focus-visible:bg-foreground/[0.07] data-[state=open]:bg-foreground/[0.07] active:shadow-pressed disabled:pointer-events-none disabled:opacity-60";

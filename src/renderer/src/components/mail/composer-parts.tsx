@@ -18,7 +18,7 @@ import { FileIcon } from "@/components/ui/file-icon";
 import { attachmentBytes, formatBytes } from "@/lib/composer-state";
 import { composeTimeLabel, joinMoment, sendLaterOptions, sendTimeHint, splitMoment } from "@/lib/send-later";
 import { cn } from "@/lib/utils";
-import { CHIP_KEY, FLAT_KEY_IN } from "@/components/ui/keys";
+import { CHIP_KEY, FLAT_KEY_IN, PRIMARY_SPLIT_HALF, PRIMARY_SPLIT_KEY } from "@/components/ui/keys";
 
 import { Tip, ToolButton } from "./composer-ui";
 import { MessageBody } from "./message-body";
@@ -48,10 +48,6 @@ function SendLaterItems({ sendAt, onSchedule, onClear, onPick }: {
   );
 }
 
-/** Each half of the Send key: it brightens like Compose when pointed at and sinks while held. */
-const SEND_HALF =
-  "outline-none transition-[box-shadow,filter] hover:brightness-110 focus-visible:brightness-110 active:shadow-pressed disabled:pointer-events-none disabled:opacity-60";
-
 /** Send (or Schedule), with the Send Later choices behind its arrow. */
 export function SendButton({ sendAt, sending, disabled, canSchedule, onSend, onSchedule, onClear, onPick }: {
   sendAt: number | undefined;
@@ -67,13 +63,13 @@ export function SendButton({ sendAt, sending, disabled, canSchedule, onSend, onS
   const picking = useRef(false);
   const label = sendAt ? "Schedule" : "Send";
   return (
-    <div className="corner-squircle grain inline-flex h-9 shrink-0 items-stretch overflow-hidden rounded-xl bg-sidebar-primary text-sidebar-primary-foreground shadow-raise-1 has-[:focus-visible]:shadow-raise-1-glow">
+    <div className={cn(PRIMARY_SPLIT_KEY, "h-9")}>
       <Tip tip={`${label} (⌘↵)`} disabled={disabled}>
         <button
           type="button"
           disabled={disabled}
           onClick={onSend}
-          className={cn("inline-flex items-center gap-2 pl-3.5 pr-3 text-sm font-medium", SEND_HALF)}
+          className={cn("inline-flex items-center gap-2 pl-3.5 pr-3 text-sm font-medium", PRIMARY_SPLIT_HALF)}
         >
           {sending ? <Loader2 className="size-4 animate-spin" /> : sendAt ? <Clock3 className="size-4" /> : <Send className="size-4" />}
           {label}
@@ -88,7 +84,7 @@ export function SendButton({ sendAt, sending, disabled, canSchedule, onSend, onS
                 type="button"
                 disabled={disabled}
                 aria-label="Send later options"
-                className={cn("grid w-8 place-items-center data-[state=open]:brightness-110", SEND_HALF)}
+                className={cn("grid w-8 place-items-center data-[state=open]:brightness-110", PRIMARY_SPLIT_HALF)}
               >
                 <ChevronDown className="size-4" />
               </button>

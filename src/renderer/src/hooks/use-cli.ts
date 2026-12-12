@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
-import type { CliSettings, CliState } from "@shared/cli";
+import { cliCommandAllowed, type CliSettings, type CliState } from "@shared/cli";
 
 import { api } from "@/lib/api";
 import { toast } from "@/lib/toast";
@@ -80,4 +80,14 @@ export function useCli() {
   }, []);
   const change = useCallback(update, []);
   return { state, update: change };
+}
+
+/**
+ * Whether the CLI is on and `command` is not turned off: null until the state is known. It reads the state the CLI page
+ * shares and asks for it once, so a button in every conversation does not ask again each time it appears.
+ */
+export function useCliCommandAllowed(command: string): boolean | null {
+  const allowed = useSyncExternalStore(subscribe, () => (current === null ? null : cliCommandAllowed(current.settings, command)));
+  useEffect(load, []);
+  return allowed;
 }

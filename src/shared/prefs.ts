@@ -21,6 +21,7 @@ export function defaultUiPrefs(): UiPrefs {
     minimizedCategories: [],
     recentSearches: [],
     shortcuts: {},
+    mentionApp: null,
   };
 }
 

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { mergeLegacyPrefs, defaultUiPrefs, parseAppearanceValues, parseColorMode, parseRecentSearches, parseStringList, MAX_MINIMIZED_CATEGORIES, MAX_PINNED_DOMAINS, type LegacyPrefs } from "@shared/prefs";
 import { parseBlockList } from "@shared/blocklist";
 import { parsePriorityList } from "@shared/priority";
+import { parseMentionApp } from "@shared/mention";
 import { parseShortcutOverrides } from "@shared/shortcuts";
 import { shownFoldersSchema } from "@shared/schemas";
 import type { UiPrefs } from "@shared/types";
@@ -40,6 +41,8 @@ const fileSchema = z.object({
   recentSearches: z.unknown().optional().transform(parseRecentSearches),
   /** Added after version 3; a file without it has the default shortcuts. */
   shortcuts: z.unknown().optional().transform(parseShortcutOverrides),
+  /** Added after version 3; a file without it has no app used last. */
+  mentionApp: z.unknown().optional().transform(parseMentionApp),
 });
 
 /**

@@ -125,3 +125,21 @@ describe("UiPrefsStore, the choices that used to be in the page's storage", () =
     expect(open().get()).toEqual(merged);
   });
 });
+
+describe("UiPrefsStore, the app Mention to AI opened last", () => {
+  it("opens a version 3 file saved before it existed, with none used yet", () => {
+    seedSection(path(), "ui", { version: 3, view: "list", shortcuts: { archive: { key: "y" } } });
+    expect(open().get()).toMatchObject({ view: "list", shortcuts: { archive: { key: "y" } }, mentionApp: null });
+  });
+
+  it("accepts an app from the page, and keeps it across launches", () => {
+    expect(uiPrefsPatchSchema.parse({ mentionApp: "cursor" })).toEqual({ mentionApp: "cursor" });
+    open().set({ mentionApp: "cursor" });
+    expect(open().get().mentionApp).toBe("cursor");
+  });
+
+  it("drops an app it does not know", () => {
+    seedSection(path(), "ui", { version: 3, mentionApp: "vscode" });
+    expect(open().get().mentionApp).toBeNull();
+  });
+});

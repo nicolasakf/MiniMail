@@ -46,6 +46,7 @@ import {
   legacyPrefsSchema,
   uiPrefsPatchSchema,
   cliSettingsSchema,
+  mentionRequestSchema,
   pageReplySchema,
 } from "@shared/schemas";
 import { MOVE_DESTINATION } from "@shared/threads";
@@ -77,6 +78,7 @@ import type { NotificationSettingsStore } from "./notification-settings";
 import type { OfflineSettingsStore } from "./offline-settings";
 import type { Notifier } from "./notifier";
 import type { HistorySync } from "./history-sync";
+import type { Mention } from "./mention";
 import type { Updater } from "./updater";
 import type { TrustedSenders } from "./trusted-senders";
 import { oauthCapabilities, type OAuthConfig } from "./oauth";
@@ -119,8 +121,9 @@ export function registerIpc(options: {
   pageBridge: PageBridge;
   updater: Updater;
   history: HistorySync;
+  mention: Mention;
 }): void {
-  const { service, attachmentFiles, notifier, notificationSettings, offlineSettings, categorizer, completer, aiSettings, codes, logos, logoSettings, trusted, delivery, composeLibrary, drafts, prefs, journal, oauthConfig, rendererUrl, openExternal, openLog, openNotificationSettings, cli, pageBridge, updater, history } = options;
+  const { service, attachmentFiles, notifier, notificationSettings, offlineSettings, categorizer, completer, aiSettings, codes, logos, logoSettings, trusted, delivery, composeLibrary, drafts, prefs, journal, oauthConfig, rendererUrl, openExternal, openLog, openNotificationSettings, cli, pageBridge, updater, history, mention } = options;
   const sortPrices = new SortPrices();
 
   /**
@@ -412,6 +415,11 @@ export function registerIpc(options: {
   handle(IPC.updatesGet, () => updater.settings());
   handle(IPC.updatesSet, (settings: unknown) => updater.setSettings(updateSettingsSchema.parse(settings)));
   handle(IPC.openExternal, (url: unknown) => openExternal(z.string().parse(url)));
+  handle(IPC.mentionApps, () => mention.apps());
+  handle(IPC.mentionOpen, (request: unknown) => {
+    const { app, messageIds } = mentionRequestSchema.parse(request);
+    return mention.open(app, messageIds);
+  });
 
   handle(IPC.eventsList, () => journal.list());
   handle(IPC.eventsMarkDone, () => journal.markErrorsDone());

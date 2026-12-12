@@ -1,0 +1,50 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { Mention } from "./mention";
+
+function mention(installed: readonly string[] = ["claude", "cursor"]) {
+  const open = vi.fn(async (_url: string) => undefined);
+  const service = new Mention({
+    installed: (scheme) => installed.includes(scheme),
+    open,
+  });
+  return { service, open };
+}
+
+describe("Mention.apps", () => {
+  it("lists the installed apps in a fixed order", async () => {
+    const { service } = mention(["cursor", "claude"]);
+    expect(await service.apps()).toEqual([
+      { id: "claude", label: "Claude" },
+      { id: "cursor", label: "Cursor" },
+    ]);
+  });
+
+  it("is empty when none is installed", async () => {
+    expect(await mention([]).service.apps()).toEqual([]);
+  });
+});
+
+describe("Mention.open", () => {
+  it("opens the app's link with the prompt, naming each conversation once", async () => {
+    const { service, open } = mention();
+    await service.open("claude", ["a|inbox|1", "a|inbox|1", "a|archive|2"]);
+    expect(open).toHaveBeenCalledOnce();
+    const url = new URL(open.mock.calls[0]![0]);
+    expect(url.protocol).toBe("claude:");
+    expect(url.searchParams.get("q")).toBe("/minimail thread 'a|inbox|1' 'a|archive|2'");
+  });
+
+  it("refuses an app that is not installed, and opens nothing", async () => {
+    const { service, open } = mention();
+    await expect(service.open("codex", ["a|inbox|1"])).rejects.toThrow("Codex is not installed");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("refuses too many conversations instead of leaving some out", async () => {
+    const { service, open } = mention();
+    const ids = Array.from({ length: 400 }, (_, n) => `0b5d7c1e-4f2a-4c1e-9d3b-1a2b3c4d5e6f|inbox|${n}`);
+    await expect(service.open("claude", ids)).rejects.toThrow(/Too many conversations for one mention: \d+ fit in a link to Claude, 400 were selected/);
+    expect(open).not.toHaveBeenCalled();
+  });
+});

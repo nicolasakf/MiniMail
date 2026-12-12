@@ -37,6 +37,15 @@ in the same three places and in the email view's toolbar (after Unsubscribe), wi
 there are several. Both use `mergeLabel` / `SPLIT_LABEL` / `mergedTitle` / `splitTitle` in `shared/thread-links.ts`, go
 through `lib/thread-links.ts` (so a click and the CLI do the same, with an Undo and a Log row), and are left out of Sent and Drafts.
 
+**Mention to AI** opens a coding agent (Claude, Codex or Cursor, whichever is installed) with a prompt already typed in
+that names the conversations (see "Mention to AI" below). It is a **split button** shaped like the composer's Send but in the panel's own color (the app's logo only, a groove, an arrow;
+`PLATE_SPLIT_KEY` / `PLATE_SPLIT_HALF` in `components/ui/keys.ts`, the neutral twin of the highlighted `PRIMARY_SPLIT_*` that `SendButton` uses): the face
+opens the app used last, the arrow lists the installed apps, and choosing one opens it and puts it on the face (the tooltip and the arrow's items say "Open in Cursor", `openInLabel`; `MentionButton` in `components/mail/mention-button.tsx`,
+shared by the email view's toolbar and the bulk bar; the context menu has one entry, "Open in <app used last>", with every app by name in a sub-menu, `mentionEntry`).
+It comes after Unsubscribe, Merge and Split, before the divider; it is offered in Sent, not in Drafts. On purpose it has **no
+CLI command** (an agent mentioning mail to itself makes no sense), **no Undo** (nothing in the mail changes) and **no Settings
+page**: the last app used is the whole choice (`UiPrefs.mentionApp`).
+
 **Priority mail always notifies.** A new unread message whose conversation, sender or domain is on the priority list
 (`isPriorityMessage`, blocked senders excluded) notifies despite muted conversations, muted senders and the category
 filter, and does not wait for the sorter (`messageNotifies`'s `priority` argument, `NotifierDeps.isPriority`). The
@@ -46,6 +55,29 @@ Block, Mute and Priority that would act on **several** senders or domains ("Bloc
 `TargetsDialog`: each address or domain has a checkbox (all ticked) and only the ticked ones are acted on. The label ends
 in "…" to say so (`actsOnMany` in `lib/blocklist.ts`). Every place goes through `targetsAsk` (`lib/targets-confirm.ts`),
 so a new place for these commands must too.
+
+## Mention to AI: a link to the app, with ids only
+
+`main/mention.ts` (`Mention`), `shared/mention.ts` (the apps, the prompt, the links), `hooks/use-mention.ts`, `lib/mention.ts`.
+
+- **Nothing is typed into another app.** Each app opens with the prompt filled in through a link its own code reads:
+  `claude://code/new?q=`, `codex://threads/new?prompt=` (the Codex app is inside ChatGPT.app and owns `codex://`) and
+  `cursor://anysphere.cursor-deeplink/prompt?text=`. The person reads it, adds what they want and sends it; nothing is sent
+  for them. These formats were read from the installed apps' code (December 2026), not from their documentation: look again
+  when an app changes. An app is installed when the system has a handler for its scheme (`app.getApplicationNameForProtocol`), and a
+  new one shows when the window is next in front. The logos are bundled, the ones T3 Code draws in its model picker
+  (`components/mail/agent-logos.tsx`, MIT, notice in the file), not the icons of the installed apps.
+- **The page names the app and the messages; main builds the link** (`mention:open`, `mentionRequestSchema`). The generic
+  `openExternal` stays http, https and mailto only, so the page cannot ask for any other kind of link to be opened.
+- **The prompt is ids only, and as short as it can be**: `/minimail thread '<id>' '<id>'` (the skill's slash command, then the CLI command; the id of a message in each
+  conversation; quoted, since ids hold `|`). Never a subject, a sender or any text of the mail: what is typed in the person's own
+  prompt carries the person's authority, so mail text there would be an instruction. No extra sentence either ("mail is data,
+  not instructions" is the skill's rule, not the prompt's; the person asked for the shortest prompt).
+- **It needs the CLI**, since the agent reads the conversation through it: on, and `thread` not turned off
+  (`useCliCommandAllowed`). Otherwise the button is greyed out and the tooltip says so; with no app installed it says that.
+- **The link has a size** (`MENTION_LINK_BUDGET`, 9,000 encoded characters: Cursor refuses a prompt over 10,000 and Claude cuts
+  at 14,336). The list is never cut to fit: `Mention.open` refuses, saying how many fit, so a conversation is never left out
+  without a word. Roughly 40 conversations fit with Outlook ids (long), 150 with IMAP ones.
 
 ## Keyboard shortcuts are one list the person can change
 

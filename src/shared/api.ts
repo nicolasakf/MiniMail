@@ -8,6 +8,7 @@ import type { MergeThreadsRequest, SplitThreadsRequest, ThreadLinkChange } from 
 import type { SortRange } from "./sort-range";
 import type { CompletionRequest, CompletionSettings } from "./completion";
 import type { ImapSettings } from "./imap-settings";
+import type { MentionApp, MentionAppId } from "./mention";
 import type {
   Account,
   AddAccountInput,
@@ -292,6 +293,15 @@ export interface MiniMailApi {
     report(report: EventReport): void;
     /** New or changed events, batched; returns the way to stop listening. */
     onChanged(listener: (events: AppEvent[]) => void): () => void;
+  };
+  mention: {
+    /** The supported coding agents installed on this computer (Claude, Codex, Cursor), with their icons. */
+    apps(): Promise<MentionApp[]>;
+    /**
+     * Opens the app with a prompt typed in that points at the conversations of these messages; the person adds what
+     * they want and sends it. Rejects, saying why, when the app is missing or too many conversations were given.
+     */
+    open(app: MentionAppId, messageIds: string[]): Promise<void>;
   };
   system: {
     openExternal(url: string): Promise<void>;

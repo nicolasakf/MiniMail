@@ -62,6 +62,7 @@ import {
   parseStringList,
   type LegacyPrefs,
 } from "./prefs";
+import { MENTION_APP_IDS, parseMentionApp } from "./mention";
 import { parseShortcutOverrides } from "./shortcuts";
 import { parseUnsubscribedLists } from "./unsubscribe";
 
@@ -270,7 +271,14 @@ export const savedChoiceSchemas = {
   minimizedCategories: z.unknown().transform((value) => parseStringList(value, MAX_MINIMIZED_CATEGORIES)),
   recentSearches: z.unknown().transform(parseRecentSearches),
   shortcuts: z.unknown().transform(parseShortcutOverrides),
+  mentionApp: z.unknown().transform(parseMentionApp),
 };
+
+/** What the page sends to open an app with conversations mentioned: the app, and a message of each conversation. */
+export const mentionRequestSchema = z.object({
+  app: z.enum(MENTION_APP_IDS),
+  messageIds: z.array(z.string().min(1).max(2048).regex(/^[^\u0000-\u001f\u007f]+$/, "A message id has no control characters")).min(1),
+});
 
 /** Any subset of the saved choices; what is left out keeps its value. */
 export const uiPrefsPatchSchema: z.ZodType<Partial<UiPrefs>> = z

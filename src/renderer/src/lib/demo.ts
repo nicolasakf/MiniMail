@@ -1,5 +1,6 @@
 import { normalizeAlias, providerForEmailDomain } from "@shared/accounts";
 import { zohoSettings } from "@shared/imap-settings";
+import { MENTION_APPS } from "@shared/mention";
 import { defaultUiPrefs } from "@shared/prefs";
 import { trustKey } from "@shared/trust";
 import { ThreadLinkMap } from "@shared/thread-link-map";
@@ -1910,6 +1911,15 @@ export function createDemoApi(): MiniMailApi {
       },
     },
     events: demoEvents(),
+    // The demo has no coding agents to open: it offers them all, and opening one does nothing.
+    mention: {
+      async apps() {
+        return MENTION_APPS.map(({ id, label }) => ({ id, label }));
+      },
+      async open() {
+        return undefined;
+      },
+    },
     system: {
       async openExternal(url) {
         window.open(url, "_blank", "noopener,noreferrer");

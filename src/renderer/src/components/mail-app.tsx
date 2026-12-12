@@ -38,6 +38,8 @@ import { draggedConversations } from "@/lib/category-drag";
 import { ScheduledMail } from "@/components/mail/scheduled-mail";
 import { categoryMenuIcon } from "@/components/mail/category-icon";
 import { ItemMenu, type MenuEntry } from "@/components/mail/item-menu";
+import { MentionButton, mentionEntry } from "@/components/mail/mention-button";
+import { useMention } from "@/hooks/use-mention";
 import { PriorityChip } from "@/components/mail/priority-card";
 import { DrillHeader, FOCUS_SEARCH_EVENT, GroupHeader, ListHeader, VIEWS, type MailView } from "@/components/mail/list-header";
 import type { SelectModifiers } from "@/components/mail/thread-row";
@@ -651,6 +653,7 @@ export function MailApp() {
   const [collapsedDates, setCollapsedDates] = useState(readCollapsedDates);
   const isMac = useIsMac();
   const shortcuts = useShortcuts();
+  const mentionState = useMention();
   /** The settings dialog: open or not, the page it opens on, and whether Accounts opens on the add picker. */
   const [settingsDialog, setSettingsDialog] = useState<{ open: boolean; tab: SettingsTab; adding: boolean }>({
     open: false,
@@ -2066,6 +2069,10 @@ export function MailApp() {
           });
         }
       }
+      // Mention to AI follows Merge and Split, in Sent too but not in Drafts. A menu opened on a row inside a multi-selection acts on the whole selection.
+      if (listFolder !== "drafts") {
+        entries.push(mentionEntry(mentionState, checked.has(thread.id) && checked.size > 1 ? threads.filter((t) => checked.has(t.id)) : [thread]));
+      }
       // Spam, trash and delete go last, set apart from the everyday commands; Block follows Spam.
       const danger = actions.filter((a) => isDanger(a.action)).map(actionEntry);
       if (listFolder !== "sent" && listFolder !== "drafts") {
@@ -2181,6 +2188,7 @@ export function MailApp() {
     threads,
     openFromList,
     shortcuts,
+    mentionState,
   ]);
 
   // A menu whose item vanished (archived from elsewhere, list refreshed) has nothing left to show.
@@ -2605,7 +2613,7 @@ export function MailApp() {
   // In a selection the tip speaks of lists, not of one list.
   const bulkUnsubscribeTip = unsubscribeButton(bulkUnsubscribe, selectedThreads.length > 1).label;
 
-  // Same order as the email view's toolbar: Pin, read / unread, Category, Priority, Mute, Block, Unsubscribe, a divider, then the moves.
+  // Same order as the email view's toolbar: Pin, read / unread, Category, Priority, Mute, Block, Unsubscribe, Merge / Split, Mention to AI, a divider, then the moves.
   const bulkButton = ({ action, label, icon: Icon }: (typeof bulkActions)[number]) => (
     <Tooltip key={action}>
       <TooltipTrigger asChild>
@@ -2619,8 +2627,8 @@ export function MailApp() {
   const bulkMoves = bulkActions.filter(({ action }) => MOVE_ACTIONS.has(action));
   const bulkBar =
     checked.size > 0 ? (
-      <div className="corner-squircle absolute bottom-6 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-2xl plate-1 px-3 py-2 shadow-float">
-        <span className="mr-2 text-sm text-muted-foreground">{checked.size} selected</span>
+      <div className="corner-squircle absolute bottom-6 left-1/2 flex w-max -translate-x-1/2 items-center gap-1 rounded-2xl plate-1 px-3 py-2 shadow-float">
+        <span className="mr-2 whitespace-nowrap text-sm text-muted-foreground">{checked.size} selected</span>
         <span className="mr-1 groove-v h-5" />
         {bulkActions.filter(({ action }) => !MOVE_ACTIONS.has(action)).map(bulkButton)}
         {categories.length > 0 && listFolder !== "sent" && listFolder !== "drafts" && (
@@ -2734,6 +2742,7 @@ export function MailApp() {
             <TooltipContent side="top">{SPLIT_LABEL}</TooltipContent>
           </Tooltip>
         )}
+        {listFolder !== "drafts" && <MentionButton threads={selectedThreads} placement="bar" />}
         {bulkMoves.length > 0 && <span className="mx-1 groove-v h-5" />}
         {bulkMoves.map(bulkButton)}
       </div>

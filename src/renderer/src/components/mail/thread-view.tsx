@@ -62,6 +62,7 @@ import { cn } from "@/lib/utils";
 
 import { categoryMenuIcon } from "./category-icon";
 import { ContactCard } from "./contact-card";
+import { MentionButton } from "./mention-button";
 import { MessageBody } from "./message-body";
 import { FindBar } from "./find-bar";
 import { ForwardCard } from "./forward-card";
@@ -938,6 +939,13 @@ export function ThreadView({
       {onSplit && isMerged(thread) && <SplitButton thread={thread} onSplit={onSplit} />}
     </>
   ) : null;
+  // Mention to AI closes the group of commands for other tools, in Sent too but not in Drafts.
+  const toolMenus = (
+    <>
+      {filterMenus}
+      {folder !== "drafts" && <MentionButton threads={threadList} />}
+    </>
+  );
 
   const toggle = (id: string) =>
     setExpanded((previous) => {
@@ -1092,7 +1100,7 @@ export function ThreadView({
                 />
               )}
               {action === categoryMenuBefore && priorityShown && <PriorityMenuButton thread={thread} own={ownAddresses} />}
-              {action === categoryMenuBefore && filterMenus}
+              {action === categoryMenuBefore && toolMenus}
               {action === categoryMenuBefore && <span className="groove-v mx-1.5 h-5" />}
               <ToolbarButton
                 label={label}
@@ -1113,7 +1121,7 @@ export function ThreadView({
             />
           )}
           {categoryMenuBefore === null && priorityShown && <PriorityMenuButton thread={thread} own={ownAddresses} />}
-          {categoryMenuBefore === null && filterMenus}
+          {categoryMenuBefore === null && toolMenus}
           <FolderBadge folder={folder} />
         </div>
         <div className="flex items-center gap-1">

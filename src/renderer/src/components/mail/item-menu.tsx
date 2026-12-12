@@ -1,7 +1,7 @@
-import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useLayoutEffect, useRef, useState, type ElementType } from "react";
 import { createPortal } from "react-dom";
 
-import { Check, ChevronRight, type LucideIcon } from "lucide-react";
+import { Check, ChevronRight } from "lucide-react";
 
 import { hintText } from "@shared/shortcuts";
 
@@ -21,7 +21,8 @@ import { cn } from "@/lib/utils";
 export interface MenuEntry {
   id: string;
   label: string;
-  icon: LucideIcon;
+  /** A lucide icon, or any component that draws itself at the size its `className` gives (an app's own icon). */
+  icon: ElementType<{ className?: string }>;
   /** Keyboard shortcut shown at the right edge, the same text the tooltips use. */
   hint?: string;
   destructive?: boolean;

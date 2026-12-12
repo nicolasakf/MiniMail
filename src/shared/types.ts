@@ -7,6 +7,7 @@ import type { AiProvider, ChatProvider, ProviderKeys } from "./ai-providers";
 import type { BlockList } from "./blocklist";
 import type { CompletionSettings } from "./completion";
 import type { ImapSettings } from "./imap-settings";
+import type { MentionAppId } from "./mention";
 import type { PriorityList } from "./priority";
 import type { ShortcutOverrides } from "./shortcuts";
 import type { SortRange } from "./sort-range";
@@ -516,6 +517,8 @@ export interface UiPrefs {
   recentSearches: string[];
   /** Settings, Shortcuts: only the keyboard shortcuts changed from the defaults. */
   shortcuts: ShortcutOverrides;
+  /** The app "Mention to AI" opened last, which the button then offers first. `null` until one was used. */
+  mentionApp: MentionAppId | null;
 }
 
 /** Most drafts kept at once; saving another drops the oldest. */
