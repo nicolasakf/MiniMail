@@ -681,6 +681,19 @@ export class MailService {
     await Promise.allSettled(folders.map((folder) => this.list({ folder })));
   }
 
+  /** One batch of already matched messages. Providers use the background lane and skip saved text. */
+  async prefetchText(ids: string[], ready: () => boolean): Promise<void> {
+    for (const { accountId, folder, nativeIds } of this.groupByProviderFolder(ids).values()) {
+      if (!ready()) return;
+      try {
+        await this.providerForId(accountId).prefetch?.(folder, nativeIds);
+      } catch (error) {
+        // Keep the rest of the batch going if only one account is unavailable.
+        if (ready()) reportSyncFailure("Could not download message text for a sidebar tab", error, { accountId });
+      }
+    }
+  }
+
   async get(ids: string[]): Promise<MessageDetail[]> {
     const byProvider = this.groupByProviderFolder(ids);
     const fetched = new Map<string, MessageDetail>();

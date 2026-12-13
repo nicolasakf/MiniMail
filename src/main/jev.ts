@@ -4,7 +4,7 @@ import { DEFAULT_SORT_MODELS, PROVIDER_LABELS, type AiProvider } from "@shared/a
 import type { Category, Contact, SmartCategory } from "@shared/types";
 import { wellFormed } from "@shared/well-formed";
 
-import { callSystemOne } from "./ai-provider";
+import { callSystemOne, providerOptions } from "./ai-provider";
 
 /**
  * Jev (TypeSafe AI's System One model), reached through the Vercel AI Gateway, OpenRouter or TypeSafe's
@@ -182,6 +182,7 @@ export function createJevClassifier(
       // Loaded on demand: the SDK is large and most launches never classify anything.
       const { createGateway, experimental_decide: decide } = await import("ai");
       const result = await decide({
+        providerOptions: providerOptions(provider),
         model: createGateway({ apiKey }).decisionModel(model),
         state: request.state,
         questions: request.questions,

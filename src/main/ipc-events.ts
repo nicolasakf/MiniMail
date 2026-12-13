@@ -85,6 +85,7 @@ const FAILED: Record<string, string> = {
   [IPC.updatesSet]: "Could not save the update settings",
   [IPC.cliGet]: "Could not read the CLI settings",
   [IPC.cliSet]: "Could not save the CLI settings",
+  [IPC.extensions]: "Could not complete a sidebar tab request",
   [IPC.mentionApps]: "Could not list coding agents",
   [IPC.mentionOpen]: "Could not open the coding agent",
   [IPC.mentionSearch]: "Could not open the search in the coding agent",

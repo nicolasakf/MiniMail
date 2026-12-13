@@ -129,7 +129,7 @@ export interface PreparedDraftBody {
  */
 export type PageRequest =
   /** Move, flag or pin these messages. `settleMs` is how long to wait for the server to take them all (a large change waits longer). */
-  | { kind: "mail"; action: MailAction; rows: MessageSummary[]; settleMs?: number }
+  | { kind: "mail"; action: MailAction; rows: MessageSummary[]; settleMs?: number; extension?: string }
   /** File conversations under a category (or none). `before` is where each is now, for the Undo. */
   | { kind: "category"; categoryId: string | null; threads: { key: string; before: string | null }[] }
   | { kind: "category-definitions"; before: Category[]; after: Category[]; deleted?: string }

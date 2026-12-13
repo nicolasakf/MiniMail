@@ -12,6 +12,11 @@ import { SYSTEM_ONE_URLS, type AiProvider, type ChatProvider } from "@shared/ai-
  *    which `callSystemOne` speaks directly.
  */
 
+/** Shared by all Gateway calls, including decision models. Never forward gateway options to OpenRouter. */
+export function providerOptions(provider: AiProvider) {
+  return provider === "vercel" ? { gateway: { zeroDataRetention: true } } : undefined;
+}
+
 /** A failed HTTP call, carrying the status the way the AI SDK's own errors do (`statusCode`). */
 export class ProviderHttpError extends Error {
   constructor(

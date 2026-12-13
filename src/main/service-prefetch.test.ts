@@ -39,7 +39,7 @@ function build() {
   const dropAccount = vi.fn();
   const compact = vi.fn();
   const dropCategories = vi.fn();
-  const provider = { list: vi.fn(async () => [row]), cached: vi.fn(() => [row]), close: vi.fn(async () => undefined) };
+  const provider = { prefetch: vi.fn(async () => 1), list: vi.fn(async () => [row]), cached: vi.fn(() => [row]), close: vi.fn(async () => undefined) };
   const accounts = new AccountStore(join(dir, "accounts.json"));
   accounts.add(account, { kind: "password", password: "x" });
   const service = new MailService(
@@ -71,6 +71,15 @@ describe("MailService address book", () => {
 });
 
 describe("MailService and mail downloaded ahead of time", () => {
+  it("uses background text downloads for tab matches and checks permission between folders", async () => {
+    const { service, provider } = build();
+    const ready = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    await service.prefetchText(["a|inbox|1", "a|archive|2", "a|inbox|3"], ready);
+    expect(provider.prefetch).toHaveBeenCalledOnce();
+    expect(provider.prefetch).toHaveBeenCalledWith("inbox", ["1", "3"]);
+    expect(provider.list).not.toHaveBeenCalled();
+  });
+
   it("hands what a read of a folder shows to the prefetcher, which decides if the folder is chosen", async () => {
     const { service, schedule, provider } = build();
     for (const folder of ["inbox", "archive"] as const) await service.list({ folder });

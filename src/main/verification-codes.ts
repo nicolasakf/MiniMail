@@ -90,6 +90,11 @@ export class VerificationCodes {
     return entry.code;
   }
 
+  /** Respect earlier detections without sending a tab's matches to a model. */
+  knownCode(id: string): boolean {
+    return !!(this.cache.get(id)?.code || this.cache.get(`any:${id}`)?.code);
+  }
+
   /** Whether the message carries a one-time code (see `codeFor`). */
   async carriesCode(detail: MessageDetail): Promise<boolean> {
     return (await this.codeFor(detail)) !== null;

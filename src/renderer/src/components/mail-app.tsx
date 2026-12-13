@@ -69,6 +69,7 @@ import { ConfirmPopover } from "@/components/ui/confirm-popover";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCategories } from "@/hooks/use-categories";
+import { ExtensionPanel, useExtensionTabs, type ExtensionScreen } from "@/components/mail/extension-tabs";
 import { useDashboardMail } from "@/hooks/use-dashboard-mail";
 import { useConversationMail, useStoredConversation } from "@/hooks/use-conversation-mail";
 import { useMinimizedCategories } from "@/hooks/use-minimized-categories";
@@ -93,8 +94,8 @@ import { recordUnsubscribed, useUnsubscribed } from "@/lib/unsubscribed";
 import { blockSections, blockTargets, emailTargets, muteMenuLabel, muteSections, priorityChoiceSections, useBlockList, type MuteKind } from "@/lib/blocklist";
 import { mutedCheck, withMute } from "@/lib/mute";
 import { useNotificationSettings } from "@/hooks/use-notification-settings";
-import { useSwipeBack } from "@/hooks/use-swipe-back";
-import { SwipeBackArrow } from "@/components/mail/swipe-back-arrow";
+import { SwipeArea } from "@/components/mail/swipe-area";
+import { backStep, canReturnTo, type MailLocation } from "@/lib/mail-navigation";
 import { TargetsDialog } from "@/components/mail/targets-dialog";
 import { targetsAsk, type TargetsAsk } from "@/lib/targets-confirm";
 import { prioritySections, setBlockedClearingPriority, setPriority, togglePriority, usePriority } from "@/lib/priority";
@@ -327,8 +328,9 @@ export function MailApp() {
   );
 
   // --- Dashboard: statistics over Inbox, Archive, Spam and Trash, and the mail behind them -------
-  const [screen, setScreen] = useState<"mail" | "dashboard">("mail");
+  const [screen, setScreen] = useState<"mail" | "dashboard" | ExtensionScreen>("mail");
   const onDashboard = screen === "dashboard";
+  const onExtension = typeof screen === "object";
   const [dashboardRange, setDashboardRange] = useState<DashboardRange>("30d");
   const [volumeBy, setVolumeBy] = useState<VolumeGrouping>("read");
   /** What a Dashboard click picked; its mail is listed instead of the charts. */
@@ -618,6 +620,12 @@ export function MailApp() {
     setSearchOpen(false);
   }, [setQuery]);
 
+  const extensions = useExtensionTabs((next) => {
+    setScreen(next);
+    setDrill(null);
+    clearListState();
+  });
+
   const openDashboard = useCallback(() => {
     setScreen("dashboard");
     setDrill(null);
@@ -679,19 +687,20 @@ export function MailApp() {
 
   // The group stays open while the unread filter hides all its mail (it then shows the empty state);
   // it only closes once it has no mail at all.
-  const openGroup = useMemo(() => {
-    if (openGroupKind === PRIORITY_GROUP) {
+  const groupFor = useCallback((kind: GroupKind | null) => {
+    if (kind === PRIORITY_GROUP) {
       // The priority list is not a category: it works from every view tab and holds the conversations
       // of marked senders and domains too. It opens with the unread filter on (see `priorityOpen`).
       const isPriority = (thread: Thread) => isPriorityThread(priority, thread);
       if (folder !== "inbox" || onDashboard || !allThreads.some(isPriority)) return null;
       return { def: PRIORITY_GROUP_DEF, threads: threads.filter(isPriority) };
     }
-    if (!focused || openGroupKind === null) return null;
-    const def = groupDefs(categories).find((candidate) => candidate.kind === openGroupKind);
-    if (!def || threadsInGroup(inDrill ? drillThreads : allThreads, openGroupKind).length === 0) return null;
-    return { def, threads: threadsInGroup(threads, openGroupKind) };
-  }, [focused, openGroupKind, categories, allThreads, drillThreads, inDrill, threads, priority, folder, onDashboard]);
+    if (!focused || kind === null) return null;
+    const def = groupDefs(categories).find((candidate) => candidate.kind === kind);
+    if (!def || threadsInGroup(inDrill ? drillThreads : allThreads, kind).length === 0) return null;
+    return { def, threads: threadsInGroup(threads, kind) };
+  }, [focused, categories, allThreads, drillThreads, inDrill, threads, priority, folder, onDashboard]);
+  const openGroup = useMemo(() => groupFor(openGroupKind), [groupFor, openGroupKind]);
 
   const senderView = activeView === "sender";
   const senders = useMemo(() => (senderView ? buildSenders(threads) : []), [senderView, threads]);
@@ -782,21 +791,22 @@ export function MailApp() {
    */
   const split =
     (appearance.splitView || (folder === "drafts" && !inDrill)) &&
-    !(onDashboard && !drill) &&
+    !onExtension && !(onDashboard && !drill) &&
     !(accountsLoaded && accounts.length === 0);
-  const openThread = useMemo(
+  const threadFor = useCallback(
     // Looked up unfiltered: reading a conversation must not make it vanish from under the reader.
-    () =>
-      openThreadId
+    (id: string | null) =>
+      id
         ? // A conversation the server no longer has stays as it was while it is open, to say what happened.
-          ((held?.gone && held.thread.id === openThreadId ? held.thread : undefined) ??
-          (inDrill ? drillThreads : allThreads).find((thread) => thread.id === openThreadId) ??
+          ((held?.gone && held.thread.id === id ? held.thread : undefined) ??
+          (inDrill ? drillThreads : allThreads).find((thread) => thread.id === id) ??
           // A draft written here is not in the server's list: it is found among the Drafts rows.
-          localDraftThreads.find((thread) => thread.id === openThreadId) ??
-          (held?.thread.id === openThreadId ? held.thread : undefined))
+          localDraftThreads.find((thread) => thread.id === id) ??
+          (held?.thread.id === id ? held.thread : undefined))
         : undefined,
-    [openThreadId, inDrill, drillThreads, allThreads, localDraftThreads, held],
+    [inDrill, drillThreads, allThreads, localDraftThreads, held],
   );
+  const openThread = useMemo(() => threadFor(openThreadId), [threadFor, openThreadId]);
   useEffect(() => {
     if (held && held.thread.id !== openThreadId) setHeld(null);
   }, [held, openThreadId]);
@@ -904,7 +914,7 @@ export function MailApp() {
   /** Several conversations are selected: the pane shows how many instead of one of them. */
   const paneSelection = split && checked.size > 0;
   /** The senders panel has the keyboard: only in the Sender view with its list on screen. */
-  const senderPanelFocused = senderPanelFocus && senderView && !fullOpen && !(onDashboard && !drill);
+  const senderPanelFocused = !onExtension && senderPanelFocus && senderView && !fullOpen && !(onDashboard && !drill);
 
   /** Shows a conversation (or nothing) beside the list. Arrowing waits a beat so a run of presses loads one. */
   /** The list's width while it is being resized; it is saved once the drag ends. */
@@ -2214,6 +2224,64 @@ export function MailApp() {
     if (itemMenu && menuEntries.length === 0) setItemMenu(null);
   }, [itemMenu, menuEntries.length]);
 
+  // Only explicit Back, Escape and swipes create a way forward. A move or deletion never does.
+  const location = useMemo<MailLocation>(
+    () => ({ drill, group: openGroupKind, threadId: openThreadId, full: fullOpen, query }),
+    [drill, openGroupKind, openThreadId, fullOpen, query],
+  );
+  const [forward, setForward] = useState<{
+    page: MailLocation;
+    selectedKey: string | null;
+    searchOpen: boolean;
+    kept: Set<string> | null;
+  }[]>([]);
+  const backKind = backStep(location);
+  const goBack = useCallback(() => {
+    if (!backKind) return;
+    clearTimeout(paneTimer.current);
+    const kept = backKind === "drill" ? drillKept.current.keys : null;
+    setForward((path) => [...path, { page: location, selectedKey, searchOpen, kept }]);
+    if (backKind === "thread") leaveFull();
+    else if (backKind === "group") closeGroup();
+    else closeDrill();
+  }, [backKind, location, selectedKey, searchOpen, leaveFull, closeGroup, closeDrill]);
+
+  const next = forward.at(-1);
+  const canGoForward = useMemo(() => {
+    if (!next || !canReturnTo(location, next.page)) return false;
+    // A conversation may have moved away, or a category emptied, since Back.
+    if (backStep(next.page) === "thread") return !!threadFor(next.page.threadId);
+    if (backStep(next.page) === "group") return !!groupFor(next.page.group);
+    return true;
+  }, [location, next, threadFor, groupFor]);
+  useEffect(() => {
+    if (next && !canGoForward) setForward([]);
+  }, [next, canGoForward]);
+  useEffect(() => {
+    setForward((path) => path.length ? [] : path);
+  }, [screen, folder, scope, view, senderKey, senderDomain, appearance.splitView, dashboardRange]);
+
+  const goForward = () => {
+    if (!next || !canGoForward) return;
+    const { page, selectedKey, kept } = next;
+    setForward((path) => path.slice(0, -1));
+    if (kept) {
+      // Keep the conversations that became read while the Dashboard list was open.
+      drillKept.current = { drill: page.drill, keys: kept };
+      setDrill(page.drill);
+      setQuery(page.query);
+      setSearchOpen(next.searchOpen);
+    }
+    openFirstInPane.current = false;
+    setOpenGroupKind(page.group);
+    setSelectedKey(selectedKey);
+    anchorKey.current = selectedKey;
+    setSenderPanelFocus(false);
+    setChecked(new Set());
+    showInPane(page.threadId);
+    setReadFull(page.full && split);
+  };
+
   const pendingConfirm = useRef<PendingConfirm | null>(null);
   const clearPendingConfirm = useCallback(() => {
     if (!pendingConfirm.current) return;
@@ -2246,14 +2314,14 @@ export function MailApp() {
       const unread = matchesShortcut(shortcuts.unreadOnly, press);
       if (!unread && !matchesShortcut(shortcuts.markAllRead, press)) return;
       if (activeComposer || dialogOpen || isTypingTarget(event.target)) return;
-      if (onDashboard && !drill) return; // the charts have no list
+      if (onExtension || (onDashboard && !drill)) return; // the charts have no list
       event.preventDefault();
       if (unread) setUnreadOnly(!unreadOnly);
       else markAllRead();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMac, shortcuts, activeComposer, dialogOpen, onDashboard, drill, unreadOnly, setUnreadOnly, markAllRead]);
+  }, [isMac, shortcuts, activeComposer, dialogOpen, onExtension, onDashboard, drill, unreadOnly, setUnreadOnly, markAllRead]);
 
   // The sidebar's tabs (⌘1–⌘4 by default): Dashboard, Inbox, Drafts, Sent.
   useEffect(() => {
@@ -2279,7 +2347,7 @@ export function MailApp() {
 
       // The Dashboard's charts have no list shortcuts, only ⌘Z to take back the last action. The
       // mail behind a chart is an ordinary list and uses all of them.
-      if (onDashboard && !drill) {
+      if (onExtension || (onDashboard && !drill)) {
         if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === "z") {
           if (!isTypingTarget(event.target) && undo()) event.preventDefault();
         }
@@ -2426,15 +2494,14 @@ export function MailApp() {
 
       switch (meaning) {
         case "Escape":
-          if (fullOpen) leaveFull();
+          if (fullOpen) goBack();
           else if (checked.size > 0) setChecked(new Set());
           // Inside a category or a Dashboard list the pane's conversation was opened for you: Esc goes back at once.
-          else if (openThread && !openGroup && !inDrill) showInPane(null);
-          else if (openGroup) closeGroup();
+          else if (backKind === "thread" || backKind === "group") goBack();
           else if (searchOpen) {
             setQuery("");
             setSearchOpen(false);
-          } else if (inDrill) closeDrill();
+          } else if (inDrill) goBack();
           return;
         case "Tab": {
           // Cycles the Smart / Sender / List tabs (Shift+Tab goes back); only while their header shows.
@@ -2560,14 +2627,15 @@ export function MailApp() {
     act,
     actOnThread,
     changeView,
-    closeDrill,
+    backKind,
+    goBack,
     drill,
     inDrill,
     listFolder,
     listOnly,
     onDashboard,
+    onExtension,
     clearPendingConfirm,
-    closeGroup,
     activeComposer,
     moveSelection,
     moveBelowCards,
@@ -2808,7 +2876,7 @@ export function MailApp() {
   const senderPanelState = useSenderPanelState(
     senders,
     activeSenderKey,
-    activeView === "sender" && !showNoAccounts && (!onDashboard || inDrill),
+    activeView === "sender" && !showNoAccounts && !onExtension && (!onDashboard || inDrill),
     () => pickDomain(null),
   );
   senderPanelRef.current = senderPanelState;
@@ -2936,25 +3004,15 @@ export function MailApp() {
     </section>
   ) : null;
 
-  /** What a swipe to the left goes back to, as Escape does; null when there is nothing to go back to. */
-  const swipeBack =
-    fullOpen && openThread
-      ? () => leaveFull()
-      : paneThread && !openGroup && !inDrill
-        ? () => showInPane(null)
-        : openGroup
-          ? closeGroup
-          : inDrill
-            ? closeDrill
-            : null;
-  const mainRef = useRef<HTMLElement>(null);
-  useSwipeBack(mainRef, swipeBack);
+  const swipeEnabled = !dialogOpen && !onExtension && !showNoAccounts && (fullOpen || checked.size === 0);
 
   return (
     <div className="flex h-full w-full bg-background text-foreground">
       <Rail
         folder={folder}
         dashboard={onDashboard}
+        extensions={api.extensions ? extensions : undefined}
+        activeExtension={onExtension ? screen.id : undefined}
         onOpenDashboard={openDashboard}
         accounts={accounts}
         onNavigate={navigateFolder}
@@ -2974,13 +3032,18 @@ export function MailApp() {
       />
 
       {/* With a thread open there is no list toolbar, so the panel keeps the full height beside it. */}
-      {activeView === "sender" && !showNoAccounts && (!onDashboard || inDrill) && fullOpen && !openGroup && (
+      {activeView === "sender" && !showNoAccounts && !onExtension && (!onDashboard || inDrill) && fullOpen && !openGroup && (
         <SenderPanel {...senderPanelProps} underToolbar={false} />
       )}
 
-      <main ref={mainRef} className="relative flex min-w-0 flex-1 flex-col">
-        <SwipeBackArrow />
-        {onDashboard && showNoAccounts ? (
+      <SwipeArea
+        location={location}
+        back={swipeEnabled && backKind ? goBack : null}
+        forward={swipeEnabled && canGoForward ? goForward : null}
+      >
+        {onExtension ? (
+          <ExtensionPanel key={screen.id + String(screen.preview)} tabs={extensions} screen={screen} back={() => navigateFolder("inbox")} />
+        ) : onDashboard && showNoAccounts ? (
           <NoAccounts demo={api.system.demo} onAdd={() => openAccounts(true)} />
         ) : onDashboard && !drill ? (
           <Dashboard
@@ -3009,7 +3072,7 @@ export function MailApp() {
             thread={viewedThread ?? openThread}
             folder={threadFolder(openThread)}
             accounts={accounts}
-            onBack={() => leaveFull()}
+            onBack={goBack}
             onAction={(action) => {
               actOnThread(action, openThread);
               if (action === "deleteForever") leaveFull(true);
@@ -3035,13 +3098,13 @@ export function MailApp() {
               <GroupHeader
                 group={openGroup.def}
                 count={openGroup.threads.length}
-                onBack={closeGroup}
+                onBack={goBack}
                 {...headerActions}
               />
             ) : (
               <DrillHeader
                 title={drill.title}
-                onBack={closeDrill}
+                onBack={goBack}
                 view={view}
                 onViewChange={changeView}
                 viewExtra={groupToggle}
@@ -3099,7 +3162,7 @@ export function MailApp() {
               <GroupHeader
                 group={openGroup.def}
                 count={openGroup.threads.length}
-                onBack={closeGroup}
+                onBack={goBack}
                 {...headerActions}
               />
             ) : (
@@ -3197,7 +3260,7 @@ export function MailApp() {
         )}
         {/* Centered on the whole content area, not on the list column, which shifts with the sender panel and reading pane. */}
         {bulkBar}
-      </main>
+      </SwipeArea>
 
       {itemMenu && menuEntries.length > 0 && (
         <ItemMenu

@@ -79,6 +79,50 @@ so a new place for these commands must too.
   at 14,336). The list is never cut to fit: `Mention.open` refuses, saying how many fit, so a conversation is never left out
   without a word. Roughly 40 conversations fit with Outlook ids (long), 150 with IMAP ones.
 
+## Custom sidebar tabs (extensions)
+
+- The sidebar **+** and **Edit with…** use the installed agent picker and `Mention.extension`. Main builds the prompt
+  from its own draft path. No mail, tab name, extension-supplied instructions or automatic send. The CLI can be off.
+- Keep **draft, installed code and mail separate**. A draft under `userData/sidebar-tabs/drafts/<uuid>` gets
+  `manifest.json`, `tab.js`, `SDK.md` and `sample.json` from `main/extensions/starter.ts`. Preview only sees examples and
+  temporary state. Approval binds to the previewed revision. Only the approved snapshot, stored with its grants and
+  private state in a separate encrypted file, can read mail. A broken draft never replaces it on its own.
+  Preserve SDK v1 (`shared/extensions.ts`, `main/extensions/sdk.ts`) across updates. Migrate a changed disk format,
+  leave newer files untouched and test both paths. Removal must leave all built-in screens working.
+- Guest JavaScript runs in QuickJS WebAssembly in a disposable worker. No host functions or imports. Return JSON.
+  `extension-frame.tsx` displays sanitized markup in a script-free frame. Never evaluate code in MiniMail, grant
+  the frame scripts, put guest text in srcdoc or expose a general IPC bridge. Only MiniMail binds the buttons.
+- `ExtensionHost` checks permissions in main. Search stored mail, screen through `rowForCli`, withhold sign-in mail
+  and mask links. A click and a background action have separate grants. Only matching messages can be targeted.
+  All changes go through the page’s mail actions with Undo and a Log entry naming the extension.
+- SDK v1 defaults to summaries. Ask separately for `readBody` (full, screened plain text), `downloadBody`
+  (requires read access, fetches missing text of matching stored rows via provider prefetch, optionally gated via
+  `downloadBodyWhen`), and `readAttachments` (local safe extraction of PDF, Office and text attachments cached
+  encrypted in `mail.sqlite` `tab_attachments`, version 7; scripts rejected, links masked, and attachment sign-in
+  codes withhold the entire message). All default off; `SavedTab` v4 migrates v1/v2/v3 cleanly without widening
+  grants. Set `bodyInScript: false` to supply bodies/attachments only to AI tasks and omit raw text from QuickJS.
+  Keep sign-in screening local to tabs, including known code detections, `detailCarriesCode` and `attachmentCarriesCode`.
+  Use `messageForCli` with links hidden and full text. Never expose raw HTML, files or the CLI's code override.
+  Body and attachment saves refresh the view; leaving the tab cancels queued downloads unless background access is granted.
+- Discovery supports union `queries`, `exclude` and `lookback` (`main/extensions/query.ts`). UI interactions support
+  declarative safe `<form>` / `<input>` / `<select>` / `<textarea>` controls (`extension-dom.ts`, `extension-frame.tsx`,
+  still zero iframe scripts, blocking `file`/`password`/`action`/`method`) with scroll/focus/`<details>` preservation,
+  reusing `TabProjectionCache` (`main/extensions/cache.ts`) so UI events skip re-querying SQLite and re-decrypting bodies.
+  Preview stays synthetic-only, exposes script errors safely (`previewError`) and shows count-only `previewStats` plus
+  estimated maximum AI cost (`main/extensions/estimate.ts`).
+- [Sidebar AI tasks](docs/sidebar-tab-sdk.md) are declared in the manifest (`choice`, `extract` with scalars/enums/arrays,
+  `text`), with optional `when` gating on `choice` tasks (`skipped` never bills and settles arrivals). Main binds each grant
+  to its provider and model, runs automatic tasks concurrently (4 per tab, batched UI refresh, backoff on consecutive
+  failures, Pause/Resume/Retry failed/Clear cache), constructs one screened input per task and message, and never exposes
+  the key. Keep prompts static, previews synthetic and mail actions separately approved. Persist encrypted results and
+  in-flight markers in `mail.sqlite` (`tab_answers`, version 6) before allowing a repeat. Never auto-retry a billable
+  failure. Use `providerOptions` from `ai-provider.ts` for zero data retention on every Vercel Gateway request.
+- Background updates are opt-in, triggered by local row, text, attachment and sorting changes. Automatic changes and
+  notifications apply only to newly matching Inbox messages after activation. Optional `schedule: "daily"` (`TabScheduler`,
+  `onSchedule`, requires `background` and separate `schedule` grant) runs at most once per local calendar day (`lastScheduled`)
+  while awake and online. Record handled ids and `lastScheduled` before dispatch, so Undo and restart cannot replay.
+  Keep any new activity behind the wake and online check.
+
 ## Keyboard shortcuts are one list the person can change
 
 Every shortcut the person can change is a command in `shared/shortcuts.ts` (Settings, Shortcuts). Never compare

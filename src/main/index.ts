@@ -21,6 +21,14 @@ import { askThroughPage } from "./cli/ask";
 import { notificationValues } from "@shared/cli-settings";
 import { abortableSleep, handleCliRequest, UndoRefs, type CliBackend } from "./cli/commands";
 import { CliController } from "./cli/controller";
+import { TabAI } from "./extensions/ai";
+import { TabAttachments } from "./extensions/attachments";
+import { TabEstimator } from "./extensions/estimate";
+import { ExtensionHost } from "./extensions/host";
+import { computePreviewStats, runTabQueries } from "./extensions/query";
+import { TabStore } from "./extensions/store";
+import { runTab } from "./extensions/run";
+import { rowCarriesCode } from "./cli/redact";
 import { Mention } from "./mention";
 import { AttachmentStore } from "./cli/attachment-save";
 import { CliJobs } from "./cli/jobs";
@@ -247,10 +255,16 @@ function createWindow(): void {
   // Only a reload of the page itself: "did-start-loading" also fires for the iframe that shows a message, and
   // the page does not announce itself again then, so the CLI would wait for it until it timed out.
   window.webContents.on("did-start-navigation", (details) => {
-    if (details.isMainFrame && !details.isSameDocument) pageBridge?.pageGone("The MiniMail window reloaded.");
+    if (details.isMainFrame && !details.isSameDocument) {
+      extensions?.leave();
+      pageBridge?.pageGone("The MiniMail window reloaded.");
+    }
   });
   window.on("closed", () => {
-    if (mainWindow === window) mainWindow = null;
+    if (mainWindow === window) {
+      extensions?.leave();
+      mainWindow = null;
+    }
     pageBridge?.pageGone("The MiniMail window was closed.");
   });
 
@@ -416,6 +430,8 @@ function openView(title: string, conversations: string[]): string {
   return name;
 }
 
+let extensions: ExtensionHost | undefined;
+
 function startPolling(): void {
   const refresh = (): void => {
     polling.refreshed();
@@ -431,6 +447,7 @@ function startPolling(): void {
   powerMonitor.on("unlock-screen", () => polling.woke());
   pollTimer = setInterval(() => {
     if (polling.tick(net.isOnline(), service?.allPushing() ?? false)) refresh();
+    extensions?.resume();
   }, POLL_INTERVAL_MS);
 }
 
@@ -505,6 +522,7 @@ if (!app.requestSingleInstanceLock()) {
       onUpdated: () => {
         if (!polling.awake) return; // The refresh after waking brings the answers.
         mainWindow?.webContents.send(IPC.mailChanged);
+        extensions?.refresh();
         void notifier?.check(); // A message waiting for its category may be ready now.
       },
     });
@@ -726,6 +744,49 @@ if (!app.requestSingleInstanceLock()) {
       respond: (id, response) => service!.respondToInvitation(id, response),
       notify: (title, body) => showNotification({ title, body, silent: false }),
     };
+    const mention = new Mention({
+      installed: (scheme) => app.getApplicationNameForProtocol(`${scheme}://`) !== "",
+      open: (url) => shell.openExternal(url),
+    });
+    const tabsReady = () => polling.ready(net.isOnline());
+    const readTabQuery = ({ query, folders }: { query: string; folders: ("inbox" | "archive" | "sent" | "spam" | "trash")[] }) =>
+      query.trim()
+        ? service!.searchStored({ query, folders, priority: isPriorityRow, showCodes: false })
+        : service!.storedIn({ folders });
+    extensions = new ExtensionHost({
+      store: new TabStore(join(userData, "sidebar-tabs"), safeStorage),
+      ai: new TabAI({
+        db: savedText.database(), cipher: safeStorage, settings: aiSettings, keys, ready: tabsReady,
+        refresh: () => extensions?.refresh(),
+        accountExists: (id) => store.list().some((account) => account.id === id),
+      }),
+      attachments: new TabAttachments({
+        db: savedText.database(),
+        cipher: safeStorage,
+        fetch: (messageId, attachmentId) => service!.attachment(messageId, attachmentId),
+        ready: tabsReady,
+        onSaved: () => extensions?.attachmentsSaved(),
+      }),
+      estimator: new TabEstimator(),
+      mention, backend: cliBackend, run: runTab,
+      accounts: () => store.list().map((account) => ({
+        id: account.id, email: account.email, alias: account.alias, displayName: account.displayName,
+      })),
+      read: readTabQuery,
+      stats: async (manifest) => {
+        const found = await runTabQueries(manifest, (query, folders) => readTabQuery({ query, folders }));
+        const visible = found.messages.filter((row) => !rowCarriesCode(row) && !codes.knownCode(row.id));
+        return computePreviewStats(visible, (row) => savedText.forTab(row) !== undefined, found.scope.stored);
+      },
+      savedBody: (row) => savedText.forTab(row),
+      knownCode: (id) => codes.knownCode(id),
+      fetchText: (ids, ready) => service!.prefetchText(ids, ready),
+      ready: tabsReady,
+      changed: () => mainWindow?.webContents.send(IPC.extensionsChanged),
+    });
+    rows.onChange = () => extensions?.refresh();
+    savedText.onSaved = () => extensions?.textSaved();
+    savedText.onDropAccount = (accountId) => extensions?.dropAccount(accountId);
     cliServer = new CliServer({
       socketPath: paths.socket,
       enabled: () => cliSettings.get().enabled,
@@ -798,11 +859,8 @@ if (!app.requestSingleInstanceLock()) {
       pageBridge: bridge,
       updater,
       history,
-      mention: new Mention({
-        installed: (scheme) => app.getApplicationNameForProtocol(`${scheme}://`) !== "",
-        // Only links `Mention` builds from its own list of schemes arrive here, never one the page chose.
-        open: (url) => shell.openExternal(url),
-      }),
+      mention,
+      extensions,
     });
 
     registerComposerWindows(() => mainWindow, rendererUrl, protectNavigation);
@@ -840,6 +898,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("will-quit", () => {
     recordInfo("app", "MiniMail quit");
     flushJournal();
+    extensions?.stop();
     delivery?.stop();
     updater?.stop();
     void cliServer?.stop(); // removes the socket file at once

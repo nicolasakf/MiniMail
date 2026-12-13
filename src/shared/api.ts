@@ -296,6 +296,10 @@ export interface MiniMailApi {
     /** New or changed events, batched; returns the way to stop listening. */
     onChanged(listener: (events: AppEvent[]) => void): () => void;
   };
+  extensions?: {
+    request(request: import("./extensions").ExtensionRequest): Promise<import("./extensions").ExtensionReply>;
+    onChanged(listener: () => void): () => void;
+  };
   mention: {
     /** The supported coding agents installed on this computer (Claude, ChatGPT, Cursor), with their icons. */
     apps(): Promise<MentionApp[]>;

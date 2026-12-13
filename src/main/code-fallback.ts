@@ -5,7 +5,7 @@ import { textForModel, type CodeSource } from "@shared/verification-code";
 import { wellFormed } from "@shared/well-formed";
 import type { Contact } from "@shared/types";
 
-import { chatModel } from "./ai-provider";
+import { chatModel, providerOptions } from "./ai-provider";
 import { DescribedError, describeAiError } from "./jev";
 
 /** Reads a code out of an email the rules could not make sense of; null when there is none. */
@@ -30,6 +30,7 @@ export function buildCodePrompt(input: CodeSource & { from: Contact }): string {
 export async function checkCodeModel(provider: ChatProvider, apiKey: string, modelId: string): Promise<void> {
   const { generateText } = await import("ai");
   await generateText({
+    providerOptions: providerOptions(provider),
     model: await chatModel(provider, apiKey, modelId),
     prompt: "Reply with the single word: ok",
     temperature: 0,
@@ -50,6 +51,7 @@ export function createCodeFallback(provider: ChatProvider, apiKey: string, model
       // Loaded on demand: the SDK is large and most launches never need it.
       const { generateText, Output } = await import("ai");
       const result = await generateText({
+        providerOptions: providerOptions(provider),
         model: await chatModel(provider, apiKey, modelId),
         output: Output.object({ schema: answerSchema }),
         system: SYSTEM,

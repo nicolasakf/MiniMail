@@ -2,6 +2,8 @@ import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
 
 import { composeLibrarySchema } from "@shared/compose-library";
+import { extensionRequest } from "@shared/extensions";
+import type { ExtensionHost } from "./extensions/host";
 import { IPC } from "@shared/ipc";
 import {
   actionSchema,
@@ -123,6 +125,7 @@ export function registerIpc(options: {
   updater: Updater;
   history: HistorySync;
   mention: Mention;
+  extensions: ExtensionHost;
 }): void {
   const { service, attachmentFiles, notifier, notificationSettings, offlineSettings, categorizer, completer, aiSettings, codes, logos, logoSettings, trusted, delivery, composeLibrary, drafts, prefs, journal, oauthConfig, rendererUrl, openExternal, openLog, openNotificationSettings, cli, pageBridge, updater, history, mention } = options;
   const sortPrices = new SortPrices();
@@ -416,6 +419,10 @@ export function registerIpc(options: {
   handle(IPC.updatesGet, () => updater.settings());
   handle(IPC.updatesSet, (settings: unknown) => updater.setSettings(updateSettingsSchema.parse(settings)));
   handle(IPC.openExternal, (url: unknown) => openExternal(z.string().parse(url)));
+  handleFrom(IPC.extensions, (event, input: unknown) => {
+    if (event.senderFrame !== event.sender.mainFrame) throw new Error("Only the MiniMail window can manage tabs.");
+    return options.extensions.handle(extensionRequest.parse(input));
+  });
   handle(IPC.mentionApps, () => mention.apps());
   handle(IPC.mentionOpen, (request: unknown) => {
     const { app, messageIds } = mentionRequestSchema.parse(request);

@@ -134,7 +134,14 @@ describe("BodyStore", () => {
     expect(view.get("inbox", "3", "2")).toBeDefined();
 
     store.forAccount("b").put("inbox", "1", "1", body());
+    const db = store.database()!;
+    for (const account of ["a", "b"]) {
+      db.prepare("INSERT INTO tab_answers VALUES ('id', ?, 'hash', ?)").run(account, Buffer.from("sealed"));
+      db.prepare("INSERT INTO tab_attachments VALUES (?, 'm1', 'att1', ?)").run(account, Buffer.from("sealed"));
+    }
     store.dropAccount("a");
+    expect(db.prepare("SELECT account FROM tab_answers").all()).toEqual([{ account: "b" }]);
+    expect(db.prepare("SELECT account FROM tab_attachments").all()).toEqual([{ account: "b" }]);
     expect(view.get("inbox", "3", "2")).toBeUndefined();
     expect(store.forAccount("b").get("inbox", "1", "1")).toBeDefined();
   });
@@ -283,7 +290,7 @@ describe("BodyStore", () => {
     expect(launch().forAccount("a").get("inbox", "1", "1")?.html).toBe("<p>kept</p>");
     open.pop()!.close();
     const check = new DatabaseSync(file, { readOnly: true });
-    expect(check.prepare("SELECT value FROM meta WHERE key = 'version'").get()).toEqual({ value: "5" });
+    expect(check.prepare("SELECT value FROM meta WHERE key = 'version'").get()).toEqual({ value: "7" });
     expect(check.prepare("SELECT COUNT(*) AS n FROM preview_failures").get()).toEqual({ n: 0 });
     expect(check.prepare("SELECT COUNT(*) AS n FROM thread_links").get()).toEqual({ n: 0 });
     check.close();
@@ -300,10 +307,23 @@ describe("BodyStore", () => {
     expect(launch().forAccount("a").get("inbox", "1", "1")?.html).toBe("<p>kept</p>");
     open.pop()!.close();
     const check = new DatabaseSync(file, { readOnly: true });
-    expect(check.prepare("SELECT value FROM meta WHERE key = 'version'").get()).toEqual({ value: "5" });
+    expect(check.prepare("SELECT value FROM meta WHERE key = 'version'").get()).toEqual({ value: "7" });
     expect(check.prepare("SELECT COUNT(*) AS n FROM thread_links").get()).toEqual({ n: 0 });
+    expect(check.prepare("SELECT COUNT(*) AS n FROM tab_attachments").get()).toEqual({ n: 0 });
     check.close();
     expect(reported).toEqual([]);
+  });
+
+  it("adds encrypted tab answers and attachments when upgrading from v5/v6 without dropping stored mail", () => {
+    launch().forAccount("a").put("inbox", "1", "1", body());
+    open.pop()!.close();
+    const old = new DatabaseSync(file);
+    old.exec("DROP TABLE tab_answers; DROP TABLE tab_attachments; UPDATE meta SET value = '5' WHERE key = 'version'");
+    old.close();
+    const store = launch();
+    expect(store.forAccount("a").get("inbox", "1", "1")?.html).toBe("<p>Hello</p>");
+    expect(store.database()!.prepare("SELECT COUNT(*) AS n FROM tab_answers").get()).toEqual({ n: 0 });
+    expect(store.database()!.prepare("SELECT COUNT(*) AS n FROM tab_attachments").get()).toEqual({ n: 0 });
   });
 
   it("leaves a file from a newer MiniMail alone", () => {

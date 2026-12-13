@@ -6,6 +6,8 @@ import { hintText, shortcutHint, type ShortcutId } from "@shared/shortcuts";
 import type { Account, MailFolder, HistoryState } from "@shared/types";
 import { updateButton } from "@shared/updates";
 
+import { AddExtension, type ExtensionTabs } from "./extension-tabs";
+import { categoryMenuIcon } from "./category-icon";
 import { LogPopover } from "@/components/mail/log-popover";
 import { FLAT_KEY } from "@/components/ui/keys";
 import { ShortcutHint } from "@/components/ui/keyboard-shortcut-badge";
@@ -120,6 +122,8 @@ interface RailProps {
   folder: MailFolder;
   /** The Dashboard is on screen instead of a folder. */
   dashboard: boolean;
+  extensions?: ExtensionTabs;
+  activeExtension?: string;
   onOpenDashboard: () => void;
   accounts: readonly Account[];
   onNavigate: (folder: MailFolder) => void;
@@ -198,8 +202,10 @@ function activityLabel(
   syncing: "downloading" | "checking" | undefined,
   history: HistoryState["accounts"],
   storedSort?: { done: number; total: number },
+  tabDownloads?: string,
 ): string {
   const parts: string[] = [];
+  if (tabDownloads) parts.push(tabDownloads);
   if (history.length > 0) parts.push(historyLabel(history));
   if (syncing) parts.push(syncing === "downloading" ? "Downloading your mail" : "Checking for new mail");
   if (storedSort) parts.push(storedSortLabel(storedSort));
@@ -211,6 +217,8 @@ function activityLabel(
 export function Rail({
   folder,
   dashboard,
+  extensions,
+  activeExtension,
   onOpenDashboard,
   onNavigate,
   drafts = 0,
@@ -229,6 +237,8 @@ export function Rail({
   const hints = useShortcutHints(isMac);
   const shortcuts = useShortcuts();
   const settingsHint = shortcutHint(shortcuts.settings);
+  const pending = extensions?.tabs.reduce((count, tab) => count + tab.downloading, 0) ?? 0;
+  const tabDownloads = pending ? `Downloading message text for sidebar tabs · ${pending} left` : undefined;
   /** The folder's shortcut as text, and whether it uses ⌘ / Ctrl: only those show while that key is held. */
   const shortcut = (id: ShortcutId) => {
     const chosen = shortcuts[id];
@@ -240,7 +250,7 @@ export function Rail({
     // The outer wrapper insets the rail from the window edges (top clears the macOS traffic lights).
     <div className="electron-window-drag flex shrink-0 pb-3 pl-3 pr-3 pt-12">
       <nav aria-label="Folders" className="flex w-[48px] flex-col items-center py-3">
-        <div className="flex flex-col items-center gap-1.5">
+        <div className="flex min-h-0 w-full flex-col items-center gap-1.5 overflow-y-auto py-1 [&>button]:shrink-0">
           <RailButton
             icon={ChartColumn}
             label="Dashboard"
@@ -252,7 +262,7 @@ export function Rail({
           <RailButton
             icon={Mail}
             label={FOLDER_TITLES.inbox}
-            active={!dashboard && folder === "inbox"}
+            active={!activeExtension && !dashboard && folder === "inbox"}
             onClick={() => onNavigate("inbox")}
             {...shortcut("inboxFolder")}
           />
@@ -261,21 +271,29 @@ export function Rail({
               key={target}
               icon={icon}
               label={FOLDER_TITLES[target]}
-              active={!dashboard && folder === target}
+              active={!activeExtension && !dashboard && folder === target}
               onClick={() => onNavigate(target)}
               badge={target === "drafts" ? drafts : 0}
               {...shortcut(target === "drafts" ? "draftsFolder" : "sentFolder")}
             />
           ))}
+          {extensions && <>
+            <span aria-hidden className="groove-h my-1.5 w-6 shrink-0" />
+            {extensions.tabs.filter((tab) => tab.enabled).map((tab) => (
+              <RailButton key={tab.id} icon={categoryMenuIcon(tab.icon)} label={tab.name} active={activeExtension === tab.id}
+                badge={tab.badge} onClick={() => extensions.select({ id: tab.id, preview: false })} />
+            ))}
+            <AddExtension tabs={extensions} />
+          </>}
         </div>
 
         <div className="mt-auto flex flex-col items-center gap-3">
-          {(sorting > 0 || storedSort || syncing || history.length > 0) && (
+          {(sorting > 0 || storedSort || syncing || history.length > 0 || tabDownloads) && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <div
                   role="status"
-                  aria-label={activityLabel(sorting, syncing, history, storedSort)}
+                  aria-label={activityLabel(sorting, syncing, history, storedSort, tabDownloads)}
                   className="electron-no-drag relative flex size-9 items-center justify-center rounded-full text-sidebar-primary"
                 >
                   <LoaderCircle className="size-5 animate-spin" />
@@ -287,6 +305,7 @@ export function Rail({
                 </div>
               </TooltipTrigger>
               <TooltipContent side="right" className="max-w-64">
+                {tabDownloads && <p>{tabDownloads}</p>}
                 {syncing && <p>{SYNCING_TEXT[syncing]}</p>}
                 {syncing && (
                   <AccountSyncList

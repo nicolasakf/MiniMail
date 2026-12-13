@@ -311,7 +311,7 @@ async function draft(request: Extract<PageRequest, { kind: "draft" }>, deps: Pag
 export async function handlePageRequest(request: PageRequest, deps: PageDeps): Promise<PageResult> {
   switch (request.kind) {
     case "mail": {
-      const { batch, count, ref } = deps.perform(request.action, request.rows.map((row) => row.id), request.rows, { via: VIA });
+      const { batch, count, ref } = deps.perform(request.action, request.rows.map((row) => row.id), request.rows, { via: request.extension ? `extension ${request.extension}` : VIA });
       if (count === 0) return NOTHING;
       return { outcome: await deps.settle(batch, request.settleMs ?? SETTLE_MS), count, ref };
     }

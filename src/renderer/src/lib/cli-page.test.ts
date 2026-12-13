@@ -141,6 +141,16 @@ beforeEach(() => {
 });
 
 describe("mail commands", () => {
+  it("attributes extension changes to the right tab and keeps the message Undo", async () => {
+    const actions = deps();
+    const perform = vi.spyOn(actions, "perform");
+    const rows = [mail("1")];
+    const reply = await page.handlePageRequest({ kind: "mail", action: "pin", rows, extension: "Travel" }, actions);
+    expect(perform).toHaveBeenCalledWith("pin", [rows[0].id], rows, { via: "extension Travel" });
+    expect(reply.ref).toBeTruthy();
+    expect(undo.undoStack.undo(reply.ref!)).toBeTruthy();
+  });
+
   it("run the move through the page's own function, as the CLI, and report how it ended", async () => {
     const rows = [mail("1"), mail("2")];
     const result = await page.handlePageRequest({ kind: "mail", action: "archive", rows }, deps());

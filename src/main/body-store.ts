@@ -4,7 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 
 import { z } from "zod";
 
-import type { Contact, MailFolder } from "@shared/types";
+import { parseMessageId } from "@shared/ids";
+import type { Contact, MailFolder, MessageSummary } from "@shared/types";
 
 import type { Cipher } from "./category-store";
 import { reportError } from "./events";
@@ -18,8 +19,10 @@ import { OWN_SCOPE, type BodyView, type StoredBody } from "./providers/types";
  * (`classifications`; see `classification-table.ts`) and the sender logos (`logos`; see `logos/logo-cache.ts`);
  * version 4 adds the previews a sort could not download (`preview_failures`; see `row-store.ts`);
  * version 5 adds the conversations the person merged by hand (`thread_links`; see `thread-link-table.ts`).
+ * Version 6 adds encrypted AI answers for sidebar tabs (`tab_answers`).
+ * Version 7 adds encrypted attachment text extracted for sidebar tabs (`tab_attachments`).
  */
-const VERSION = 5;
+const VERSION = 7;
 type Step = (db: DatabaseSync) => void;
 
 function createRowTables(db: DatabaseSync): void {
@@ -75,11 +78,27 @@ export function createThreadLinkTable(db: DatabaseSync): void {
   );
 }
 
+function createTabAnswers(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS tab_answers (
+    tab TEXT NOT NULL, account TEXT NOT NULL, digest TEXT NOT NULL, data BLOB NOT NULL,
+    PRIMARY KEY (tab, account, digest)
+  ) WITHOUT ROWID`);
+}
+
+function createTabAttachments(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS tab_attachments (
+    account TEXT NOT NULL, message TEXT NOT NULL, attachment TEXT NOT NULL, data BLOB NOT NULL,
+    PRIMARY KEY (account, message, attachment)
+  ) WITHOUT ROWID`);
+}
+
 const STEPS: Readonly<Record<number, Step>> = {
   1: createRowTables,
   2: createKeptTables,
   3: createPreviewFailureTable,
   4: createThreadLinkTable,
+  5: createTabAnswers,
+  6: createTabAttachments,
 };
 
 /** The most the file holds unless the person set another limit; the text read longest ago goes first. */
@@ -122,6 +141,8 @@ const kept = (folder: MailFolder): boolean => folder !== "drafts";
  */
 export class BodyStore {
   private db: DatabaseSync | null = null;
+  onSaved?: () => void;
+  onDropAccount?: (accountId: string) => void;
   private savedSinceTrim = 0;
   private lastStamp = 0;
   private reportedUnreadable = false;
@@ -156,11 +177,25 @@ export class BodyStore {
     }
   }
 
+  /** Like a search, without updating the access time. Do not pair an old IMAP UID with a new message. */
+  forTab(row: MessageSummary): StoredBody | undefined {
+    const ref = parseMessageId(row.id);
+    if (!ref || ref.accountId !== row.accountId || ref.folder !== row.folder) return;
+    const body = this.peek(ref.accountId, ref.folder, ref.nativeId, true);
+    if (body?.messageId && row.internetId && body.messageId !== row.internetId) return;
+    return body;
+  }
+
   /** A saved text read for the search: it does not count as the message being read. */
-  peek(accountId: string, folder: string, nativeId: string): StoredBody | undefined {
+  peek(accountId: string, folder: string, nativeId: string, currentOnly = false): StoredBody | undefined {
     if (!this.db || !this.cipher.isEncryptionAvailable()) return undefined;
     try {
-      const row = this.db.prepare("SELECT data FROM bodies WHERE account = ? AND folder = ? AND native = ?").get(accountId, folder, nativeId) as
+      const query = "SELECT data FROM bodies WHERE account = ? AND folder = ? AND native = ?";
+      // Graph and extra IMAP mailboxes use ids with their own scope.
+      const statement = currentOnly
+        ? this.db.prepare(query + " AND (scope IN ('', ?) OR scope = (SELECT validity FROM folders WHERE account = ? AND folder = ?))")
+        : this.db.prepare(query);
+      const row = statement.get(accountId, folder, nativeId, ...(currentOnly ? [OWN_SCOPE, accountId, folder] : [])) as
         | { data: Uint8Array }
         | undefined;
       return row ? (storedBodySchema.parse(JSON.parse(this.cipher.decryptString(Buffer.from(row.data)))) as StoredBody) : undefined;
@@ -277,6 +312,7 @@ export class BodyStore {
       ).run(accountId, folder, nativeId, scope, data.length, now, accessed, data);
       this.savedSinceTrim += 1;
       if (this.savedSinceTrim >= TRIM_EVERY) this.trim();
+      this.onSaved?.();
     } catch (error) {
       // Saving is an optimisation: the message was downloaded and shown, so it is reported, not thrown.
       reportError("storage", "Could not save a message for offline use", error, { accountId });
@@ -310,6 +346,9 @@ export class BodyStore {
     if (!db) return;
     try {
       db.prepare("DELETE FROM bodies WHERE account = ?").run(accountId);
+      db.prepare("DELETE FROM tab_answers WHERE account = ?").run(accountId);
+      db.prepare("DELETE FROM tab_attachments WHERE account = ?").run(accountId);
+      this.onDropAccount?.(accountId);
     } catch (error) {
       reportError("storage", "Could not forget the saved messages of a removed account", error, { accountId });
     }
@@ -417,6 +456,8 @@ export class BodyStore {
         createKeptTables(db);
         createPreviewFailureTable(db);
         createThreadLinkTable(db);
+        createTabAnswers(db);
+        createTabAttachments(db);
         db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('version', ?)").run(String(VERSION));
       } else {
         if (!Number.isInteger(version) || version < 1) throw new Error(`The saved messages file has an invalid version (${found?.value})`);

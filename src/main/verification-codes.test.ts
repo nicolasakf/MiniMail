@@ -127,6 +127,8 @@ describe("VerificationCodes.carriesCode", () => {
     const { codes } = setup([], () => model);
     expect(await codes.carriesCode(message("m1", "Welcome", "Please enter R7K29X to continue.", OLD))).toBe(true);
     expect(await codes.carriesCode(message("m1", "Welcome", "Please enter R7K29X to continue.", OLD))).toBe(true);
+    expect(codes.knownCode("m1")).toBe(true);
+    expect(codes.knownCode("other")).toBe(false);
     expect(model).toHaveBeenCalledTimes(1); // the second answer came from memory
   });
 

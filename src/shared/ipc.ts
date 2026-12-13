@@ -95,6 +95,8 @@ export const IPC = {
   cliPageRequest: "cli:page-request",
   cliPageReply: "cli:page-reply",
   cliPageReady: "cli:page-ready",
+  extensions: "extensions:request",
+  extensionsChanged: "extensions:changed",
   mentionApps: "mention:apps",
   mentionOpen: "mention:open",
   mentionSearch: "mention:search",

@@ -16,6 +16,7 @@ import { trustSender, untrustSender, useTrustedSenders } from "@/lib/trusted-sen
 import { cn } from "@/lib/utils";
 
 import { QuoteToggle } from "./quote-toggle";
+import { forwardMessageWheel } from "./swipe-area";
 
 const REMOTE_CONTENT = /(?:src|background)\s*=\s*["']?\s*https?:|url\(\s*["']?\s*https?:/i;
 const EXTERNAL_LINK = /^(https?:|mailto:)/i;
@@ -148,21 +149,11 @@ function HtmlBody({ html, from, authenticated, quotes }: { html: string; quotes?
     observer.observe(doc.body);
     doc.querySelectorAll("img").forEach((img) => img.addEventListener("load", resize));
 
-    // A wheel over the message stays inside the frame, so the page's swipe-left-to-go-back never saw it.
-    // Hand a copy to the frame's own element, where it bubbles up like any other. It is not a trusted
-    // event, so it cannot scroll anything a second time.
+    // Wheel events stay inside the frame. The copy bubbles to the reader and cannot scroll a second time.
     doc.addEventListener(
       "wheel",
       (event) => {
-        frameRef.current?.dispatchEvent(
-          new WheelEvent("wheel", {
-            bubbles: true,
-            deltaX: event.deltaX,
-            deltaY: event.deltaY,
-            deltaMode: event.deltaMode,
-            ctrlKey: event.ctrlKey,
-          }),
-        );
+        if (frameRef.current) forwardMessageWheel(frameRef.current, event);
       },
       { passive: true },
     );

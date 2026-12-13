@@ -10,7 +10,7 @@ import {
 import type { Contact } from "@shared/types";
 import { wellFormed } from "@shared/well-formed";
 
-import { chatModel } from "./ai-provider";
+import { chatModel, providerOptions } from "./ai-provider";
 import { DescribedError, describeAiError } from "./jev";
 
 /** Where the cursor is, in the draft the model reads. */
@@ -150,6 +150,7 @@ async function generate(input: GenerateInput): Promise<string> {
   // Loaded on demand: the SDK is large and most launches never need it.
   const { generateText } = await import("ai");
   const result = await generateText({
+    providerOptions: providerOptions(input.provider),
     model: await chatModel(input.provider, input.apiKey, input.model),
     system: input.system,
     prompt: input.prompt,

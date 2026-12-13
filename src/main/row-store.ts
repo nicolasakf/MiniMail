@@ -73,6 +73,7 @@ function memoryDatabase(): DatabaseSync {
  * Rows read once stay in memory, which is what the search runs over (`all`).
  */
 export class RowStore {
+  onChange?: () => void;
   private readonly db: DatabaseSync;
   private readonly cipher: Cipher;
   private readonly held = new Map<string, Map<string, Held>>();
@@ -227,6 +228,7 @@ export class RowStore {
           drop.run(account, folder, nativeId);
           forget.run(account, folder, nativeId);
           held?.delete(nativeId);
+          this.onChange?.();
         }
       });
     });
@@ -423,6 +425,7 @@ export class RowStore {
   /** Forgets everything held for a removed account. */
   dropAccount(account: string): void {
     this.dropped.add(account);
+    this.onChange?.();
     this.guard("Could not forget the mail list of a removed account", account, undefined, () => {
       this.db.prepare("DELETE FROM rows WHERE account = ?").run(account);
       this.db.prepare("DELETE FROM folders WHERE account = ?").run(account);
@@ -442,6 +445,7 @@ export class RowStore {
       if (held.get(native)?.json === json) continue;
       insert.run(account, folder, native, dateOf(row), this.cipher.encryptString(json));
       held.set(native, { row, json });
+      this.onChange?.();
       this.note(account, folder, row);
       if (row.partial) this.previewed.delete(key);
     }

@@ -60,6 +60,22 @@ afterEach(() => {
 });
 
 describe("RowStore", () => {
+  it("pairs tab text only with current IMAP numbering or a matching Graph id and announces saves", () => {
+    const { rows, bodies } = launch();
+    bodies.onSaved = vi.fn();
+    const body = { cc: [], replyTo: null, references: [], text: "paid", html: null, invitation: null,
+      attachments: [], inline: [], messageId: "bill" };
+    rows.save("acc1", "inbox", { uidValidity: "7", messages: [row(1)] });
+    bodies.put("acc1", "inbox", "1", "6", body);
+    expect(bodies.forTab(row(1))).toBeUndefined();
+    bodies.put("acc1", "inbox", "1", "7", body);
+    expect(bodies.forTab(row(1))?.text).toBe("paid");
+    expect(bodies.forTab(row(1, { internetId: "other" }))).toBeUndefined();
+    bodies.put("acc1", "inbox", "graph", "", body);
+    expect(bodies.forTab(row(2, { id: "acc1|inbox|graph" }))?.text).toBe("paid");
+    expect(bodies.onSaved).toHaveBeenCalledTimes(3);
+  });
+
   it("reads a folder's rows by date, for paging back through them", async () => {
     const { rows } = launch();
     rows.save("acc1", "inbox", { uidValidity: "7", messages: [row(1), row(2), row(3)] });
