@@ -298,7 +298,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     answer: "{ contacts: [{ email, name, sentTo, receivedFrom, lastSeen }] }, where the counts are messages sent to and received from that person.",
   },
   settings: {
-    about: "Shows the settings the CLI can change, as JSON in the same shape `settings edit` takes: every keyboard shortcut (as the keys it answers to now), the color mode, what the lists show and the notification choices. Also shows, for information only, how older mail is downloaded. Accounts, keys and the CLI's own settings are never part of it.",
+    about: "Shows the settings the CLI can change, as JSON in the same shape `settings edit` takes: every keyboard shortcut (as the keys it answers to now), the color mode, what the lists show, the notification choices and the extra fields of the AI requests. Also shows, for information only, how older mail is downloaded and the ids of your sidebar tabs. Accounts, keys and the CLI's own settings are never part of it.",
     options: { "--schema": "Give the JSON Schema of what `settings edit` accepts instead of the values." },
     examples: [
       ["minimail settings", "The current values."],
@@ -323,12 +323,15 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
       ["minimail settings edit --json '{\"view\": {\"unreadOnly\": true}, \"appearance\": {\"colorMode\": \"dark\"}}'", "Show only unread conversations and use the dark color mode."],
       ["minimail settings edit --json '{\"shortcuts\": {\"archive\": \"e\", \"trash\": \"d d\"}}' --dry-run", "See what those two shortcuts would change, and which command loses its keys."],
       ["minimail settings edit --json '{\"shortcuts\": {\"archive\": \"default\"}}'", "Back to the default keys."],
+      ["minimail settings edit --json '{\"aiRequest\": {\"completion\": {\"providerOptions\": {\"gateway\": {\"order\": [\"bedrock\", \"groq\"]}}}}}'", "Try Bedrock, then Groq, first for text completion on the Vercel AI Gateway."],
+      ["minimail settings edit --json '{\"aiRequest\": {\"features\": {\"temperature\": null}, \"completion\": null}}'", "Remove one field, and a whole entry."],
       ["minimail settings edit --json '{\"notifications\": {\"accounts\": {\"abc\": {\"categories\": {\"mode\": \"only\", \"ids\": [\"receipts\"]}}}}}' --dry-run", "Check a category filter for the account with ID abc."],
     ],
     answer: "{ done, outcome, count, changes: [{ path, from, to }], ref, undo }. `changes` lists every setting that differs, including a shortcut that another command lost. `outcome` is `nothing` when it was all already so.",
     notes: [
       "Shortcuts are written as a, shift+a, cmd+shift+u, f5, `d d` for a key pressed twice where the command allows it, `none` for no keys and `default` for the one MiniMail starts with.",
       "Use IDs from minimail accounts and minimail categories for notification overrides and filters. Set an override field to null to inherit the default.",
+      "`aiRequest` has no page in Settings: it is also the section of that name in settings.json. `sorting` takes providerOptions only. Which keys a providerOptions entry may hold is up to the provider; `gateway` reaches the Vercel AI Gateway, `openrouter` OpenRouter.",
       "Only what the schema lists can be changed. The CLI's own settings, accounts, passwords and AI keys cannot.",
       "Recorded in the Log as \"via CLI\"; one `minimail undo <ref>` puts every setting of the edit back.",
     ],

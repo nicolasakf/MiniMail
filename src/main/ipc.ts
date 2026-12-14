@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
 
+import { readAiRequestPatch, settingsEditSchema } from "@shared/cli-settings";
 import { composeLibrarySchema } from "@shared/compose-library";
 import { extensionRequest } from "@shared/extensions";
 import type { ExtensionHost } from "./extensions/host";
@@ -58,6 +59,7 @@ import { rangeLabel } from "@shared/sort-estimate";
 import { boundFor, DEFAULT_RANGE, reachesBack, widenedBound } from "@shared/sort-range";
 import { SORT_FOLDERS, type MailAction } from "@shared/types";
 
+import type { AiRequestStore } from "./ai-request";
 import type { AiSettingsStore } from "./ai-settings";
 import { discoverAccountProvider, discoverImapSettings } from "./account-discovery";
 import type { AttachmentFiles } from "./attachment-files";
@@ -106,6 +108,7 @@ export function registerIpc(options: {
   categorizer: Categorizer;
   completer: Completer;
   aiSettings: AiSettingsStore;
+  aiRequest: AiRequestStore;
   codes: VerificationCodes;
   logos: LogoService;
   logoSettings: LogoSettingsStore;
@@ -127,7 +130,7 @@ export function registerIpc(options: {
   mention: Mention;
   extensions: ExtensionHost;
 }): void {
-  const { service, attachmentFiles, notifier, notificationSettings, offlineSettings, categorizer, completer, aiSettings, codes, logos, logoSettings, trusted, delivery, composeLibrary, drafts, prefs, journal, oauthConfig, rendererUrl, openExternal, openLog, openNotificationSettings, cli, pageBridge, updater, history, mention } = options;
+  const { service, attachmentFiles, notifier, notificationSettings, offlineSettings, categorizer, completer, aiSettings, aiRequest, codes, logos, logoSettings, trusted, delivery, composeLibrary, drafts, prefs, journal, oauthConfig, rendererUrl, openExternal, openLog, openNotificationSettings, cli, pageBridge, updater, history, mention } = options;
   const sortPrices = new SortPrices();
 
   /**
@@ -317,6 +320,11 @@ export function registerIpc(options: {
     return categorizer.state();
   });
   handle(IPC.completionSuggest, (request: unknown) => completer.suggest(completionRequestSchema.parse(request)));
+  handle(IPC.aiRequestApply, (request: unknown) => {
+    const { patch, errors } = readAiRequestPatch(settingsEditSchema.shape.aiRequest.unwrap().parse(request));
+    if (errors.length > 0) throw new Error(errors.join(" "));
+    return aiRequest.apply(patch);
+  });
   handle(IPC.categoriesTest, (request: unknown) => {
     const { purpose, model } = testModelSchema.parse(request);
     return categorizer.testModel(purpose, model);

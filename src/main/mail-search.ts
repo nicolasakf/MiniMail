@@ -1,5 +1,6 @@
-import { parseSearch, isEmptySearch, matchesSearch, type SearchQuery } from "@shared/search-query";
-import { scoreMessage } from "@shared/search-rank";
+import { parseSearch, isEmptySearch, searchPredicate, type SearchQuery } from "@shared/search-query";
+import { newestFirst } from "@shared/mail-order";
+import { messageScorer } from "@shared/search-rank";
 import type { SearchViews } from "@shared/search-views";
 import { parseMessageId } from "@shared/ids";
 import { extractVerificationCode, htmlToText } from "@shared/verification-code";
@@ -62,7 +63,7 @@ export interface FindScope {
 
 const textKey = (account: string, folder: string, native: string): string =>
   `${account}\u0000${folder === "pinned" ? "inbox" : folder}\u0000${native}`;
-const byNewest = (a: MessageSummary, b: MessageSummary): number => Date.parse(b.date) - Date.parse(a.date);
+const dateOf = (message: MessageSummary) => message.date;
 
 /**
  * `is:priority` needs a list only the page has, so it is left to it, and so is `category:` when no
@@ -148,8 +149,9 @@ export class MailSearch {
   }
 
   async search({ query, folders, accounts, categories }: SearchScope): Promise<SearchResponse> {
-    const parsed = withoutPageFilters(parseSearch(query), categories !== undefined);
-    if (isEmptySearch(parseSearch(query))) return { messages: [], related: [], capped: false };
+    const asked = parseSearch(query);
+    if (isEmptySearch(asked)) return { messages: [], related: [], capped: false };
+    const parsed = withoutPageFilters(asked, categories !== undefined);
     void this.indexText();
     const names = new Map(accounts.map((account) => [account.id, account.name]));
     const ids = accounts.map((account) => account.id);
@@ -161,16 +163,18 @@ export class MailSearch {
     };
     let stored = await this.rows.all(ids, folders);
     if (categories && parsed.filters.some((filter) => filter.field === "category")) stored = await labelled(stored, categories.label);
-    const matched = stored.filter((row) => matchesSearch(row, parsed, lookups)).sort(byNewest);
+    const matched = newestFirst(stored.filter(searchPredicate(parsed, lookups)), dateOf);
+    if (matched.length === 0) return { messages: [], related: [], capped: false };
     const capped = matched.length > MAX_RESULTS;
     let messages = matched.slice(0, MAX_RESULTS);
     if (capped && parsed.words.length > 0) {
+      const score = messageScorer(parsed.words);
       const best = matched
         .slice(MAX_RESULTS)
-        .map((row) => ({ row, score: scoreMessage(row, parsed.words) }))
+        .map((row) => ({ row, score: score(row) }))
         .sort((a, b) => b.score - a.score)
         .slice(0, BEST_KEPT);
-      messages = [...messages, ...best.map((entry) => entry.row)].sort(byNewest);
+      messages = newestFirst([...messages, ...best.map((entry) => entry.row)], dateOf);
     }
 
     const conversation = (row: MessageSummary): string => this.links?.key(row) ?? `${row.accountId}:${row.threadId}`;
@@ -204,6 +208,6 @@ export class MailSearch {
     };
     let stored = await this.rows.all(accounts.map((account) => account.id), folders);
     if (categories && parsed.filters.some((filter) => filter.field === "category")) stored = await labelled(stored, categories.label);
-    return { messages: stored.filter((row) => matchesSearch(row, parsed, lookups)).sort(byNewest), scope: scopeOf(stored) };
+    return { messages: newestFirst(stored.filter(searchPredicate(parsed, lookups)), dateOf), scope: scopeOf(stored) };
   }
 }

@@ -1,5 +1,6 @@
 import { sameMessageKey } from "@shared/dashboard";
 import { makeMessageId, parseMessageId } from "@shared/ids";
+import { newestFirst } from "@shared/mail-order";
 import { MOVE_DESTINATION, MOVE_FOLDERS } from "@shared/threads";
 import type { MailAction, MailActionResult, MailFolder, MessageSummary } from "@shared/types";
 
@@ -141,12 +142,82 @@ function sameIdentity(a: MessageSummary, b: MessageSummary): boolean {
     (a.internetId && b.internetId ? a.internetId === b.internetId : sameMessageKey(a) === sameMessageKey(b));
 }
 
+/**
+ * A projection can include thousands of pending changes. Keep row positions stable as commands
+ * remove and append mail, so a later command can see the result of an earlier one. Only index
+ * ids a command asks about. Folder changes also need the same identity checks as a live read.
+ */
+class ProjectedRows {
+  private readonly rows: (MessageSummary | undefined)[];
+  private readonly ids = new Map<string, number[]>();
+  private readonly internet = new Map<string, number[]>();
+  private readonly fallback = new Map<string, number[]>();
+  private needsFallback = false;
+
+  constructor(rows: readonly MessageSummary[]) {
+    this.rows = [...rows];
+  }
+
+  track(row: MessageSummary, originalId: string, moving: boolean) {
+    this.ids.set(originalId, []);
+    this.ids.set(row.id, []);
+    if (!moving) return;
+    if (row.internetId) this.internet.set(row.internetId, []);
+    else this.needsFallback = true;
+    this.fallback.set(sameMessageKey(row), []);
+  }
+
+  index() {
+    this.rows.forEach((row, i) => { if (row) this.note(row, i); });
+  }
+
+  private note(row: MessageSummary, i: number) {
+    this.ids.get(canonical(row).id)?.push(i);
+    if (row.internetId) this.internet.get(row.internetId)?.push(i);
+    if (this.needsFallback || (!row.internetId && this.fallback.size)) {
+      this.fallback.get(sameMessageKey(row))?.push(i);
+    }
+  }
+
+  append(row: MessageSummary) {
+    this.note(row, this.rows.length);
+    this.rows.push(row);
+  }
+
+  /** Remove matches in place, or patch flags without changing their position or identity. */
+  take(row: MessageSummary, originalId: string, moving: boolean, flag?: "unread" | "pinned"): MessageSummary | undefined {
+    const positions = new Set(this.ids.get(row.id));
+    if (row.id !== originalId) for (const i of this.ids.get(originalId)!) positions.add(i);
+    if (moving) {
+      if (row.internetId) for (const i of this.internet.get(row.internetId)!) positions.add(i);
+      for (const i of this.fallback.get(sameMessageKey(row))!) positions.add(i);
+    }
+    let first: MessageSummary | undefined;
+    let exact: MessageSummary | undefined;
+    for (const i of [...positions].sort((a, b) => a - b)) {
+      const item = this.rows[i];
+      if (!item) continue;
+      const id = canonical(item).id;
+      if (id !== row.id && id !== originalId && !(moving && sameIdentity(item, row))) continue;
+      first ??= item;
+      if (id === row.id) exact ??= item;
+      this.rows[i] = flag ? { ...item, [flag]: row[flag] } : undefined;
+    }
+    return exact ?? first;
+  }
+
+  visible(pinned: boolean): MessageSummary[] {
+    return this.rows.filter((row): row is MessageSummary => !!row && (!pinned || row.pinned));
+  }
+}
+
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
 /** Owns one-time commands. Refreshes can confirm commands or report conflicts, but never send them again. */
 export class MailActions {
+  /** Keyed by originalId for the entire lifetime of a command, even after a server move. */
   private entries = new Map<string, Entry>();
   private timers = new Map<number, ReturnType<typeof setTimeout>>();
   private dismissed?: (batch: number) => void;
@@ -269,9 +340,14 @@ export class MailActions {
     let count = 0;
     const affected: MessageSummary[] = [];
     const seen = new Set<Entry>();
+    // Index only changed ids. New entries in this batch are already reachable by their original id.
+    const moved = new Map<string, Entry>();
+    for (const entry of this.entries.values()) {
+      if (entry.row.id !== entry.originalId && !moved.has(entry.row.id)) moved.set(entry.row.id, entry);
+    }
     for (const source of rows) {
       const row = canonical(source);
-      let entry = this.entries.get(row.id) ?? [...this.entries.values()].find((item) => item.row.id === row.id);
+      let entry = this.entries.get(row.id) ?? moved.get(row.id);
       if (!entry) {
         if (field === "folder" && row.folder === MOVE_DESTINATION[action]) continue;
         entry = { row, originalId: row.id, queued: [], confirmed: new Map(), needsLocation: false };
@@ -338,14 +414,7 @@ export class MailActions {
     const record = this.history.get(batch);
     if (!record) return false;
     this.history.delete(batch);
-    const groups = new Map<MailAction, MessageSummary[]>();
-    for (const before of record.before) {
-      const inverse = inverseOf(record.action, before);
-      if (!inverse) continue;
-      const live = [...this.entries.values()].find((entry) => entry.originalId === before.id);
-      const now = live?.row ?? this.landed.get(batch)?.get(before.id) ?? before;
-      groups.set(inverse, [...(groups.get(inverse) ?? []), now]);
-    }
+    const landed = this.landed.get(batch);
     this.landed.delete(batch);
     if (this.undo(batch)) {
       recordAction("mail", `${undidTitle(record.action)} ${record.before.length === 1 ? "a message" : `${record.before.length} messages`}`, "", {
@@ -353,6 +422,15 @@ export class MailActions {
         accountId: record.before[0]!.accountId,
       });
       return true;
+    }
+    const groups = new Map<MailAction, MessageSummary[]>();
+    for (const before of record.before) {
+      const inverse = inverseOf(record.action, before);
+      if (!inverse) continue;
+      const now = this.entries.get(before.id)?.row ?? landed?.get(before.id) ?? before;
+      const group = groups.get(inverse) ?? [];
+      group.push(now);
+      groups.set(inverse, group);
     }
     for (const [action, rows] of groups) this.enqueue(action, rows, false, undefined, undidTitle(record.action));
     return groups.size > 0;
@@ -445,7 +523,9 @@ export class MailActions {
           for (const entry of batch) {
             if (byId.get(entry.row.id)?.status !== "applied") continue;
             const id = entry.sending!.batch;
-            appliedByBatch.set(id, [...(appliedByBatch.get(id) ?? []), entry.row]);
+            const applied = appliedByBatch.get(id) ?? [];
+            applied.push(entry.row);
+            appliedByBatch.set(id, applied);
           }
           for (const [id, applied] of appliedByBatch) {
             const sent = batch.find((entry) => entry.sending?.batch === id)?.sending;
@@ -521,10 +601,17 @@ export class MailActions {
   /** Live reads started after a write can supersede its result. Disk reads never confirm writes. */
   observe(rows: readonly MessageSummary[], folders: ReadonlySet<MailFolder>, accounts: ReadonlySet<string>, started: number) {
     let updated = false;
+    let byId: Map<string, MessageSummary> | undefined;
     for (const entry of this.entries.values()) {
-      if (!accounts.has(entry.row.accountId) || entry.sending) continue;
-      const exact = rows.find((row) => canonical(row).id === entry.row.id);
-      const matching = rows.filter((row) => sameIdentity(row, entry.row));
+      if (!accounts.has(entry.row.accountId) || entry.sending || !entry.confirmed.size) continue;
+      if (!byId) {
+        byId = new Map();
+        for (const row of rows) {
+          const id = canonical(row).id;
+          if (!byId.has(id)) byId.set(id, row);
+        }
+      }
+      const exact = byId.get(entry.row.id);
       const move = entry.confirmed.get("folder");
       for (const [field, { intent, at, from, unknown }] of entry.confirmed) {
         if (started <= at) continue;
@@ -535,6 +622,7 @@ export class MailActions {
           // A missing row in a bounded list is not proof that a rule moved it.
           if (!folders.has(from) || !folders.has(MOVE_DESTINATION[intent.action]!)) continue;
           const expected = MOVE_DESTINATION[intent.action]!;
+          const matching = rows.filter((row) => sameIdentity(row, entry.row));
           const inbox = matching.find((row) => row.folder === "inbox");
           const elsewhere = matching.filter((row) => row.folder !== "archive");
           const found = exact?.folder === expected && !entry.needsLocation
@@ -658,23 +746,13 @@ export class MailActions {
     accounts?: ReadonlySet<string>,
     snapshotStarted = (_accountId: string) => Infinity,
   ): MessageSummary[] {
-    const projected = [...rows];
-    for (const { row, at, originalId, field } of this.recent.values()) {
-      if (snapshotStarted(row.accountId) >= at || (accounts && !accounts.has(row.accountId))) continue;
-      const matches = (item: MessageSummary) =>
-        canonical(item).id === originalId || canonical(item).id === row.id ||
-        (field === "folder" && sameIdentity(item, row));
-      if (field === "folder" || field === "delete") {
-        for (let i = projected.length - 1; i >= 0; i--) if (matches(projected[i])) projected.splice(i, 1);
-        if (field === "folder" && (folders.has(row.folder) ||
-            (folders.has("pinned") && row.folder === "inbox" && row.pinned))) projected.push(row);
-      } else {
-        for (let i = 0; i < projected.length; i++) {
-          if (matches(projected[i])) projected[i] = { ...projected[i], [field]: row[field] };
-        }
-      }
-    }
-    if (!this.entries.size && !this.recent.size) return projected;
+    if (!this.entries.size && !this.recent.size) return [...rows];
+    const projected = new ProjectedRows(rows);
+    const recent = [...this.recent.values()].filter(({ row, at }) =>
+      !(snapshotStarted(row.accountId) >= at || (accounts && !accounts.has(row.accountId))),
+    );
+    for (const { row, originalId, field } of recent) projected.track(row, originalId, field === "folder");
+    const pending: { entry: Entry; intents: Intent[]; moving: boolean }[] = [];
     for (const entry of this.entries.values()) {
       if (accounts && !accounts.has(entry.row.accountId)) continue;
       const intents = [
@@ -684,24 +762,28 @@ export class MailActions {
       ];
       if (!intents.length) continue;
       const moving = intents.some((intent) => intent.field === "folder");
-      const matching = projected.filter((row) => {
-        const id = canonical(row).id;
-        return id === entry.row.id || id === entry.originalId || (moving && sameIdentity(row, entry.row));
-      });
-      if (!moving && !matching.length) continue;
-      const current = matching.find((row) => canonical(row).id === entry.row.id) ?? matching[0] ?? entry.row;
-      let row = { ...canonical(current), id: entry.row.id };
+      projected.track(entry.row, entry.originalId, moving);
+      pending.push({ entry, intents, moving });
+    }
+
+    if (recent.length || pending.length) projected.index();
+    for (const { row, originalId, field } of recent) {
+      projected.take(row, originalId, field === "folder", field === "unread" || field === "pinned" ? field : undefined);
+      if (field === "folder" && (folders.has(row.folder) ||
+          (folders.has("pinned") && row.folder === "inbox" && row.pinned))) projected.append(row);
+    }
+    for (const { entry, intents, moving } of pending) {
+      const current = projected.take(entry.row, entry.originalId, moving);
+      if (!moving && !current) continue;
+      let row = { ...canonical(current ?? entry.row), id: entry.row.id };
       for (const intent of intents) row = changed(row, intent);
-      const removed = new Set(matching);
-      for (let i = projected.length - 1; i >= 0; i--) if (removed.has(projected[i])) projected.splice(i, 1);
       if (intents.some((intent) => intent.field === "delete")) continue;
-      if (folders.has(row.folder)) projected.push(row);
+      if (folders.has(row.folder)) projected.append(row);
       else if (folders.has("pinned") && row.folder === "inbox" && row.pinned) {
         const ref = parseMessageId(row.id);
-        projected.push(ref ? { ...row, id: makeMessageId({ ...ref, folder: "pinned" }), folder: "pinned" } : row);
+        projected.append(ref ? { ...row, id: makeMessageId({ ...ref, folder: "pinned" }), folder: "pinned" } : row);
       }
     }
-    const visible = folders.has("pinned") ? projected.filter((row) => row.pinned) : projected;
-    return visible.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+    return newestFirst(projected.visible(folders.has("pinned")), (row) => row.date);
   }
 }

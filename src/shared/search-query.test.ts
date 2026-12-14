@@ -6,6 +6,7 @@ import {
   matchesSearch,
   parseSearch,
   parseSearchDate,
+  searchPredicate,
   splitSearch,
   suggestSearch,
   tokenizeSearch,
@@ -98,6 +99,41 @@ describe("parseSearch", () => {
 
   it("keeps a slash inside a word", () => {
     expect(parseSearch("11/19 /usr/bin").words).toEqual(["11/19", "/usr/bin"]);
+  });
+});
+
+describe("searchPredicate", () => {
+  it("combines words across fields and saved text, even in a quoted phrase", () => {
+    const search = { ...lookups, textOf: () => "quarterly figures" };
+    expect(searchPredicate(parseSearch('report "bob@home.org quarterly"'), search)(message())).toBe(true);
+    expect(searchPredicate(parseSearch('report "bob@home.org figures"'), search)(message())).toBe(false);
+    expect(searchPredicate(parseSearch("figures report quarterly"), search)(message())).toBe(true);
+  });
+
+  it("only looks up saved text when needed and keeps it separate for each row", () => {
+    const read: string[] = [];
+    const matches = searchPredicate(parseSearch("weekly report"), {
+      textOf: (row) => {
+        read.push(row.id);
+        return row.id === "second" ? "weekly report" : "";
+      },
+    });
+    expect(matches(message())).toBe(true);
+    expect(matches(message({ id: "second", subject: "Other" }))).toBe(true);
+    expect(matches(message({ id: "third", subject: "Other" }))).toBe(false);
+    expect(read).toEqual(["second", "third"]);
+  });
+
+  it("reuses date boundaries, alternatives and required conditions across rows", () => {
+    const matches = searchPredicate(
+      parseSearch("after:2026-11-08 before:2026-11-15 from:bob from:alice is:pinned,unread is:priority"),
+      lookups,
+    );
+    expect(matches(message())).toBe(true);
+    expect(matches(message({ date: "2026-11-15T00:00:00" }))).toBe(false);
+    expect(matches(message({ unread: false }))).toBe(false);
+    expect(matches(message({ from: { name: "Bob", email: "bob@home.org" } }))).toBe(false);
+    expect(matches(message({ date: "2026-11-08T00:00:00", unread: false, pinned: true }))).toBe(true);
   });
 });
 

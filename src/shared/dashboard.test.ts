@@ -4,7 +4,7 @@ import {
   addDays,
   buildDashboardStats,
   dropFolderDuplicates,
-  matchesDrill,
+  drillFilter,
   rangeStart,
   receivedMail,
   timelineBuckets,
@@ -184,7 +184,7 @@ describe("timelineBuckets", () => {
   });
 });
 
-describe("matchesDrill", () => {
+describe("drillFilter", () => {
   const ad = message({
     at: daysAgo(2, 9),
     from: { name: "Shop", email: "Deals@Mail.Shop.example" },
@@ -194,8 +194,8 @@ describe("matchesDrill", () => {
   });
 
   it("matches each kind of filter within the range", () => {
-    const check = (filter: Parameters<typeof matchesDrill>[1]["filter"], range: "7d" | "today" = "7d") =>
-      matchesDrill(ad, { filter, range }, NOW);
+    const check = (filter: Parameters<typeof drillFilter>[0]["filter"], range: "7d" | "today" = "7d") =>
+      drillFilter({ filter, range }, NOW)(ad);
     expect(check({ kind: "all" })).toBe(true);
     expect(check({ kind: "all" }, "today")).toBe(false);
     expect(check({ kind: "sender", email: "deals@mail.shop.example", name: "Shop" })).toBe(true);
@@ -211,14 +211,14 @@ describe("matchesDrill", () => {
 
   it("narrows a time bucket to its read or unread part", () => {
     const filter = { kind: "time", start: addDays(NOW, -2), end: addDays(NOW, -1) } as const;
-    expect(matchesDrill(ad, { filter: { ...filter, unread: true }, range: "all" }, NOW)).toBe(true);
-    expect(matchesDrill(ad, { filter: { ...filter, unread: false }, range: "all" }, NOW)).toBe(false);
+    expect(drillFilter({ filter: { ...filter, unread: true }, range: "all" }, NOW)(ad)).toBe(true);
+    expect(drillFilter({ filter: { ...filter, unread: false }, range: "all" }, NOW)(ad)).toBe(false);
   });
 
   it("narrows a time bucket to a category or to people and automated mail", () => {
     const filter = { kind: "time", start: addDays(NOW, -2), end: addDays(NOW, -1) } as const;
     const check = (part: { categoryId?: string | null; people?: boolean }) =>
-      matchesDrill(ad, { filter: { ...filter, ...part }, range: "all" }, NOW);
+      drillFilter({ filter: { ...filter, ...part }, range: "all" }, NOW)(ad);
     expect(check({ categoryId: "ads" })).toBe(true);
     expect(check({ categoryId: null })).toBe(false);
     expect(check({ categoryId: "news" })).toBe(false);
@@ -228,8 +228,8 @@ describe("matchesDrill", () => {
 
   it("uses a time bucket's own bounds instead of the range", () => {
     const start = addDays(NOW, -2);
-    expect(matchesDrill(ad, { filter: { kind: "time", start, end: addDays(NOW, -1) }, range: "today" }, NOW)).toBe(true);
-    expect(matchesDrill(ad, { filter: { kind: "time", start: addDays(NOW, -1), end: NOW }, range: "all" }, NOW)).toBe(false);
+    expect(drillFilter({ filter: { kind: "time", start, end: addDays(NOW, -1) }, range: "today" }, NOW)(ad)).toBe(true);
+    expect(drillFilter({ filter: { kind: "time", start: addDays(NOW, -1), end: NOW }, range: "all" }, NOW)(ad)).toBe(false);
   });
 });
 

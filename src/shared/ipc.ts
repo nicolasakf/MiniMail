@@ -56,6 +56,7 @@ export const IPC = {
   logosSettings: "logos:settings",
   logosSetSettings: "logos:set-settings",
   completionSuggest: "completion:suggest",
+  aiRequestApply: "ai-request:apply",
   composeLibraryGet: "compose-library:get",
   composeLibrarySet: "compose-library:set",
   deliveryList: "delivery:list",

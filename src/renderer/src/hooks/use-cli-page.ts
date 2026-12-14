@@ -25,6 +25,7 @@ export function useCliPage(deps: PageDeps): void {
         updateNotify: (change) => latest.current.links.updateNotify(change),
         changed: () => latest.current.links.changed(),
       },
+      applyAiRequest: (patch) => latest.current.applyAiRequest(patch),
       ask: (card, askId) => latest.current.ask(card, askId),
       withdraw: (askId, reason) => latest.current.withdraw(askId, reason),
       unsubscribe: (rows) => latest.current.unsubscribe(rows),

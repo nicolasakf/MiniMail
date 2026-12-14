@@ -1,10 +1,12 @@
 import variant from "@jitl/quickjs-singlefile-cjs-release-sync";
 import { newQuickJSWASMModuleFromVariant } from "quickjs-emscripten-core";
+import type { ExchangeRates } from "./exchange-rates";
 import { sdk } from "./sdk";
 
 export interface Invocation {
   source: string;
   input: {
+    fx?: ExchangeRates;
     messages?: unknown[];
     state: Record<string, unknown>;
     event?: string | null;

@@ -90,6 +90,7 @@ const manifest = z.object({
   exclude: z.array(z.string().trim().min(1)).default([]),
   /** Optional lookback window (e.g. "1y", "90d", "2025-01-01", "all"). */
   lookback: lookbackSchema.optional(),
+  exchangeRates: z.boolean().optional(),
   ai: z.array(aiTask).default([]),
   readBody: z.boolean().default(false),
   /** When false, body is supplied only to AI tasks and omitted from render() input for speed. Defaults to true when readBody is true. */
@@ -169,12 +170,32 @@ export const grantsSchema = manifest
   });
 export type ExtensionGrants = z.infer<typeof grantsSchema>;
 
+/** The two bulk choices in Review. No access changes until main validates and installs the previewed revision. */
+export function tabPermissions(view: Pick<ExtensionView, "manifest" | "routes">, allow: boolean): ExtensionGrants {
+  if (!allow) return grantsSchema.parse({});
+  const { manifest, routes } = view;
+  return {
+    readBody: manifest.readBody,
+    downloadBody: manifest.downloadBody,
+    readAttachments: manifest.readAttachments,
+    background: manifest.background,
+    schedule: manifest.background && manifest.schedule === "daily",
+    notifications: manifest.background && manifest.notifications,
+    actions: [...new Set(manifest.actions)],
+    backgroundActions: manifest.background ? [...new Set(manifest.backgroundActions)] : [],
+    ai: manifest.ai.flatMap(({ id }) => {
+      const route = routes.find((item) => item.id === id && item.available);
+      return route ? [{ id, provider: route.provider, model: route.model, mode: "all" as const }] : [];
+    }),
+  };
+}
+
 export const formValuesSchema = z.record(z.string(), z.union([z.string(), z.boolean()]));
 export type FormValues = z.infer<typeof formValuesSchema>;
 
 const id = z.string().uuid();
 export const extensionRequest = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("list") }),
+  z.object({ kind: z.literal("list"), checkDrafts: z.boolean().optional() }),
   z.object({ kind: z.literal("start"), app: z.enum(MENTION_APP_IDS), id: id.optional() }),
   z.object({ kind: z.literal("preview"), id, event: z.string().optional(), values: formValuesSchema.optional() }),
   z.object({ kind: z.literal("install"), id, revision: z.string(), grants: grantsSchema }),
@@ -227,6 +248,8 @@ export interface ExtensionInfo {
   installed: boolean;
   enabled: boolean;
   draft: boolean;
+  /** A draft folder normally remains after installation. Only a different revision is an update. */
+  draftStatus?: "changed" | "unreadable";
   downloading: number;
   badge: number;
   problem?: string;

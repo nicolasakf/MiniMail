@@ -51,6 +51,17 @@ describe("hiddenFolderMatches", () => {
     expect(hiddenFolderMatches(rows, ["inbox"], "invoice", {}, false)).toEqual({ archive: 1 });
   });
 
+  it("counts unread matches by account and folder, ignoring unread replies outside the search", () => {
+    const rows = [
+      message("archive", { threadId: "same", unread: true }),
+      message("archive", { threadId: "same", unread: true, accountId: "b" }),
+      message("trash", { threadId: "same", unread: true, subject: "Invoice follow-up" }),
+      message("spam", { threadId: "other" }),
+      message("spam", { threadId: "other", subject: "Holiday", unread: true }),
+    ];
+    expect(hiddenFolderMatches(rows, ["inbox"], "invoice", {}, true)).toEqual({ archive: 2, trash: 1 });
+  });
+
   it("counts nothing for an empty search", () => {
     expect(hiddenFolderMatches([message("archive")], ["inbox"], "  ", {}, false)).toEqual({});
   });

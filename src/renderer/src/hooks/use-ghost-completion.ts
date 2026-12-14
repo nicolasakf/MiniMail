@@ -8,7 +8,7 @@ import { reportError } from "@/lib/events";
 import { ACCEPTED_META, canSuggestAt, dismissSuggestion, showSuggestion, suggestionAt } from "@/lib/ghost-text";
 
 /** How long the user has to stop typing before a suggestion is asked for. */
-const PAUSE_MS = 450;
+const PAUSE_MS = 300;
 /** After a failure no more is asked for this long: one failure is in the Log, not one per pause. */
 const BACKOFF_MS = 60_000;
 

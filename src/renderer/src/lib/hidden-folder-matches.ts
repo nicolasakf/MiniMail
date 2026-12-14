@@ -1,6 +1,5 @@
 import { dropFolderDuplicates } from "@shared/dashboard";
-import { isEmptySearch, matchesSearch, parseSearch, type SearchLookups } from "@shared/search-query";
-import { groupThreads } from "@shared/threads";
+import { isEmptySearch, parseSearch, searchPredicate, type SearchLookups } from "@shared/search-query";
 import type { MessageSummary, ShownFolder } from "@shared/types";
 
 /** Conversations matching a search, by folder, for the folders the list is not showing. */
@@ -20,18 +19,19 @@ export function hiddenFolderMatches(
 ): HiddenFolderMatches {
   const search = parseSearch(query);
   if (isEmptySearch(search)) return {};
-  const matches = dropFolderDuplicates(rows).filter(
-    (message) =>
-      !message.sorting &&
-      !shown.includes(message.folder as ShownFolder) &&
-      matchesSearch(message, search, lookups),
-  );
+  const matches = searchPredicate(search, lookups);
+  const byFolder = new Map<ShownFolder, Set<string>>();
+  for (const message of dropFolderDuplicates(rows)) {
+    const folder = message.folder as ShownFolder;
+    if (message.sorting || shown.includes(folder) || !matches(message)) continue;
+    let threads = byFolder.get(folder);
+    if (!threads) byFolder.set(folder, (threads = new Set()));
+    // Only a matching unread message makes its conversation unread in the filtered list.
+    if (!unreadOnly || message.unread) threads.add(`${message.accountId}:${message.threadId}`);
+  }
   const found: HiddenFolderMatches = {};
-  const folders = new Set(matches.map((message) => message.folder as ShownFolder));
-  for (const folder of folders) {
-    const threads = groupThreads(matches.filter((message) => message.folder === folder));
-    const count = unreadOnly ? threads.filter((thread) => thread.unread).length : threads.length;
-    if (count > 0) found[folder] = count;
+  for (const [folder, threads] of byFolder) {
+    if (threads.size > 0) found[folder] = threads.size;
   }
   return found;
 }

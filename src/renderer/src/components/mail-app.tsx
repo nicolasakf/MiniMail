@@ -16,11 +16,11 @@ import {
   type GroupListItem,
   type ListItem,
 } from "@shared/focus-list";
-import { isBlockedEntry, mailToTrash, type BlockKind } from "@shared/blocklist";
+import { isBlockedEntry, isBlockListEmpty, mailToTrash, type BlockKind } from "@shared/blocklist";
 import { planUnsubscribe, unsubscribeCommand } from "@shared/unsubscribe";
-import { dropFolderDuplicates, matchesDrill, receivedMail, type DashboardRange } from "@shared/dashboard";
+import { drillFilter, receivedMail, type DashboardRange } from "@shared/dashboard";
 import { isPriorityEntry, isPriorityMessage, isPriorityThread, priorityInbox, PRIORITY_GROUP, PRIORITY_GROUP_DEF } from "@shared/priority";
-import { filterText, isEmptySearch, matchesSearch, parseSearch } from "@shared/search-query";
+import { filterText, isEmptySearch, parseSearch, searchPredicate } from "@shared/search-query";
 import { commandForPress, DEFAULT_SHORTCUTS, matchesShortcut, shortcutHint, shortcutOfPress, type ShortcutId } from "@shared/shortcuts";
 import { topThreads } from "@shared/search-rank";
 import { buildSenders, threadsFromDomain, threadsFromSender } from "@shared/sender-list";
@@ -70,6 +70,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCategories } from "@/hooks/use-categories";
 import { ExtensionPanel, useExtensionTabs, type ExtensionScreen } from "@/components/mail/extension-tabs";
+import { dashboardData } from "@/lib/dashboard-data";
 import { useDashboardMail } from "@/hooks/use-dashboard-mail";
 import { useConversationMail, useStoredConversation } from "@/hooks/use-conversation-mail";
 import { useMinimizedCategories } from "@/hooks/use-minimized-categories";
@@ -292,7 +293,7 @@ export function MailApp() {
     undo,
     actions,
     actionVersion,
-    actionChanged,
+    dashboardChanged,
     foundRows,
     searchCapped,
     related,
@@ -362,11 +363,10 @@ export function MailApp() {
     [listFolder, held],
   );
   const dashboardMail = useDashboardMail(
-    accounts.length,
+    accounts,
     onDashboard,
     actions,
     actionVersion,
-    (id) => accounts.find((account) => account.id === id)?.email ?? id,
   );
   const { reload: reloadDashboard } = dashboardMail;
   // A command or category change on old mail reaches the Dashboard's copy of it too.
@@ -389,34 +389,7 @@ export function MailApp() {
     rereadList();
     rereadDashboard();
   }, [categoryKey, downloadingHistory, sortingStored, rereadList, rereadDashboard]);
-  actionChanged.current = () => {
-    if (onDashboard) void reloadDashboard(true);
-  };
-
-  const dashboardMessages = useMemo(() => dropFolderDuplicates(dashboardMail.messages), [dashboardMail.messages]);
-
-  const drillMatches = useMemo(() => {
-    if (!drill) return [];
-    const now = Date.now();
-    return receivedMail(dashboardMessages, accounts.map((account) => account.email)).filter((message) =>
-      matchesDrill(message, drill, now),
-    );
-  }, [drill, dashboardMessages, accounts]);
-
-  /** Whole conversations of the matching mail (the user's own replies included), newest first. */
-  const drillKept = useRef<{ drill: DashboardSelection | null; keys: Set<string> }>({ drill: null, keys: new Set() });
-  const drillThreads = useMemo(() => {
-    // A conversation stays in the list for as long as this Dashboard list is open, even when it
-    // stops matching: opening an unread one marks it read, and it must not vanish from under the reader.
-    if (drillKept.current.drill !== drill) drillKept.current = { drill, keys: new Set() };
-    const keys = drillKept.current.keys;
-    for (const message of drillMatches) keys.add(`${message.accountId}:${message.threadId}`);
-    return groupThreads(
-      dashboardMessages.filter((message) => keys.has(`${message.accountId}:${message.threadId}`)),
-    );
-  }, [drillMatches, dashboardMessages]);
-
-  dashboardRows.current = drillThreads.flatMap((thread) => thread.messages);
+  dashboardChanged.current = dashboardMail.changed;
 
   /** Whether a message of a Dashboard list is in the account and folders the toolbar shows. */
   const inDrillView = useCallback(
@@ -426,16 +399,43 @@ export function MailApp() {
     [scope, drillShown],
   );
 
+  const dashboard = useMemo(
+    () => dashboardData(dashboardMail.project, inDrillView, accounts.map((account) => account.email)),
+    [dashboardMail.project, inDrillView, accounts],
+  );
+  const dashboardMessages = useMemo(() => drill ? dashboard.messages() : [], [dashboard, drill]);
+
+  const drillMatches = useMemo(() => {
+    if (!drill) return [];
+    const matches = drillFilter(drill, Date.now());
+    return receivedMail(dashboardMessages, accounts.map((account) => account.email)).filter(matches);
+  }, [drill, dashboardMessages, accounts]);
+
+  /** Whole conversations of the matching mail (the user's own replies included), newest first. */
+  const drillKept = useRef<{ drill: DashboardSelection | null; keys: Set<string> }>({ drill: null, keys: new Set() });
+  const drillThreads = useMemo(() => {
+    // A conversation stays in the list for as long as this Dashboard list is open, even when it
+    // stops matching: opening an unread one marks it read, and it must not vanish from under the reader.
+    if (drillKept.current.drill !== drill) drillKept.current = { drill, keys: new Set() };
+    if (!drill) return [];
+    const keys = drillKept.current.keys;
+    for (const message of drillMatches) keys.add(`${message.accountId}:${message.threadId}`);
+    return groupThreads(
+      dashboardMessages.filter((message) => keys.has(`${message.accountId}:${message.threadId}`)),
+    );
+  }, [drill, drillMatches, dashboardMessages]);
+
+  const drillRows = useMemo(() => drillThreads.flatMap((thread) => thread.messages), [drillThreads]);
+  dashboardRows.current = drillRows;
+
   /** The conversations of a Dashboard list after the toolbar's account, folders, search and unread filter. */
   const drillListThreads = useMemo(() => {
-    const search = parseSearch(query);
-    const lookups = searchLookupsFor(accounts, searchLookups);
-    const messages = drillThreads
-      .flatMap((thread) => thread.messages)
-      .filter((message) => inDrillView(message) && (isEmptySearch(search) || matchesSearch(message, search, lookups)));
-    const shown = groupThreads(messages);
+    if (!drillRows.length) return [];
+    const matches = searchPredicate(parseSearch(query), searchLookupsFor(accounts, searchLookups));
+    const messages = drillRows.filter((message) => inDrillView(message) && matches(message));
+    const shown = messages.length === drillRows.length ? drillThreads : groupThreads(messages);
     return unreadOnly ? shown.filter((thread) => thread.unread) : shown;
-  }, [accounts, drillThreads, inDrillView, query, searchLookups, unreadOnly]);
+  }, [accounts, drillRows, drillThreads, inDrillView, query, searchLookups, unreadOnly]);
 
   const savedDrafts = useDrafts();
   // A server draft that was opened here and kept lives on as a local draft; list only that one.
@@ -446,15 +446,14 @@ export function MailApp() {
   /** The drafts written here, as conversations beside the server's (same rows, selection and menus). */
   const localDraftThreads = useMemo(() => {
     if (folder !== "drafts" || inDrill) return [];
-    const search = parseSearch(query);
-    const lookups = searchLookupsFor(accounts, searchLookups);
+    const matches = searchPredicate(parseSearch(query), searchLookupsFor(accounts, searchLookups));
     const messages = savedDrafts
       .filter((draft) => scope === "all" || draft.accountId === scope)
       .map((draft) => {
         const account = accounts.find((item) => item.id === draft.accountId);
         return draftMessage(draft, { name: "", email: account?.email ?? "" });
       })
-      .filter((message) => isEmptySearch(search) || matchesSearch(message, search, lookups));
+      .filter(matches);
     return draftThreads(messages);
   }, [accounts, folder, inDrill, query, savedDrafts, scope, searchLookups]);
   const pinnedDrafts = usePinnedDrafts();
@@ -930,6 +929,8 @@ export function MailApp() {
   // A clicked notification opens the conversation it was about: leave whatever is on screen for
   // that folder, then open the conversation as soon as the list holds it (a new message may still be loading).
   const [pendingOpen, setPendingOpen] = useState<OpenConversationRequest | null>(null);
+  /** A conversation a sidebar tab opened (`thread` once it is on screen): Back returns to that tab. */
+  const [fromTab, setFromTab] = useState<{ tab: string; thread: string | null } | null>(null);
   const openRequested = useCallback(
     (request: OpenConversationRequest) => {
       setScreen("mail");
@@ -942,6 +943,7 @@ export function MailApp() {
       setFolder(request.folder);
       setOpenThreadId(null);
       setPendingOpen(request);
+      setFromTab(request.tab ? { tab: request.tab, thread: null } : null);
       void refresh(true);
     },
     [refresh, setFolder, setQuery, setScope],
@@ -1001,6 +1003,11 @@ export function MailApp() {
       const row = navigable.find((item) => item.type === "thread" && item.thread.id === id);
       if (row) setSelectedKey(row.key);
       showInPane(id);
+      // A tab's mail is read full screen, so there is a Back that leads to the tab.
+      if (pendingOpen.tab) {
+        setFromTab({ tab: pendingOpen.tab, thread: id });
+        setReadFull(true);
+      }
       setPendingOpen(null);
       return;
     }
@@ -1017,6 +1024,10 @@ export function MailApp() {
           if (!thread) return;
           setHeld({ thread, folder: pendingOpen.folder });
           showInPane(thread.id);
+          if (pendingOpen.tab) {
+            setFromTab({ tab: pendingOpen.tab, thread: thread.id });
+            setReadFull(true);
+          }
           setPendingOpen(null);
         })
         // expected: recorded by the main process; the request then waits for the list like a notification's.
@@ -1029,6 +1040,10 @@ export function MailApp() {
       clearTimeout(giveUp);
     };
   }, [pendingOpen, folder, inDrill, allThreads, navigable, showInPane]);
+  // Once the conversation on screen is another one (or none), Back is the list's again.
+  useEffect(() => {
+    if (fromTab?.thread && openThreadId !== fromTab.thread) setFromTab(null);
+  }, [fromTab, openThreadId]);
   // The move-into-the-conversation key of a floating reply: from wherever the person is. When the conversation it
   // replies to is on screen the composer moves in at once; otherwise the conversation is opened first (like a clicked
   // notification, or from the stored mail when the lists no longer hold it) and the composer moves in when it shows.
@@ -1223,6 +1238,7 @@ export function MailApp() {
     saveCategories: async (categories, options) => setCategoryState(await api.categories.save(categories, options)),
     notifySettings: () => notifySettings,
     updateNotify: (change) => updateNotify(change, true),
+    applyAiRequest: (patch) => api.aiRequest.apply(patch),
     links: linkDeps,
     ask: askPerson,
     withdraw: takeBackRequest,
@@ -1432,6 +1448,7 @@ export function MailApp() {
   /** Blocked mail in the Inbox or Archive goes to the Trash, new arrivals included; each message is sent once. */
   const trashedForBlock = useRef(new Set<string>());
   useEffect(() => {
+    if (isBlockListEmpty(blocklist)) return;
     const rows = mailToTrash(blocklist, allThreads.flatMap((thread) => thread.messages), ownAddresses).filter(
       (message) => !trashedForBlock.current.has(message.id),
     );
@@ -2239,12 +2256,18 @@ export function MailApp() {
   const goBack = useCallback(() => {
     if (!backKind) return;
     clearTimeout(paneTimer.current);
+    if (backKind === "thread" && fromTab && fromTab.thread === openThreadId) {
+      leaveFull();
+      setFromTab(null);
+      setScreen({ id: fromTab.tab, preview: false });
+      return;
+    }
     const kept = backKind === "drill" ? drillKept.current.keys : null;
     setForward((path) => [...path, { page: location, selectedKey, searchOpen, kept }]);
     if (backKind === "thread") leaveFull();
     else if (backKind === "group") closeGroup();
     else closeDrill();
-  }, [backKind, location, selectedKey, searchOpen, leaveFull, closeGroup, closeDrill]);
+  }, [backKind, location, selectedKey, searchOpen, leaveFull, closeGroup, closeDrill, fromTab, openThreadId]);
 
   const next = forward.at(-1);
   const canGoForward = useMemo(() => {
@@ -2673,13 +2696,17 @@ export function MailApp() {
     shortcuts,
   ]);
 
+  const selectedThreads = useMemo(
+    () => checked.size ? threads.filter((thread) => checked.has(thread.id)) : NO_THREADS,
+    [checked, threads],
+  );
   /**
    * The buttons of the multi-selection bar: Pin, read/unread, then a move to each folder. The
    * selection can mix folders, so every button is always there; moving mail to the folder it is
    * already in does nothing.
    */
   const bulkActions = useMemo((): { action: MailAction; label: string; icon: LucideIcon }[] => {
-    const selected = threads.filter((thread) => checked.has(thread.id));
+    const selected = selectedThreads;
     if (listFolder === "drafts") {
       const pinned = selected.length > 0 && selected.every((thread) => thread.pinned);
       return [
@@ -2701,9 +2728,8 @@ export function MailApp() {
       { action: "trash", label: "Move to Trash", icon: Trash2 },
       { action: "spam", label: "Report spam", icon: ShieldAlert },
     ];
-  }, [checked, listFolder, threads]);
+  }, [listFolder, selectedThreads]);
 
-  const selectedThreads = useMemo(() => threads.filter((thread) => checked.has(thread.id)), [checked, threads]);
   const bulkUnsubscribe = useMemo(() => unsubscribeCommand(selectedThreads, unsubscribedLists), [selectedThreads, unsubscribedLists]);
   // In a selection the tip speaks of lists, not of one list.
   const bulkUnsubscribeTip = unsubscribeButton(bulkUnsubscribe, selectedThreads.length > 1).label;
@@ -3047,7 +3073,7 @@ export function MailApp() {
           <NoAccounts demo={api.system.demo} onAdd={() => openAccounts(true)} />
         ) : onDashboard && !drill ? (
           <Dashboard
-            messages={dashboardMessages}
+            data={dashboard}
             accounts={accounts}
             categories={categories}
             loading={dashboardMail.loading}

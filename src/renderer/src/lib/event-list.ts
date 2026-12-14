@@ -58,6 +58,7 @@ export function buildRows(events: readonly AppEvent[], errorsOnly: boolean, now:
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
   const rows: EventRow[] = [];
   let day = "";
+  const labels = new Map<number, string>();
   for (const event of events) {
     if (errorsOnly && (event.level !== "error" || event.done)) continue;
     if (event.lastAt < cutoff) continue;
@@ -65,7 +66,13 @@ export function buildRows(events: readonly AppEvent[], errorsOnly: boolean, now:
       const text = [event.title, event.area, event.detail, event.context].filter(Boolean).join("\n").toLowerCase();
       if (!words.every((word) => text.includes(word))) continue;
     }
-    const label = dayLabel(event.lastAt, now);
+    // Formatting the localized date can cost more than filtering the whole day's events.
+    const midnight = startOfDay(event.lastAt);
+    let label = labels.get(midnight);
+    if (label === undefined) {
+      label = dayLabel(event.lastAt, now);
+      labels.set(midnight, label);
+    }
     if (label !== day) {
       day = label;
       rows.push({ kind: "day", key: `day:${label}`, label });

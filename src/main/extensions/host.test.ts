@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { extensionManifest, type ExtensionGrants } from "@shared/extensions";
+import { extensionManifest, tabPermissions, type ExtensionGrants } from "@shared/extensions";
 import type { MessageSummary } from "@shared/types";
 import type { AttachmentFile, StoredBody } from "../providers/types";
 import { BodyStore } from "../body-store";
@@ -110,6 +110,76 @@ describe("sidebar tab lifecycle", () => {
     await expect(host.handle({ kind: "render", id })).rejects.toThrow("could not be displayed");
   });
 
+  it("distinguishes a saved draft folder from an unapplied revision across restarts and approval", async () => {
+    const { host, install, id, fresh, script, manifest, deps } = await setup();
+    await install();
+    const installed = (await host.handle({ kind: "render", id })).view!;
+    const check = async (app: ExtensionHost) => (await app.handle({ kind: "list", checkDrafts: true })).tabs[0];
+    expect((await check(host)).draft).toBe(true);
+    expect((await check(host)).draftStatus).toBeUndefined();
+    const run = vi.spyOn(deps, "run");
+    await script('function render(){return {html:"Updated"}}');
+    expect((await check(host)).draftStatus).toBe("changed");
+    expect(run).not.toHaveBeenCalled();
+    const restarted = fresh();
+    const live = await restarted.handle({ kind: "render", id });
+    expect(live.tabs[0].draftStatus).toBe("changed");
+    expect(live.view!.revision).toBe(installed.revision);
+    const preview = await restarted.handle({ kind: "preview", id });
+    expect(preview.tabs[0].draftStatus).toBe("changed");
+    expect(preview.view!.html).toBe("Updated");
+    const applied = await restarted.handle({ kind: "install", id, revision: preview.view!.revision, grants: noGrants });
+    expect(applied.tabs[0].draftStatus).toBeUndefined();
+    expect((await restarted.handle({ kind: "render", id })).view!.revision).toBe(preview.view!.revision);
+    expect((await check(fresh())).draftStatus).toBeUndefined();
+    await manifest({ name: "Changed title" });
+    expect((await restarted.handle({ kind: "render", id, retry: true })).tabs[0].draftStatus).toBe("changed");
+    await manifest({});
+    expect((await check(restarted)).draftStatus).toBeUndefined();
+  });
+
+  it("keeps a broken draft separate from the approved tab and detects repair", async () => {
+    const { host, install, id, folder, manifest } = await setup();
+    await install();
+    await writeFile(join(folder, "manifest.json"), "{");
+    const live = await host.handle({ kind: "render", id });
+    expect(live.tabs[0].draftStatus).toBe("unreadable");
+    expect(live.view!.html).toContain("Newest first");
+    await manifest({ exchangeRates: true });
+    expect((await host.handle({ kind: "preview", id })).tabs[0].draftStatus).toBe("changed");
+  });
+
+  it("selects only requested and available permissions, and can clear the whole selection", async () => {
+    const { host, manifest, id, call, backend } = await setup();
+    await manifest({
+      readBody: true, readAttachments: true, downloadBody: true, background: true, schedule: "daily",
+      notifications: true, actions: ["pin", "archive", "pin"], backgroundActions: ["markRead"],
+      ai: [
+        { id: "classify", kind: "choice", instructions: "Classify", criteria: { yes: "Relevant" } },
+        { id: "read", kind: "text", instructions: "Read", input: "body+attachments" },
+      ],
+    });
+    const view = (await host.handle({ kind: "preview", id })).view!;
+    const all = tabPermissions(view, true);
+    expect(all).toEqual({
+      readBody: true, readAttachments: true, downloadBody: true, background: true, schedule: true,
+      notifications: true, actions: ["pin", "archive"], backgroundActions: ["markRead"],
+      ai: [
+        { id: "classify", provider: "vercel", model: "typesafe-ai/jev", mode: "all" },
+        { id: "read", provider: "openrouter", model: "chat", mode: "all" },
+      ],
+    });
+    expect(() => checkGrants(view.manifest, all)).not.toThrow();
+    expect(tabPermissions({ ...view, routes: [{ ...view.routes[0], available: false }, view.routes[1]] }, true).ai)
+      .toEqual([all.ai[1]]);
+    expect(tabPermissions({ manifest: starter, routes: view.routes }, true)).toEqual(noGrants);
+    expect(tabPermissions(view, false)).toEqual(noGrants);
+    expect(view.grants).toEqual(noGrants);
+    expect(call).not.toHaveBeenCalled();
+    expect(backend.page).not.toHaveBeenCalled();
+    expect((await host.handle({ kind: "list" })).tabs[0].installed).toBe(false);
+  });
+
   it("rejects replaced drafts and symlinks, leaving the approved version live across restarts", async () => {
     const { host, install, script, folder, fresh, id } = await setup();
     await install();
@@ -167,7 +237,7 @@ describe("tab code and authority", () => {
     await expect(host.handle({ kind: "act", id, message: "a", action: "trash" })).rejects.toThrow("cannot perform");
     expect(backend.page).not.toHaveBeenCalled();
     await host.handle({ kind: "open", id, message: "a" });
-    expect(backend.openConversation).toHaveBeenCalledWith(expect.objectContaining({ messageId: "a" }));
+    expect(backend.openConversation).toHaveBeenCalledWith(expect.objectContaining({ messageId: "a", tab: expect.any(String) }));
   });
 
   it("checks the current result set again when a mail button is clicked", async () => {
@@ -729,5 +799,49 @@ describe("SDK upgrades: AI funnel, forms cache, PDF attachments and daily schedu
     expect(backend.notify).toHaveBeenCalledTimes(2);
     expect(backend.notify).toHaveBeenLastCalledWith("Reading list", "Renewal check 2026-12-13");
     expect((await restarted.handle({ kind: "render", id })).view?.html).toBe("2");
+  });
+});
+
+describe("declarative tab controls and exchange rates", () => {
+  it("uses sample quotes in preview and never contacts a provider before opening an approved tab", async () => {
+    const { host, id, install, manifest, script, deps } = await setup();
+    const get = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json([
+      { date: "2026-12-11", base: "USD", quote: "BRL", rate: 4 },
+    ]));
+    try {
+      await script(`function render({fx}) {
+        return {html: fx ? fx.status + " " + ui.convert(fx, 160, "BRL", "USD") : "none"}
+      }`);
+      await install();
+      expect((await host.handle({ kind: "render", id })).view?.html).toBe("none");
+      await host.handle({ kind: "leave", id });
+      await manifest({ exchangeRates: true });
+      expect((await host.handle({ kind: "preview", id })).view?.html).toBe("sample 32");
+      await install();
+      deps.ready.mockReturnValue(false);
+      expect((await host.handle({ kind: "render", id })).view?.html).toBe("offline null");
+      expect(get).not.toHaveBeenCalled();
+      deps.ready.mockReturnValue(true);
+      host.resume();
+      await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+      expect((await host.handle({ kind: "render", id })).view?.html).toBe("ready 40");
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+  it("escapes tab and chart labels, computes shares, and never invents missing rates", async () => {
+    const { host, id, manifest, script } = await setup();
+    await manifest({ exchangeRates: true });
+    await script(`function render({fx}) {
+      return {html: ui.tabs([{event:"one", label:"<One>"}], "one") +
+        ui.editable("save:amount", "160", ui.input("amount", {value:160}), "Price") +
+        ui.breakdown([{label:"<A>",value:1},{label:"B",value:3}]) +
+        JSON.stringify([ui.convert(fx, 100, "EUR", "BRL"), ui.convert(fx, 3, "XYZ", "XYZ"),
+          ui.convert(fx, 5, "XYZ", "USD"), ui.convert(fx, null, "BRL", "USD")])}
+    }`);
+    const html = (await host.handle({ kind: "preview", id })).view!.html;
+    for (const text of ['aria-selected="true"', "&lt;One&gt;", 'data-edit-event="save:amount"', "&lt;A&gt;",
+      "25%", "75%", "[625,3,null,null]"]) expect(html).toContain(text);
   });
 });

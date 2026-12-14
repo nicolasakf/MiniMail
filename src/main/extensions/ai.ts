@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 import { PROVIDER_LABELS } from "@shared/ai-providers";
+import type { AiRequestFields } from "@shared/ai-request";
 import type {
   AiCondition, AiGrant, AiProgress, AiResult, AiRoute, AiTask, ExtensionGrants, ExtensionManifest,
 } from "@shared/extensions";
@@ -28,6 +29,8 @@ export interface TabAIOptions {
   accountExists(id: string): boolean;
   refresh(): void;
   call?: typeof infer;
+  /** What the person added to this tab's requests, over what it inherits from sorting or the AI features. */
+  fields?: (tab: string, feature: "sorting" | "features") => AiRequestFields;
   concurrency?: number;
   batchNotifyMs?: number;
   backoffMs?: readonly number[];
@@ -562,7 +565,8 @@ export class TabAI {
     this.running.set(entryKey, { tab, account, digest, messageId, taskId: task.id, manual, controller });
     const context = [name, task.id, PROVIDER_LABELS[grant.provider], grant.model].join(" · ");
     recordInfo("extensions", "Requested AI for a sidebar tab", "", { context });
-    void call(task, grant, mail, key, controller.signal).then((value) => {
+    const fields = this.options.fields?.(tab, task.kind === "choice" ? "sorting" : "features");
+    void call(task, grant, mail, key, controller.signal, fields).then((value) => {
       if (controller.signal.aborted) return;
       const ready: AiResult = { status: "ready", value };
       // A deleted account or tab cannot be recreated by a late reply.

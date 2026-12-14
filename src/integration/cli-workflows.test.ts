@@ -108,6 +108,7 @@ function syntheticMailbox() {
     saveCategories: unexpected,
     notifySettings: () => DEFAULT_NOTIFICATION_SETTINGS,
     updateNotify: unexpected,
+    applyAiRequest: unexpected,
     links: { notifySettings: () => DEFAULT_NOTIFICATION_SETTINGS, updateNotify: unexpected, changed: noop },
     unsubscribe: unexpected,
     accounts: () => [account],

@@ -28,7 +28,7 @@ import { MAIL_WINDOW } from "@shared/mail-window";
 import { changesOf, resolveEdit, settingsEditJsonSchema, settingsEditSchema, valuesOf, type SettingsSnapshot } from "@shared/cli-settings";
 import { SHORTCUT_COMMANDS, shortcutHint } from "@shared/shortcuts";
 import { MAX_MERGE_AT_ONCE } from "@shared/thread-links";
-import { isEmptySearch, matchesSearch, parseSearch, type SearchLookups } from "@shared/search-query";
+import { isEmptySearch, parseSearch, searchPredicate, type SearchLookups } from "@shared/search-query";
 import { viewTitle } from "@shared/search-views";
 import { listKey, messageUnsubscribe, unsubscribeAllowedIn } from "@shared/unsubscribe";
 import type { BlockList } from "@shared/blocklist";
@@ -610,7 +610,10 @@ async function editSettings(ctx: CliContext, args: Args) {
   const resolved = resolveEdit(parsed.data);
   if ("errors" in resolved) usage(`Not accepted, nothing was changed:\n${resolved.errors.map((line) => `  ${line}`).join("\n")}`);
   if (Object.keys(resolved.patch).length === 0) usage("Nothing to change: the JSON names no setting. `minimail settings --schema` says what is accepted.");
-  const current = ctx.backend.settings().editable;
+  const { editable: current, readOnly } = ctx.backend.settings();
+  const tabIds = new Set([...((readOnly.tabs as { id: string }[] | undefined) ?? []).map(({ id }) => id), ...Object.keys(current.aiRequest.tabs)]);
+  const unknownTabs = Object.keys(resolved.patch.aiRequest?.tabs ?? {}).filter((id) => !tabIds.has(id));
+  if (unknownTabs.length > 0) usage(`Not accepted, nothing was changed:\n${unknownTabs.map((id) => `  aiRequest.tabs.${id}: Unknown tab ID "${id}".`).join("\n")}`);
   const notifications = resolved.patch.notifications;
   if (notifications) {
     const accounts = new Set(ctx.backend.accounts().map(({ id }) => id));
@@ -704,7 +707,8 @@ function foldersOf(args: Args, query: ReturnType<typeof parseSearch>, fallback: 
 
 /** Rows that match, judged on what the CLI may see: a withheld row matches on who and when, never on its text. */
 function matching(rows: readonly MessageSummary[], query: ReturnType<typeof parseSearch>, lookups: SearchLookups, showCodes = false): MessageSummary[] {
-  return rows.filter((row) => matchesSearch(showCodes ? row : searchable(row), query, lookups));
+  const matches = searchPredicate(query, lookups);
+  return rows.filter((row) => matches(showCodes ? row : searchable(row)));
 }
 
 function queryOf(args: Args): { text: string; query: ReturnType<typeof parseSearch> } {
@@ -727,8 +731,9 @@ async function search(ctx: CliContext, args: Args) {
   const stored = folders.filter((folder) => !LIVE_ONLY.includes(folder));
   if (stored.length > 0) {
     const result = await ctx.backend.searchStored({ query: text, folders: stored, ...(accountIds ? { accountIds } : {}) });
+    const matches = searchPredicate(query, lookups);
     // A row that looks like sign-in mail is matched on who and when only, whatever its saved text says.
-    found.push(...result.messages.filter((row) => codesVisible(ctx) || !rowCarriesCode(row) || matchesSearch(searchable(row), query, lookups)));
+    found.push(...result.messages.filter((row) => codesVisible(ctx) || !rowCarriesCode(row) || matches(searchable(row))));
     scope = result.scope;
   }
   let errors: Listed["errors"] = [];
@@ -1093,9 +1098,9 @@ async function selection(ctx: CliContext, args: Args, words: readonly string[], 
   if (folders.length === 0) usage("Pinned and Drafts cannot be searched for a change: name their messages by id.");
   const accountIds = accountIdsOf(ctx, args);
   const found = await ctx.backend.searchStored({ query: search, folders, ...(accountIds ? { accountIds } : {}) });
-  const lookups = lookupsOf(ctx);
+  const matches = searchPredicate(query, lookupsOf(ctx));
   // Sign-in mail matches on who and when only, as in `search`.
-  return { rows: found.messages.filter((row) => codesVisible(ctx) || !rowCarriesCode(row) || matchesSearch(searchable(row), query, lookups)), missing: [], search };
+  return { rows: found.messages.filter((row) => codesVisible(ctx) || !rowCarriesCode(row) || matches(searchable(row))), missing: [], search };
 }
 
 /** What a change would do, without doing it. */

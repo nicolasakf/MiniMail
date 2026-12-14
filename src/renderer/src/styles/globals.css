@@ -134,6 +134,8 @@ body,
  */
 @layer base {
   :root {
+    --key-tint: color-mix(in srgb, currentColor 15%, hsl(var(--background)));
+    --key-tint-hover: color-mix(in srgb, currentColor 25%, hsl(var(--background)));
     --font-sans: "Saira", ui-sans-serif, system-ui, sans-serif;
     color-scheme: light;
 
@@ -565,7 +567,7 @@ body,
    * of its own icon and text. Set that color on the same part. A key only sinks while it is held (`press-sink`).
    */
   .key-on {
-    background-color: color-mix(in srgb, currentColor 15%, hsl(var(--background)));
+    background-color: var(--key-tint);
     background-image: url("../assets/grain-light.png");
     background-size: var(--grain-size);
     box-shadow: var(--raise-2);
@@ -580,7 +582,7 @@ body,
    * `hover:plate-*` of a flat key, which would repaint the face plain. The shadow lets go while held, so it can sink.
    */
   .key-on:hover:hover {
-    background-color: color-mix(in srgb, currentColor 25%, hsl(var(--background)));
+    background-color: var(--key-tint-hover);
   }
 
   .key-on:hover:not(:active) {

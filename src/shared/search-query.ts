@@ -239,85 +239,106 @@ function contactText(contact: { name: string; email: string }): string {
   return `${contact.name} ${contact.email}`.toLowerCase();
 }
 
-/** Whether a message passes one filter. A value the filter cannot read (a half-typed date) lets everything through. */
-function passes(message: MessageSummary, filter: SearchFilter, lookups: SearchLookups): boolean {
-  return filter.values.some((value) => passesValue(message, filter.field, value, lookups));
-}
+type MessageTest = (message: MessageSummary) => boolean;
 
-function passesValue(message: MessageSummary, field: SearchField, value: string, lookups: SearchLookups): boolean {
+/** Prepare a value once per search, including local calendar boundaries for dates. */
+function valueTest(field: SearchField, value: string, lookups: SearchLookups): MessageTest {
   switch (field) {
     case "from":
-      return contactText(message.from).includes(value);
+      return (message) => contactText(message.from).includes(value);
     case "to":
-      return message.to.some((contact) => contactText(contact).includes(value));
+      return (message) => message.to.some((contact) => contactText(contact).includes(value));
     case "subject":
-      return message.subject.toLowerCase().includes(value);
+      return (message) => message.subject.toLowerCase().includes(value);
     case "has":
       // `attachment` is what the filter was first called, and is still read.
-      if (value === "file" || value === "files" || value.startsWith("attach")) return message.hasAttachments;
-      if (value.startsWith("invit")) return message.signal === "invitation";
-      return true;
+      if (value === "file" || value === "files" || value.startsWith("attach")) return (message) => message.hasAttachments;
+      if (value.startsWith("invit")) return (message) => message.signal === "invitation";
+      return () => true;
     case "is":
       switch (value) {
         case "unread":
-          return message.unread;
+          return (message) => message.unread;
         case "read":
-          return !message.unread;
+          return (message) => !message.unread;
         case "pinned":
-          return message.pinned;
+          return (message) => message.pinned;
         case "replied":
-          return message.answered;
+          return (message) => message.answered;
         case "priority":
-          return lookups.isPriority?.(message) ?? false;
+          return (message) => lookups.isPriority?.(message) ?? false;
         default:
-          return false;
+          return () => false;
       }
     case "in":
-      return message.folder.startsWith(value);
+      return (message) => message.folder.startsWith(value);
     case "category":
-      if (value === "none") return message.categoryId === null;
-      return message.categoryId !== null && (lookups.categoryName?.(message.categoryId) ?? "").toLowerCase().includes(value);
+      if (value === "none") return (message) => message.categoryId === null;
+      return (message) => message.categoryId !== null && (lookups.categoryName?.(message.categoryId) ?? "").toLowerCase().includes(value);
     case "account":
-      return (lookups.accountNames?.(message.accountId) ?? "").toLowerCase().includes(value);
+      return (message) => (lookups.accountNames?.(message.accountId) ?? "").toLowerCase().includes(value);
     case "after":
     case "before": {
       const limit = parseSearchDate(value, lookups.now);
-      if (limit === null) return true;
-      const sent = Date.parse(message.date);
-      return field === "after" ? sent >= limit : sent < limit;
+      if (limit === null) return () => true; // A date still being typed lets everything through.
+      return field === "after" ? (message) => Date.parse(message.date) >= limit : (message) => Date.parse(message.date) < limit;
     }
     case "view":
-      return lookups.inView?.(value, message) ?? false;
+      return (message) => lookups.inView?.(value, message) ?? false;
   }
 }
 
 /** Fields whose repeats are alternatives; for the others each filter given must hold. */
 const ALTERNATIVES = new Set<SearchField>(["from", "to", "subject", "in", "category", "account"]);
 
-export function matchesSearch(message: MessageSummary, query: SearchQuery, lookups: SearchLookups = {}): boolean {
-  if (query.words.length > 0) {
-    const haystack = [
-      message.subject,
-      message.from.name,
-      message.from.email,
-      message.snippet,
-      ...message.to.map((contact) => `${contact.name} ${contact.email}`),
-      lookups.textOf?.(message) ?? "",
-    ]
-      .join(" ")
-      .toLowerCase();
-    if (!query.words.every((word) => haystack.includes(word))) return false;
-  }
+function anyOf(tests: MessageTest[]): MessageTest {
+  return tests.length === 1 ? tests[0] : (message) => tests.some((test) => test(message));
+}
 
-  const byField = new Map<SearchField, SearchFilter[]>();
-  for (const filter of query.filters) byField.set(filter.field, [...(byField.get(filter.field) ?? []), filter]);
-  for (const [field, filters] of byField) {
-    const ok = ALTERNATIVES.has(field)
-      ? filters.some((filter) => passes(message, filter, lookups))
-      : filters.every((filter) => passes(message, filter, lookups));
-    if (!ok) return false;
+/** For a scan, group the filters once and reuse the same tests for every message. */
+export function searchPredicate({ words, filters }: SearchQuery, lookups: SearchLookups = {}): MessageTest {
+  const byField = new Map<SearchField, MessageTest[]>();
+  for (const { field, values } of filters) {
+    const test = anyOf(values.map((value) => valueTest(field, value, lookups)));
+    const group = byField.get(field);
+    if (group) group.push(test);
+    else byField.set(field, [test]);
   }
-  return true;
+  const tests: MessageTest[] = [];
+  for (const [field, group] of byField) {
+    if (ALTERNATIVES.has(field)) tests.push(anyOf(group));
+    else for (const test of group) tests.push(test);
+  }
+  const phrase = words.some((word) => word.includes(" "));
+  return (message) => {
+    if (words.length) {
+      const summary = [
+        message.subject,
+        message.from.name,
+        message.from.email,
+        message.snippet,
+        ...message.to.map((contact) => `${contact.name} ${contact.email}`),
+      ].join(" ").toLowerCase();
+      // Saved text is already lower case. Only a phrase can straddle the separating space.
+      if (phrase) {
+        const full = summary + " " + (lookups.textOf?.(message) ?? "");
+        if (!words.every((word) => full.includes(word))) return false;
+      } else {
+        let body: string | undefined;
+        for (const word of words) {
+          if (summary.includes(word)) continue;
+          body ??= lookups.textOf?.(message) ?? "";
+          if (!body.includes(word)) return false;
+        }
+      }
+    }
+    for (const test of tests) if (!test(message)) return false;
+    return true;
+  };
+}
+
+export function matchesSearch(message: MessageSummary, query: SearchQuery, lookups: SearchLookups = {}): boolean {
+  return searchPredicate(query, lookups)(message);
 }
 
 // ---------------------------------------------------------------------------------------------

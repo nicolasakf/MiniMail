@@ -629,9 +629,12 @@ export function weekdayName(weekday: number, long = false): string {
   return (long ? LONG_WEEKDAYS : WEEKDAYS)[weekday] ?? "";
 }
 
+// Every weekday and its tooltips use the same 24 local hour labels.
+const hourFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric" });
+const hours = Array.from({ length: 24 }, (_, hour) => hourFormat.format(new Date(2000, 0, 1, hour)));
+
 export function hourLabel(hour: number): string {
-  const date = new Date(2000, 0, 1, hour);
-  return new Intl.DateTimeFormat(undefined, { hour: "numeric" }).format(date);
+  return hours[hour];
 }
 
 /** One-hue ramp: near the surface for little mail, full accent for the busiest slot. */

@@ -1,11 +1,12 @@
 import { z } from "zod";
 
 import type { ChatProvider } from "@shared/ai-providers";
+import type { AiRequestFields } from "@shared/ai-request";
 import { textForModel, type CodeSource } from "@shared/verification-code";
 import { wellFormed } from "@shared/well-formed";
 import type { Contact } from "@shared/types";
 
-import { chatModel, providerOptions } from "./ai-provider";
+import { callSettings, chatModel } from "./ai-provider";
 import { DescribedError, describeAiError } from "./jev";
 
 /** Reads a code out of an email the rules could not make sense of; null when there is none. */
@@ -27,16 +28,16 @@ export function buildCodePrompt(input: CodeSource & { from: Contact }): string {
 }
 
 /** One small call to `modelId` that rejects when it cannot be used; the answer itself does not matter. */
-export async function checkCodeModel(provider: ChatProvider, apiKey: string, modelId: string): Promise<void> {
+export async function checkCodeModel(provider: ChatProvider, apiKey: string, modelId: string, fields?: AiRequestFields): Promise<void> {
   const { generateText } = await import("ai");
   await generateText({
-    providerOptions: providerOptions(provider),
     model: await chatModel(provider, apiKey, modelId),
     prompt: "Reply with the single word: ok",
     temperature: 0,
     maxOutputTokens: 16,
     maxRetries: 0,
     abortSignal: AbortSignal.timeout(20_000),
+    ...callSettings(provider, fields),
   });
 }
 
@@ -45,13 +46,12 @@ export async function checkCodeModel(provider: ChatProvider, apiKey: string, mod
  * OpenRouter), with that provider's key. The caller checks the answer against the email, so a wrong
  * answer here is harmless.
  */
-export function createCodeFallback(provider: ChatProvider, apiKey: string, modelId: string): CodeFallback {
+export function createCodeFallback(provider: ChatProvider, apiKey: string, modelId: string, fields?: AiRequestFields): CodeFallback {
   return async (input) => {
     try {
       // Loaded on demand: the SDK is large and most launches never need it.
       const { generateText, Output } = await import("ai");
       const result = await generateText({
-        providerOptions: providerOptions(provider),
         model: await chatModel(provider, apiKey, modelId),
         output: Output.object({ schema: answerSchema }),
         system: SYSTEM,
@@ -59,6 +59,7 @@ export function createCodeFallback(provider: ChatProvider, apiKey: string, model
         temperature: 0,
         maxRetries: 1,
         abortSignal: AbortSignal.timeout(20_000),
+        ...callSettings(provider, fields),
       });
       return result.output.code;
     } catch (error) {

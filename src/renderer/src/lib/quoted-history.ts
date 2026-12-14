@@ -132,6 +132,32 @@ function isInside(node: Node, ancestors: ReadonlySet<Node>, root: Node): boolean
   return false;
 }
 
+const BLOCK_TAGS = new Set(["DIV", "P", "BLOCKQUOTE", "PRE", "TABLE", "UL", "OL"]);
+
+/**
+ * Whether a quote's first line is "On ... wrote:". Such a quote is a reply's history even without a class
+ * or `type="cite"` to say so: MiniMail's own replies were sent that way, and so are other clients'.
+ */
+export function opensWithAttribution(quote: Node): boolean {
+  let line = "";
+  // True once the first line is over: at a line break, or where a block ends after some words.
+  const read = (node: Node): boolean => {
+    if (node.nodeType === 3) {
+      line += node.nodeValue ?? "";
+      return line.length > PRECEDING_ATTRIBUTION_LENGTH;
+    }
+    if (node.nodeType !== 1) return false;
+    const tag = (node as Element).tagName.toUpperCase();
+    if (NOT_CONTENT.has(tag)) return false;
+    if (tag === "BR") return line.trim() !== "";
+    for (let child = node.firstChild; child; child = child.nextSibling) if (read(child)) return true;
+    return BLOCK_TAGS.has(tag) && line.trim() !== "";
+  };
+  for (let child = quote.firstChild; child; child = child.nextSibling) if (read(child)) break;
+  const first = line.trim();
+  return first.length <= PRECEDING_ATTRIBUTION_LENGTH && ATTRIBUTION_START.test(first) && ATTRIBUTION_END.test(first);
+}
+
 function isForward(element: Element): boolean {
   return FORWARD.test(element.textContent ?? "");
 }
@@ -169,9 +195,11 @@ export function foldQuotedHtml(root: ParentNode & Node): Element[] {
   // The pieces of history, in reading order. One inside another (a quote of a quote) is part of the outer one.
   const taken = new Set<Node>();
   const groups: Node[][] = [];
-  for (const element of root.querySelectorAll(`${HOLDERS},${OPENERS}`)) {
+  for (const element of root.querySelectorAll(`${HOLDERS},${OPENERS},blockquote`)) {
     if (taken.has(element) || isInside(element, taken, root)) continue;
     const opener = element.matches(OPENERS);
+    // A bare blockquote can be the sender's own quotation: only one that says who wrote it is history.
+    if (!opener && !element.matches(HOLDERS) && !opensWithAttribution(element)) continue;
     if (!opener && isForward(element)) continue;
     const nodes = nodesOf(element, opener, taken);
     for (const node of nodes) taken.add(node);

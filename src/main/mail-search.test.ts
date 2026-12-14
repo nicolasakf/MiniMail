@@ -49,6 +49,18 @@ describe("MailSearch capped", () => {
     expect(found.messages.length).toBeGreaterThanOrEqual(MAX_RESULTS);
   });
 
+  it("skips the related mail scan only when no conversation matched", async () => {
+    const match = message(1, "Invoice");
+    const reply = { ...message(2, "Thanks"), threadId: match.threadId };
+    let scans = 0;
+    const search = new MailSearch({
+      all: async () => { scans += 1; return [match, reply]; },
+    } as unknown as RowStore);
+    expect(await search.search({ ...scope, query: "missing" })).toEqual({ messages: [], related: [], capped: false });
+    expect(scans).toBe(1);
+    expect(await search.search(scope)).toEqual({ messages: [match], related: [reply], capped: false });
+  });
+
   it("is false for an empty search", async () => {
     expect((await searcher([message(1, "Invoice")]).search({ ...scope, query: "  " })).capped).toBe(false);
   });

@@ -1,3 +1,4 @@
+import type { AiRequestFields } from "@shared/ai-request";
 import { NO_CATEGORY_NAME } from "@shared/categories";
 import { DEFAULT_SORT_MODEL } from "@shared/ai-models";
 import { DEFAULT_SORT_MODELS, PROVIDER_LABELS, type AiProvider } from "@shared/ai-providers";
@@ -169,6 +170,7 @@ export function createJevClassifier(
   getProvider: () => AiProvider,
   getKey: (provider: AiProvider) => string | undefined,
   getModel: () => string = () => DEFAULT_SORT_MODELS[getProvider()],
+  getFields: () => AiRequestFields = () => ({}),
 ): Classifier {
   return async (input, categories, options) => {
     const provider = getProvider();
@@ -177,12 +179,13 @@ export function createJevClassifier(
 
     const request = buildClassificationRequest(input, categories);
     const model = options?.model || getModel();
+    const fields = getFields();
 
     if (provider === "vercel") {
       // Loaded on demand: the SDK is large and most launches never classify anything.
       const { createGateway, experimental_decide: decide } = await import("ai");
       const result = await decide({
-        providerOptions: providerOptions(provider),
+        providerOptions: providerOptions(provider, fields),
         model: createGateway({ apiKey }).decisionModel(model),
         state: request.state,
         questions: request.questions,
@@ -197,6 +200,7 @@ export function createJevClassifier(
       apiKey,
       { model, state: request.state, questions: request.questions },
       AbortSignal.timeout(20_000),
+      fields,
     );
     const answer = answers.category;
     if (!answer?.choice) throw new DescribedError(`${subject(provider)} did not answer the sorting question.`);

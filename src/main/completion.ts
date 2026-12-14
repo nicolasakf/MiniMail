@@ -1,3 +1,4 @@
+import type { AiRequestFields } from "@shared/ai-request";
 import type { ChatProvider } from "@shared/ai-providers";
 import {
   COMPLETION_MAX_TOKENS,
@@ -10,7 +11,7 @@ import {
 import type { Contact } from "@shared/types";
 import { wellFormed } from "@shared/well-formed";
 
-import { chatModel, providerOptions } from "./ai-provider";
+import { callSettings, chatModel } from "./ai-provider";
 import { DescribedError, describeAiError } from "./jev";
 
 /** Where the cursor is, in the draft the model reads. */
@@ -143,6 +144,8 @@ export interface GenerateInput {
   prompt: string;
   maxOutputTokens: number;
   signal: AbortSignal;
+  /** What the person added to completion requests. */
+  fields?: AiRequestFields;
 }
 
 /** One small chat call; swapped in tests. */
@@ -150,7 +153,6 @@ async function generate(input: GenerateInput): Promise<string> {
   // Loaded on demand: the SDK is large and most launches never need it.
   const { generateText } = await import("ai");
   const result = await generateText({
-    providerOptions: providerOptions(input.provider),
     model: await chatModel(input.provider, input.apiKey, input.model),
     system: input.system,
     prompt: input.prompt,
@@ -161,6 +163,7 @@ async function generate(input: GenerateInput): Promise<string> {
     // A suggestion that failed is not worth a second wait: the next pause in typing asks again.
     maxRetries: 0,
     abortSignal: input.signal,
+    ...callSettings(input.provider, input.fields),
   });
   if (!result.text.trim() && result.finishReason === "length") {
     // A model that spent its whole limit thinking says nothing; that is a failure to report, not "nothing to add".
@@ -173,6 +176,7 @@ export interface CompleterDeps {
   settings: () => CompletionSettings;
   /** The model of the AI-enabled features and the key of its provider (none when no key is saved). */
   model: () => { provider: ChatProvider; apiKey: string | null | undefined; model: string };
+  fields?: () => AiRequestFields;
   generate?: (input: GenerateInput) => Promise<string>;
 }
 
@@ -204,6 +208,7 @@ export class Completer {
         prompt: completionPrompt(request),
         maxOutputTokens: COMPLETION_MAX_TOKENS[settings.length] + COMPLETION_THINKING_ROOM,
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(COMPLETION_TIMEOUT_MS)]),
+        fields: this.deps.fields?.(),
       });
       if (controller.signal.aborted) return "";
       return cleanCompletion(raw, request.before, settings.length);

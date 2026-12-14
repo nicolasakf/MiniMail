@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { isChatProvider } from "@shared/ai-providers";
+import type { AiRequestFields } from "@shared/ai-request";
 import type { AiGrant, AiTask, ExtractArrayItem, ExtractField, ExtractLeafField, ExtractScalar } from "@shared/extensions";
 import { wellFormed } from "@shared/well-formed";
-import { callSystemOne, chatModel, providerOptions } from "../ai-provider";
+import { callSettings, callSystemOne, chatModel, providerOptions } from "../ai-provider";
 import type { TabMessage } from "./starter";
 
 export type AiMail = Pick<TabMessage, "from" | "subject" | "date"> & {
@@ -56,10 +57,12 @@ function payload(task: AiTask, mail: AiMail): AiMail {
 }
 
 /** Only main calls the provider. Never put credentials, raw errors or SDK response metadata in a tab result. */
-export async function infer(task: AiTask, grant: AiGrant, mail: AiMail, key: string, signal: AbortSignal): Promise<unknown> {
+export async function infer(
+  task: AiTask, grant: AiGrant, mail: AiMail, key: string, signal: AbortSignal, fields: AiRequestFields = {},
+): Promise<unknown> {
   const { provider, model } = grant;
   const abortSignal = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-  const options = { abortSignal, maxRetries: 0, providerOptions: providerOptions(provider) };
+  const options = { abortSignal, maxRetries: 0 };
   const instructions = wellFormed(task.instructions + "\n" + RULE);
   const input = payload(task, mail);
   if (task.kind === "choice") {
@@ -68,17 +71,17 @@ export async function infer(task: AiTask, grant: AiGrant, mail: AiMail, key: str
     if (provider === "vercel") {
       const { experimental_decide, createGateway } = await import("ai");
       answer = (await experimental_decide({
-        ...options, model: createGateway({ apiKey: key }).decisionModel(model), state: input, questions,
+        ...options, providerOptions: providerOptions(provider, fields), model: createGateway({ apiKey: key }).decisionModel(model), state: input, questions,
       })).answers.result;
     } else {
-      answer = (await callSystemOne(provider, key, { model, state: input, questions }, abortSignal)).result;
+      answer = (await callSystemOne(provider, key, { model, state: input, questions }, abortSignal, fields)).result;
     }
     if (!answer?.choice || !Object.hasOwn(task.criteria, answer.choice)) throw new Error("Invalid decision.");
     return { choice: answer.choice, probabilities: answer.probabilities ?? {} };
   }
   if (!isChatProvider(provider)) throw new Error("Choose an AI features provider.");
   const { generateText, Output } = await import("ai");
-  const chat = { ...options, model: await chatModel(provider, key, model), prompt: JSON.stringify(input) };
+  const chat = { ...options, ...callSettings(provider, fields), model: await chatModel(provider, key, model), prompt: JSON.stringify(input) };
   if (task.kind === "text") {
     const result = await generateText({ ...chat, system: instructions });
     if (!result.text.trim()) throw new Error("Empty response.");

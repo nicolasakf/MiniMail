@@ -238,36 +238,41 @@ function matchesFlag(message: MessageSummary, flag: DashboardFlag): boolean {
   }
 }
 
-/** True when a message belongs to what a Dashboard click picked. */
-export function matchesDrill(message: MessageSummary, drill: DashboardDrill, now: number): boolean {
-  const time = Date.parse(message.date);
-  const { filter } = drill;
+/** Resolve the local calendar range once for the whole Dashboard selection. */
+export function drillFilter({ filter, range }: DashboardDrill, now: number): (message: MessageSummary) => boolean {
   if (filter.kind === "time") {
-    return (
-      time >= filter.start &&
-      time < filter.end &&
-      (filter.unread === undefined || message.unread === filter.unread) &&
-      (filter.categoryId === undefined || message.categoryId === filter.categoryId) &&
-      (filter.people === undefined || isPerson(message) === filter.people)
-    );
+    return (message) => {
+      const time = Date.parse(message.date);
+      return (
+        time >= filter.start &&
+        time < filter.end &&
+        (filter.unread === undefined || message.unread === filter.unread) &&
+        (filter.categoryId === undefined || message.categoryId === filter.categoryId) &&
+        (filter.people === undefined || isPerson(message) === filter.people)
+      );
+    };
   }
-  if (time < rangeStart(drill.range, now)) return false;
-  switch (filter.kind) {
-    case "all":
-      return true;
-    case "sender":
-      return message.from.email.trim().toLowerCase() === filter.email.trim().toLowerCase();
-    case "domain":
-      return senderDomain(message.from.email) === filter.domain;
-    case "category":
-      return message.categoryId === filter.categoryId;
-    case "account":
-      return message.accountId === filter.accountId;
-    case "slot":
-      return weekdayOf(time) === filter.weekday && new Date(time).getHours() === filter.hour;
-    case "flag":
-      return matchesFlag(message, filter.flag);
-  }
+  const start = rangeStart(range, now);
+  return (message) => {
+    const time = Date.parse(message.date);
+    if (time < start) return false;
+    switch (filter.kind) {
+      case "all":
+        return true;
+      case "sender":
+        return message.from.email.trim().toLowerCase() === filter.email.trim().toLowerCase();
+      case "domain":
+        return senderDomain(message.from.email) === filter.domain;
+      case "category":
+        return message.categoryId === filter.categoryId;
+      case "account":
+        return message.accountId === filter.accountId;
+      case "slot":
+        return weekdayOf(time) === filter.weekday && new Date(time).getHours() === filter.hour;
+      case "flag":
+        return matchesFlag(message, filter.flag);
+    }
+  };
 }
 
 /** The buckets of the volume chart for a range, empty, oldest first. */
@@ -374,7 +379,7 @@ export function buildDashboardStats(
     if (time >= weekStart) last7 += 1;
     else if (time >= previousWeekStart) previous7 += 1;
     if (time >= monthStart) last30 += 1;
-    if (time >= addDays(now, -13)) {
+    if (time >= previousWeekStart) {
       const index = 13 - Math.round((today - startOfDay(time)) / DAY_MS);
       if (index >= 0 && index < 14) last14Days[index] += 1;
     }
@@ -433,12 +438,14 @@ export function buildDashboardStats(
     domain.count += 1;
     if (message.unread) domain.unread += 1;
     domain.addresses.add(key);
-    const logo = logoRequestFor(message);
-    // A person at a company stands for its logo too, as their own avatar does (`brandFallbackFor`).
-    const brand = logo?.kind === "brand" ? logo : brandFallbackFor(logo);
-    if (brand && (domain.logo === null || time > domain.latest)) {
-      domain.logo = brand;
-      domain.latest = time;
+    if (domain.logo === null || time > domain.latest) {
+      const logo = logoRequestFor(message);
+      // A person at a company stands for its logo too, as their own avatar does (`brandFallbackFor`).
+      const brand = logo?.kind === "brand" ? logo : brandFallbackFor(logo);
+      if (brand) {
+        domain.logo = brand;
+        domain.latest = time;
+      }
     }
 
     const category = categories.get(message.categoryId) ?? {

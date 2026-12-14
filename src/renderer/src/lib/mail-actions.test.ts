@@ -27,6 +27,52 @@ const mail = (nativeId: string, folder: MailFolder = "inbox"): MessageSummary =>
 const tick = async () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe("mail action reconciliation", () => {
+  it("keeps command order for tied dates, the first matching flags and no extra copies", () => {
+    const [one, two, three] = ["1", "2", "3"].map((id) => mail(id));
+    const actions = new MailActions(vi.fn(), vi.fn(), vi.fn());
+    const { batch } = actions.enqueue("markRead", [three, one, mail("missing")], true);
+    const pinned = { ...one, folder: "pinned" as const, id: "a|pinned|1", pinned: true };
+    const rows = Object.freeze([pinned, one, two, three]);
+    expect(actions.project(rows, folders)).toEqual([
+      two,
+      { ...three, unread: false },
+      { ...one, pinned: true, unread: false },
+    ]);
+    expect(actions.project(rows, new Set(["pinned"]))).toEqual([{ ...pinned, unread: false }]);
+    expect(actions.revert(batch)).toBe(true);
+    expect(actions.project(rows, folders)).toEqual(rows);
+  });
+
+  it("matches moved copies by internet id or by headers where one id is missing", () => {
+    const one = mail("1");
+    const two = { ...mail("2"), internetId: undefined };
+    const copy = { ...one, folder: "archive" as const, id: "a|archive|one", subject: "Updated subject" };
+    const other = { ...copy, accountId: "b", id: "b|archive|one" };
+    const different = { ...one, id: "a|inbox|different", internetId: "<other@example.com>" };
+    const rows = [copy, other, different, one, { ...one, id: "a|inbox|copy", internetId: undefined }, mail("2", "archive")];
+    const actions = new MailActions(vi.fn(), vi.fn(), vi.fn());
+    const { batch } = actions.enqueue("trash", [one, two], true);
+    expect(actions.project(rows, folders)).toEqual([
+      other,
+      different,
+      { ...one, folder: "trash" },
+      { ...mail("2"), folder: "trash" },
+    ]);
+    actions.revert(batch);
+  });
+
+  it("lets a second move see the first move's replacement and remove it", () => {
+    const one = mail("1");
+    const copy = { ...one, id: "a|archive|other", folder: "archive" as const };
+    const actions = new MailActions(vi.fn(), vi.fn(), vi.fn());
+    const archive = actions.enqueue("archive", [one], true);
+    const trash = actions.enqueue("trash", [copy], true);
+    expect(actions.project([one, copy], folders)).toEqual([{ ...one, id: copy.id, folder: "trash" }]);
+    actions.revert(trash.batch);
+    expect(actions.project([one, copy], folders)).toEqual([{ ...one, folder: "archive" }]);
+    actions.revert(archive.batch);
+  });
+
   it("keeps the last click visible and sends opposing read writes in order", async () => {
     const row = mail("1");
     let finish!: (results: MailActionResult[]) => void;

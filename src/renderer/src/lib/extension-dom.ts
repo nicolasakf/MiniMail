@@ -2,7 +2,16 @@ import type { FormValues } from "@shared/extensions";
 
 export const SAFE_INPUT_TYPES = new Set(["text", "search", "number", "date", "checkbox", "hidden", "radio"]);
 
+/**
+ * Attributes whose value is a name or an id, never a link. DOMPurify drops an attribute whose value looks like an unknown
+ * URL scheme unless it is listed as safe, which silently disabled a button such as `ui.event("edit:netflix", …)`.
+ */
+const NOT_LINKS = [
+  "data-open", "data-event", "data-task", "data-action", "data-id", "data-change-event", "data-key", "aria-label", "data-edit-event",
+];
+
 export const SANITIZE_CONFIG = {
+  ADD_URI_SAFE_ATTR: NOT_LINKS,
   ALLOWED_TAGS: [
     "article", "aside", "section", "header", "footer", "main", "div", "span", "p", "b", "i", "em", "strong",
     "h1", "h2", "h3", "h4", "h5", "h6", "br", "hr", "small", "time", "ul", "ol", "li", "dl", "dt", "dd",
@@ -12,7 +21,7 @@ export const SANITIZE_CONFIG = {
   ALLOWED_ATTR: [
     "class", "style", "colspan", "rowspan", "open", "data-open", "data-event", "data-task", "data-action", "data-id",
     "type", "name", "value", "placeholder", "checked", "selected", "disabled", "readonly", "min", "max", "step",
-    "rows", "cols", "for", "label", "data-change-event", "data-key", "aria-label", "title", "id",
+    "rows", "cols", "for", "label", "data-change-event", "data-key", "aria-label", "data-edit-event", "title", "id", "role", "aria-selected",
   ],
   ALLOW_DATA_ATTR: false,
   RETURN_DOM_FRAGMENT: true as const,
@@ -31,7 +40,8 @@ export interface SavedFocusState {
 export interface SavedFrameState {
   scrollTop: number;
   scrollLeft: number;
-  openDetailsKeys: string[];
+  details: Map<string, boolean>;
+  scroll: Map<string, { top: number; left: number }>;
   openDetailsIndices: number[];
   focus: SavedFocusState | null;
 }
@@ -105,15 +115,17 @@ export function captureFrameState(doc: Document): SavedFrameState {
   const scrollTop = scroller?.scrollTop ?? 0;
   const scrollLeft = scroller?.scrollLeft ?? 0;
 
-  const openDetailsKeys: string[] = [];
+  const details = new Map<string, boolean>();
+  const scroll = new Map<string, { top: number; left: number }>();
+  for (const el of doc.querySelectorAll("[data-key]")) {
+    if (el.scrollTop || el.scrollLeft) scroll.set(el.getAttribute("data-key")!, { top: el.scrollTop, left: el.scrollLeft });
+  }
   const openDetailsIndices: number[] = [];
-  const details = doc.querySelectorAll("details");
-  details.forEach((detail, index) => {
+  doc.querySelectorAll("details").forEach((detail, index) => {
     const isOpen = Boolean((detail as HTMLDetailsElement).open || detail.hasAttribute("open"));
-    if (!isOpen) return;
     const key = detail.getAttribute("data-key");
-    if (key) openDetailsKeys.push(key);
-    else openDetailsIndices.push(index);
+    if (key) details.set(key, isOpen);
+    else if (isOpen) openDetailsIndices.push(index);
   });
 
   let focus: SavedFocusState | null = null;
@@ -139,21 +151,24 @@ export function captureFrameState(doc: Document): SavedFrameState {
     }
   }
 
-  return { scrollTop, scrollLeft, openDetailsKeys, openDetailsIndices, focus };
+  return { scrollTop, scrollLeft, details, scroll, openDetailsIndices, focus };
 }
 
 /** Restores open `<details>`, focused form control + text cursor, and scroll offsets after repainting. */
 export function restoreFrameState(doc: Document, saved: SavedFrameState): void {
-  if (saved.openDetailsKeys.length || saved.openDetailsIndices.length) {
-    const keySet = new Set(saved.openDetailsKeys);
-    const indexSet = new Set(saved.openDetailsIndices);
-    doc.querySelectorAll("details").forEach((detail, index) => {
-      const key = detail.getAttribute("data-key");
-      if (key ? keySet.has(key) : indexSet.has(index)) {
-        (detail as HTMLDetailsElement).open = true;
-        detail.setAttribute("open", "");
-      }
-    });
+  const indexSet = new Set(saved.openDetailsIndices);
+  doc.querySelectorAll("details").forEach((detail, index) => {
+    const key = detail.getAttribute("data-key");
+    if (key && saved.details.has(key)) detail.open = saved.details.get(key)!;
+    else if (!key && indexSet.has(index)) detail.open = true;
+  });
+  if (saved.scroll.size) {
+    for (const el of doc.querySelectorAll("[data-key]")) {
+      const offset = saved.scroll.get(el.getAttribute("data-key")!);
+      if (!offset) continue;
+      el.scrollTop = offset.top;
+      el.scrollLeft = offset.left;
+    }
   }
 
   if (saved.focus) {
@@ -217,4 +232,78 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 export function shouldForwardKeydown(event: { key: string; target: EventTarget | null }): boolean {
   if (!isEditableTarget(event.target)) return true;
   return event.key === "Escape";
+}
+
+/** The guest supplies inert labels and controls. The host alone opens, positions and commits the editor. */
+export function bindCellEditors(
+  fragment: ParentNode,
+  commit: (event: string, values: FormValues) => void,
+  closed: () => void,
+) {
+  for (const form of fragment.querySelectorAll<HTMLFormElement>(".mm-cell > form[data-edit-event]")) {
+    const trigger = form.previousElementSibling as HTMLButtonElement | null;
+    if (trigger?.tagName !== "BUTTON") continue;
+    trigger.type = "button";
+    form.popover = "auto";
+    const save = form.ownerDocument.createElement("button");
+    save.type = "button";
+    save.textContent = "Done";
+    form.append(save);
+    let before = "";
+    let cancel = false;
+    const open = () => {
+      if (form.matches(":popover-open")) return;
+      const doc = form.ownerDocument;
+      const box = trigger.getBoundingClientRect();
+      const width = doc.documentElement.clientWidth;
+      const height = doc.documentElement.clientHeight;
+      cancel = false;
+      before = JSON.stringify(serializeFormValues(form));
+      form.showPopover();
+      form.style.left = Math.max(12, Math.min(box.left, width - form.offsetWidth - 12)) + "px";
+      form.style.top = Math.max(12, Math.min(box.top - 8, height - form.offsetHeight - 12)) + "px";
+      const control = form.querySelector<ExtensionControl>("input:not([type=hidden]),select,textarea");
+      control?.focus({ preventScroll: true });
+      if (control?.tagName === "INPUT") (control as HTMLInputElement).select();
+    };
+    trigger.ondblclick = open;
+    trigger.onclick = (event) => { if (event.detail === 0) open(); }; // Keyboard or assistive activation.
+    save.onclick = () => { if (form.reportValidity()) form.hidePopover(); };
+    form.onkeydown = (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Escape") cancel = true;
+      else if (e.key !== "Enter" || (e.target as Element).tagName !== "INPUT") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (cancel || form.reportValidity()) form.hidePopover();
+    };
+    form.onbeforetoggle = (event) => {
+      if ((event as ToggleEvent).newState !== "closed") return;
+      const values = serializeFormValues(form);
+      if (!cancel && JSON.stringify(values) !== before && form.checkValidity()) {
+        commit(form.dataset.editEvent!, values);
+      } else {
+        form.reset();
+      }
+      queueMicrotask(closed);
+    };
+  }
+}
+
+export function bindTabs(fragment: ParentNode) {
+  for (const list of fragment.querySelectorAll(".mm-tabs")) {
+    const tabs = [...list.querySelectorAll<HTMLButtonElement>('button[role="tab"]')];
+    tabs.forEach((tab, index) => {
+      tab.tabIndex = tab.getAttribute("aria-selected") === "true" ? 0 : -1;
+      tab.onkeydown = (event) => {
+        const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+        if (!step) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const next = tabs[(index + step + tabs.length) % tabs.length];
+        next.focus();
+        next.click();
+      };
+    });
+  }
 }

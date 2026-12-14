@@ -1,3 +1,4 @@
+import type { AiRequestPatch } from "./ai-request";
 import type { ModelPurpose } from "./ai-models";
 import type { CliSettings, CliState } from "./cli";
 import type { PageReply, PageRequest } from "./cli-page";
@@ -174,6 +175,10 @@ export interface MiniMailApi {
     split(request: SplitThreadsRequest): Promise<ThreadLinkChange | null>;
     /** Puts the links as they were before `change` (the Undo of a merge or a split). */
     revert(change: ThreadLinkChange): Promise<void>;
+  };
+  aiRequest: {
+    /** Changes the extra fields of the AI requests (`settings.json`) and answers with the change that takes it back. */
+    apply(patch: AiRequestPatch): Promise<AiRequestPatch>;
   };
   completion: {
     /**

@@ -46,7 +46,8 @@ export function isBlockListEmpty(list: BlockList): boolean {
 
 /** Whether mail from this address is blocked: the address itself, or its domain. */
 export function isBlockedAddress(list: BlockList, email: string): boolean {
-  return list.senders.includes(blockKey(email)) || list.domains.includes(senderDomain(email));
+  return (list.senders.length > 0 && list.senders.includes(blockKey(email))) ||
+    (list.domains.length > 0 && list.domains.includes(senderDomain(email)));
 }
 
 export function isBlockedMessage(list: BlockList, message: Pick<MessageSummary, "from">): boolean {

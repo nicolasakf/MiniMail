@@ -129,24 +129,41 @@ function startOfWeek(date: Date, weeksAgo = 0): number {
  * Future-dated mail is treated as Today.
  */
 export function sectionFor(iso: string, now: Date): Section {
-  const date = new Date(iso);
-  const days = Math.round((startOfDay(now) - startOfDay(date)) / DAY_MS);
-  if (days <= 0) return { key: "today", label: "Today", order: 0 };
-  if (days === 1) return { key: "yesterday", label: "Yesterday", order: 1 };
+  return sectionLookup(now)(iso);
+}
 
-  const day = startOfDay(date);
-  if (day >= startOfWeek(now)) return { key: "this-week", label: "This Week", order: 2 };
-  if (day >= startOfWeek(now, 1)) return { key: "last-week", label: "Last Week", order: 3 };
+/** All the rows of a list share local calendar boundaries and month labels. */
+function sectionLookup(now: Date): (iso: string) => Section {
+  const today = startOfDay(now);
+  const thisWeek = startOfWeek(now);
+  const lastWeek = startOfWeek(now, 1);
+  const months = new Map<number, Section>();
+  let monthFormat: Intl.DateTimeFormat | undefined;
+  return (iso) => {
+    const date = new Date(iso);
+    const day = startOfDay(date);
+    const days = Math.round((today - day) / DAY_MS);
+    if (days <= 0) return { key: "today", label: "Today", order: 0 };
+    if (days === 1) return { key: "yesterday", label: "Yesterday", order: 1 };
+    if (day >= thisWeek) return { key: "this-week", label: "This Week", order: 2 };
+    if (day >= lastWeek) return { key: "last-week", label: "Last Week", order: 3 };
 
-  const year = date.getFullYear();
-  if (year < now.getFullYear()) {
-    return { key: `year-${year}`, label: String(year), order: 100 + (now.getFullYear() - year) };
-  }
-  const monthsAgo = now.getMonth() - date.getMonth();
-  return {
-    key: `month-${year}-${date.getMonth()}`,
-    label: new Intl.DateTimeFormat("en-US", { month: "long" }).format(date),
-    order: 10 + Math.max(0, monthsAgo),
+    const year = date.getFullYear();
+    if (year < now.getFullYear()) {
+      return { key: `year-${year}`, label: String(year), order: 100 + (now.getFullYear() - year) };
+    }
+    const month = date.getMonth();
+    let section = months.get(month);
+    if (!section) {
+      monthFormat ??= new Intl.DateTimeFormat("en-US", { month: "long" });
+      section = {
+        key: `month-${year}-${month}`,
+        label: monthFormat.format(date),
+        order: 10 + Math.max(0, now.getMonth() - month),
+      };
+      months.set(month, section);
+    }
+    return section;
   };
 }
 
@@ -156,9 +173,23 @@ export function sectionFor(iso: string, now: Date): Section {
  */
 function pushDateSections(
   result: ListItem[],
-  sections: ReadonlyMap<string, { section: Section; items: ListItem[] }>,
+  threads: readonly Thread[],
+  now: Date,
+  since: number | undefined,
   collapsed: ReadonlySet<string> | undefined,
 ): void {
+  const lookup = sectionLookup(now);
+  const sections = new Map<string, { section: Section; items: ListItem[] }>();
+  for (const thread of threads) {
+    if (isBefore(thread, since)) continue;
+    const section = lookup(thread.latest.date);
+    let bucket = sections.get(section.key);
+    if (!bucket) {
+      bucket = { section, items: [] };
+      sections.set(section.key, bucket);
+    }
+    bucket.items.push({ type: "thread", key: thread.id, thread });
+  }
   const ordered = [...sections.values()].sort((a, b) => a.section.order - b.section.order);
   for (const { section, items } of ordered) {
     const key = `section:${section.key}`;
@@ -219,18 +250,6 @@ export function buildFlatList(
 ): ListItem[] {
   const { pinnedSection, collapsedSections, since } = options;
   const pinned = pinnedSection ? threads.filter((thread) => thread.pinned) : [];
-  const sections = new Map<string, { section: Section; items: ListItem[] }>();
-  for (const thread of pinnedSection ? threads.filter((thread) => !thread.pinned) : threads) {
-    if (isBefore(thread, since)) continue;
-    const section = sectionFor(thread.latest.date, now);
-    let bucket = sections.get(section.key);
-    if (!bucket) {
-      bucket = { section, items: [] };
-      sections.set(section.key, bucket);
-    }
-    bucket.items.push({ type: "thread", key: thread.id, thread });
-  }
-
   const result: ListItem[] = [];
   if (pinnedSection && pinned.length > 0) {
     result.push({
@@ -243,7 +262,7 @@ export function buildFlatList(
       for (const thread of pinned) result.push({ type: "thread", key: thread.id, thread });
     }
   }
-  pushDateSections(result, sections, collapsedSections);
+  pushDateSections(result, pinnedSection ? threads.filter((thread) => !thread.pinned) : threads, now, since, collapsedSections);
   return result;
 }
 
@@ -281,17 +300,6 @@ export function buildFocusedList(
     }
   }
 
-  const sections = new Map<string, { section: Section; items: ListItem[] }>();
-  const bucketFor = (iso: string) => {
-    const section = sectionFor(iso, now);
-    let bucket = sections.get(section.key);
-    if (!bucket) {
-      bucket = { section, items: [] };
-      sections.set(section.key, bucket);
-    }
-    return bucket;
-  };
-
   const result: ListItem[] = [];
   for (const { kind, label, hue, icon } of groupDefs(categories)) {
     const members = groups.get(kind);
@@ -324,12 +332,7 @@ export function buildFocusedList(
     }
   }
 
-  for (const thread of people) {
-    if (isBefore(thread, since)) continue;
-    bucketFor(thread.latest.date).items.push({ type: "thread", key: thread.id, thread });
-  }
-
-  pushDateSections(result, sections, collapsedSections);
+  pushDateSections(result, people, now, since, collapsedSections);
   return result;
 }
 

@@ -1,3 +1,4 @@
+import { aiRequestTouched, type AiRequestPatch } from "@shared/ai-request";
 import { isBlockedEntry, type BlockKind } from "@shared/blocklist";
 import { draftInfo, type ConfirmCard, type ConfirmDecision, type DraftChanges, type DraftCompose, type PageRequest, type PageResult, type UnsubscribeOutcome } from "@shared/cli-page";
 import type { NotificationSettings } from "@shared/notifications";
@@ -38,6 +39,8 @@ export interface PageDeps {
   /** The notification settings (where muting lives), or null until they have loaded. */
   notifySettings: () => NotificationSettings | null;
   updateNotify: (change: (current: NotificationSettings) => NotificationSettings) => Promise<void>;
+  /** Changes the extra fields of the AI requests and answers with the change that takes it back. */
+  applyAiRequest: (patch: AiRequestPatch) => Promise<AiRequestPatch>;
   /** Shows a card and waits for the person's answer. */
   ask: (card: ConfirmCard, askId: number) => Promise<ConfirmDecision>;
   /** The card can no longer be answered. */
@@ -127,6 +130,17 @@ async function applySettings(request: Extract<PageRequest, { kind: "settings" }>
   const undos: (() => void | Promise<void>)[] = [];
   const touched: string[] = [];
   const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+  // First, since it is the one that can be refused: nothing else is changed then.
+  if (patch.aiRequest) {
+    const wanted = patch.aiRequest;
+    const back = await deps.applyAiRequest(wanted);
+    const paths = aiRequestTouched(wanted, back);
+    if (paths.length > 0) {
+      undos.push(async () => void (await deps.applyAiRequest(back)));
+      touched.push(...paths);
+    }
+  }
 
   if (patch.notifications) {
     const current = deps.notifySettings();

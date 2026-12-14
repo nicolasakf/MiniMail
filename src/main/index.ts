@@ -15,6 +15,7 @@ import { storeLimitBytes } from "@shared/offline";
 import { isPriorityMessage } from "@shared/priority";
 import type { MessageSummary } from "@shared/types";
 
+import { AiRequestStore } from "./ai-request";
 import { AiSettingsStore } from "./ai-settings";
 import { AttachmentFiles } from "./attachment-files";
 import { askThroughPage } from "./cli/ask";
@@ -494,6 +495,7 @@ if (!app.requestSingleInstanceLock()) {
     const categoryStore = new CategoryStore(join(userData, "categories.json"), classificationTable);
     const aiSettings = new AiSettingsStore(settings.section("ai"), { keyAlreadySet: keys.any() });
     const uiPrefs = new UiPrefsStore(settings.section("ui"));
+    const aiRequest = new AiRequestStore(settings.section("aiRequest"));
     const categorizer = new Categorizer({
       store: categoryStore,
       keys,
@@ -502,7 +504,7 @@ if (!app.requestSingleInstanceLock()) {
       codeModel: () => aiSettings.codeModel(),
       completion: () => aiSettings.completion(),
       sortModel: () => aiSettings.sortModel(),
-      checkCodeModel,
+      checkCodeModel: (provider, apiKey, model) => checkCodeModel(provider, apiKey, model, aiRequest.for("features")),
       sortFolders: () => aiSettings.sortFolders(),
       // A finished setup guide never holds, whatever was saved.
       sortingHeld: () => aiSettings.sortingHeld() && uiPrefs.get().onboarded !== true,
@@ -517,7 +519,7 @@ if (!app.requestSingleInstanceLock()) {
         givenUp: (id) => service!.previewGivenUp(id),
         retryPreviews: () => service!.forgetPreviewFailures(),
       },
-      classify: createJevClassifier(() => aiSettings.sortProvider(), (provider) => keys.get(provider), () => aiSettings.sortModel()),
+      classify: createJevClassifier(() => aiSettings.sortProvider(), (provider) => keys.get(provider), () => aiSettings.sortModel(), () => aiRequest.for("sorting")),
       // New answers change what the list should show, so ask the page to refresh.
       onUpdated: () => {
         if (!polling.awake) return; // The refresh after waking brings the answers.
@@ -529,6 +531,7 @@ if (!app.requestSingleInstanceLock()) {
     const completer = new Completer({
       settings: () => aiSettings.completion(),
       model: () => ({ provider: aiSettings.codeProvider(), apiKey: keys.get(aiSettings.codeProvider()), model: aiSettings.completion().model }),
+      fields: () => aiRequest.for("completion"),
     });
     const rows = new RowStore(savedText.database(), safeStorage);
     rowStore = rows;
@@ -590,7 +593,7 @@ if (!app.requestSingleInstanceLock()) {
         const provider = aiSettings.codeProvider();
         const key = keys.get(provider);
         const model = aiSettings.codeModel();
-        return key && model ? createCodeFallback(provider, key, model) : null;
+        return key && model ? createCodeFallback(provider, key, model, aiRequest.for("features")) : null;
       },
     });
     logoCache = new LogoCache(savedText.database(), safeStorage);
@@ -678,8 +681,9 @@ if (!app.requestSingleInstanceLock()) {
             colorMode: prefs.theme ?? "system",
             view: { view: prefs.view, unreadOnly: prefs.unreadOnly, shownFolders: prefs.shownFolders },
             notifications: notificationValues(notify),
+            aiRequest: aiRequest.snapshot(),
           },
-          readOnly: { olderMail: { download: downloadOlder, ...offline }, appearanceValues: prefs.appearance ?? {} },
+          readOnly: { olderMail: { download: downloadOlder, ...offline }, appearanceValues: prefs.appearance ?? {}, tabs: extensions?.savedTabs() ?? [] },
         };
       },
       lists: () => {
@@ -758,6 +762,7 @@ if (!app.requestSingleInstanceLock()) {
       ai: new TabAI({
         db: savedText.database(), cipher: safeStorage, settings: aiSettings, keys, ready: tabsReady,
         refresh: () => extensions?.refresh(),
+        fields: (tab, feature) => aiRequest.forTab(tab, feature),
         accountExists: (id) => store.list().some((account) => account.id === id),
       }),
       attachments: new TabAttachments({
@@ -841,6 +846,7 @@ if (!app.requestSingleInstanceLock()) {
       categorizer,
       completer,
       aiSettings,
+      aiRequest,
       codes,
       logos,
       logoSettings,

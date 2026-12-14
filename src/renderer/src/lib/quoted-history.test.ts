@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { splitQuotedText } from "./quoted-history";
+import { opensWithAttribution, splitQuotedText } from "./quoted-history";
 
 describe("splitQuotedText", () => {
   it("folds a reply's quote with its attribution line", () => {
@@ -68,5 +68,31 @@ describe("splitQuotedText", () => {
   it("reads Windows line endings", () => {
     const text = "Yes.\r\n\r\nOn Tue, Ann wrote:\r\n> Friday?\r\n";
     expect(splitQuotedText(text)?.text).toBe("Yes.");
+  });
+});
+
+/** Just enough of a DOM node: there is no DOM in the tests. */
+function node(tag: string, ...children: (Node | string)[]): Node {
+  const nodes = children.map((child) => (typeof child === "string" ? ({ nodeType: 3, nodeValue: child } as unknown as Node) : child));
+  nodes.forEach((child, index) => Object.assign(child, { nextSibling: nodes[index + 1] ?? null }));
+  return { nodeType: 1, tagName: tag, firstChild: nodes[0] ?? null, nextSibling: null } as unknown as Node;
+}
+
+describe("opensWithAttribution", () => {
+  it("knows the quote MiniMail wrote before it was marked", () => {
+    const quote = node("BLOCKQUOTE", "On Fri, Dec 11, 2026, 12:13 PM, Ann <ann@example.com> wrote:", node("BR"), "> Hi,", node("BR"));
+    expect(opensWithAttribution(quote)).toBe(true);
+  });
+
+  it("reads an attribution split over elements, up to the end of its line", () => {
+    const line = node("DIV", "On Tue, Ann <", node("A", "ann@example.com"), "> wrote:");
+    expect(opensWithAttribution(node("BLOCKQUOTE", "\n  ", line, node("DIV", "Friday?")))).toBe(true);
+  });
+
+  it("leaves a sender's own quotation alone", () => {
+    expect(opensWithAttribution(node("BLOCKQUOTE", "Make it work, then make it right."))).toBe(false);
+    expect(opensWithAttribution(node("BLOCKQUOTE", "On the whole,", node("BR"), "as Ann wrote:"))).toBe(false);
+    expect(opensWithAttribution(node("BLOCKQUOTE", "The letter she wrote:"))).toBe(false);
+    expect(opensWithAttribution(node("BLOCKQUOTE"))).toBe(false);
   });
 });

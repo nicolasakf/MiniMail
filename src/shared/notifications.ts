@@ -24,6 +24,8 @@ export interface OpenConversationRequest {
    * conversation is not among their rows the page reads it from the stored mail by this id.
    */
   messageId?: string;
+  /** The sidebar tab whose button opened it: Back from the conversation returns there. */
+  tab?: string;
 }
 
 /**

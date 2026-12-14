@@ -1,5 +1,14 @@
 import { z } from "zod";
 
+import {
+  AI_REQUEST_FEATURES,
+  aiRequestField,
+  readAiRequestFields,
+  type AiRequestConfig,
+  type AiRequestEntryPatch,
+  type AiRequestFields,
+  type AiRequestPatch,
+} from "./ai-request";
 import { MAX_NOTIFICATION_IDS, NOTIFY_FOLDERS, WHEN_OPEN_CHOICES, type AccountNotificationSettings, type NotificationSettings } from "./notifications";
 import { formatShortcutText, parseShortcutText } from "./shortcut-text";
 import { assignShortcut, resolveShortcuts, SHORTCUT_COMMANDS, type Shortcut, type ShortcutId, type ShortcutOverrides } from "./shortcuts";
@@ -9,7 +18,8 @@ import type { ColorMode, MailView, ShownFolder } from "./types";
  * The settings the CLI may change, as one JSON shape that is both what `minimail settings` reads and what
  * `minimail settings edit --json` takes. Adding a setting the CLI can change is adding it here (schema,
  * snapshot, patch) and in the page's `applySettings`; there is no command per setting. What is not in
- * this shape cannot be changed through the CLI: its own settings, accounts, passwords and AI keys.
+ * this shape cannot be changed through the CLI: its own settings, accounts, passwords and AI keys. `aiRequest` is the
+ * one part that has no page in Settings.
  */
 
 const SHORTCUT_IDS = SHORTCUT_COMMANDS.map((command) => command.id) as [ShortcutId, ...ShortcutId[]];
@@ -40,6 +50,8 @@ const accountNotifications = z.strictObject({
   sound: notificationFields.sound.nullable().optional(),
   whenOpen: notificationFields.whenOpen.nullable().optional(),
 });
+
+const aiEntry = z.record(z.string(), z.unknown()).nullable();
 
 /** What `settings edit --json` takes. Every part is optional and only what is given changes. Anything else is refused. */
 export const settingsEditSchema = z
@@ -84,6 +96,20 @@ export const settingsEditSchema = z
       })
       .describe("Notification defaults and account overrides.")
       .optional(),
+    aiRequest: z
+      .strictObject({
+        sorting: aiEntry.describe("Requests to the sorting model. Takes providerOptions only.").optional(),
+        features: aiEntry.describe("Requests of the AI features, such as reading a verification code.").optional(),
+        completion: aiEntry.describe("Requests of the composer's text completion.").optional(),
+        tabs: z
+          .record(z.string().min(1).max(128), aiEntry)
+          .describe("Fields of one custom sidebar tab, keyed by its id (`readOnly.tabs`). They win over what the tab inherits: sorting for classification tasks, features for the others.")
+          .optional(),
+      })
+      .describe(
+        "Extra fields for MiniMail's AI requests. An entry takes temperature, topP, topK, maxOutputTokens, presencePenalty, frequencyPenalty, seed, stopSequences, reasoning (or their OpenAI names, such as top_p, max_tokens, reasoning_effort) and providerOptions, an object per provider passed on as written, such as {\"gateway\": {\"order\": [\"bedrock\"]}}. Null removes a field or a whole entry. providerOptions is replaced whole. Fields that set the model, the prompt, the answer's format, tools, keys or retries are refused, and zero data retention stays on.",
+      )
+      .optional(),
   })
   .describe("The settings the CLI may change. Give only what should change.");
 
@@ -104,6 +130,38 @@ export interface SettingsPatch {
   appearance?: { colorMode?: ColorMode };
   view?: { view?: MailView; unreadOnly?: boolean; shownFolders?: ShownFolder[] };
   notifications?: NotificationPatch;
+  aiRequest?: AiRequestPatch;
+}
+
+/** One entry's change: values checked like a hand edit of the file, and null for what is removed. */
+function readAiEntry(raw: Record<string, unknown> | null, at: string, sorting: boolean, errors: string[]): AiRequestEntryPatch | null {
+  if (raw === null) return null;
+  const removed: Record<string, null> = {};
+  const given: Record<string, unknown> = {};
+  for (const [written, value] of Object.entries(raw)) {
+    const field = aiRequestField(written);
+    if (value !== null) given[written] = value;
+    else if (field) removed[field] = null;
+    else errors.push(`${at}.${written}: not a field MiniMail accepts.`);
+  }
+  const { fields, problems } = readAiRequestFields(given, { at, sorting });
+  errors.push(...problems);
+  // An empty providerOptions asks for none.
+  const options = Object.keys(given).some((written) => aiRequestField(written) === "providerOptions");
+  return { ...removed, ...(options && !fields.providerOptions ? { providerOptions: null } : {}), ...fields } as AiRequestEntryPatch;
+}
+
+export function readAiRequestPatch(edit: NonNullable<SettingsEdit["aiRequest"]>): { patch: AiRequestPatch; errors: string[] } {
+  const errors: string[] = [];
+  const patch: AiRequestPatch = {};
+  for (const feature of AI_REQUEST_FEATURES) {
+    const raw = edit[feature];
+    if (raw !== undefined) patch[feature] = readAiEntry(raw, `aiRequest.${feature}`, feature === "sorting", errors);
+  }
+  if (edit.tabs) {
+    patch.tabs = Object.fromEntries(Object.entries(edit.tabs).map(([id, raw]) => [id, readAiEntry(raw, `aiRequest.tabs.${id}`, false, errors)]));
+  }
+  return { patch, errors };
 }
 
 /** Reads the shortcuts of a valid edit. The errors name the setting, for whoever wrote the JSON. */
@@ -120,8 +178,11 @@ export function resolveEdit(edit: SettingsEdit): { patch: SettingsPatch } | { er
       else shortcuts[id] = parsed.shortcut;
     }
   }
+  const ai = edit.aiRequest ? readAiRequestPatch(edit.aiRequest) : null;
+  errors.push(...(ai?.errors ?? []));
   if (errors.length > 0) return { errors };
   const patch: SettingsPatch = {
+    ...(ai ? { aiRequest: ai.patch } : {}),
     ...(edit.shortcuts ? { shortcuts } : {}),
     ...(edit.appearance ? { appearance: edit.appearance } : {}),
     ...(edit.view ? { view: edit.view } : {}),
@@ -137,6 +198,7 @@ export interface SettingsSnapshot {
   colorMode: ColorMode;
   view: { view: MailView; unreadOnly: boolean; shownFolders: ShownFolder[] };
   notifications: NotificationSnapshot;
+  aiRequest: AiRequestConfig;
 }
 
 /** The notification fields editable through the settings command. Sender lists have their own commands. */
@@ -157,7 +219,28 @@ export function valuesOf(snapshot: SettingsSnapshot): Record<string, unknown> {
     appearance: { colorMode: snapshot.colorMode },
     view: snapshot.view,
     notifications: snapshot.notifications,
+    aiRequest: snapshot.aiRequest,
   };
+}
+
+function aiRequestChanges(before: AiRequestConfig, patch: AiRequestPatch): SettingChange[] {
+  const changes: SettingChange[] = [];
+  const entry = (path: string, current: AiRequestFields, edit: AiRequestEntryPatch | null) => {
+    if (edit === null) {
+      if (Object.keys(current).length > 0) changes.push({ path, from: current, to: null });
+      return;
+    }
+    for (const [key, to] of Object.entries(edit)) {
+      const from = current[key as keyof AiRequestFields] ?? null;
+      if (!same(from, to)) changes.push({ path: `${path}.${key}`, from, to });
+    }
+  };
+  for (const feature of AI_REQUEST_FEATURES) {
+    const edit = patch[feature];
+    if (edit !== undefined) entry(`aiRequest.${feature}`, before[feature], edit);
+  }
+  for (const [id, edit] of Object.entries(patch.tabs ?? {})) entry(`aiRequest.tabs.${id}`, before.tabs[id] ?? {}, edit);
+  return changes;
 }
 
 /** The shortcut changes once these are applied, one after another, as the Shortcuts page would. */
@@ -249,5 +332,6 @@ export function changesOf(snapshot: SettingsSnapshot, patch: SettingsPatch): Set
     }
   }
   if (patch.notifications) changes.push(...notificationChanges(snapshot.notifications, patch.notifications).changes);
+  if (patch.aiRequest) changes.push(...aiRequestChanges(snapshot.aiRequest, patch.aiRequest));
   return changes;
 }

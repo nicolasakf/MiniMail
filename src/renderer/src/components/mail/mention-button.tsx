@@ -173,7 +173,7 @@ export function MentionSearchButton({
             usable ? (
               <>
                 {label}
-                <ShortcutHint hint="↵" />
+                <ShortcutHint hint="⌘↵" />
               </>
             ) : (
               (note ?? MENTION_SEARCH_LABEL)

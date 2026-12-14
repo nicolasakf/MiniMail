@@ -151,6 +151,6 @@ export function prepareRichBody(html: string, quoted: string) {
     cell.style.padding = "6px 10px";
     cell.style.minWidth = "32px";
   });
-  const quote = quoted.trim() ? `<blockquote style="margin:16px 0 0;padding-left:12px;border-left:2px solid #9ca3af">${escapeHtml(quoted).replace(/\r?\n/g, "<br>")}</blockquote>` : "";
+  const quote = quoted.trim() ? `<blockquote type="cite" style="margin:16px 0 0;padding-left:12px;border-left:2px solid #9ca3af">${escapeHtml(quoted).replace(/\r?\n/g, "<br>")}</blockquote>` : "";
   return { html: template.innerHTML + quote, inline };
 }

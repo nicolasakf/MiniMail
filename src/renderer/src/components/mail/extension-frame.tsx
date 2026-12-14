@@ -1,35 +1,17 @@
+import frameStyles from "@/styles/extension.css?inline";
 import DOMPurify from "dompurify";
 import { useCallback, useEffect, useRef } from "react";
 
 import { extensionActionSchema, type ExtensionAction, type ExtensionView, type FormValues } from "@shared/extensions";
 import {
-  SANITIZE_CONFIG, captureFrameState, restoreFrameState, sanitizeInputElements,
+  SANITIZE_CONFIG, bindCellEditors, bindTabs, captureFrameState, restoreFrameState, sanitizeInputElements,
   serializeControlValue, serializeFormValues, shouldForwardKeydown, type ExtensionControl,
 } from "@/lib/extension-dom";
 
 /** Only MiniMail's constant markup goes into srcdoc. Guest CSS is assigned as text and the body is an inert fragment. */
 const shell = `<!doctype html><html><head>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
-<style>
-:root { --ink:hsl(var(--foreground)); --panel:hsl(var(--background)); --muted:hsl(var(--muted-foreground)); --accent:hsl(var(--sidebar-primary)) }
-body { margin:0; padding: 16px; color: var(--ink); background:var(--panel); font: 14px/1.5 system-ui; overflow-wrap:anywhere }
-.row { display:flex; align-items:center; gap:12px }
-.card { background:var(--panel); box-shadow:var(--raise-1); border-radius:18px; padding:18px }
-.chip { color:var(--accent); padding:3px 9px; box-shadow:var(--raise-2); border-radius:20px }
-button { color:var(--accent); background:transparent; border:0; border-radius:8px; padding:5px 9px; font:inherit; text-align:left }
-button:hover { box-shadow:var(--raise-2); cursor:pointer } button:disabled { opacity:.55; cursor:default }
-form { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
-label { display:inline-flex; align-items:center; gap:6px; color:var(--ink) }
-input:not([type=checkbox]):not([type=radio]), select, textarea { color:var(--ink); background:var(--panel); border:1px solid color-mix(in srgb, var(--muted) 32%, transparent); border-radius:8px; padding:6px 10px; font:inherit; box-shadow:var(--raise-2); min-width:0 }
-input:not([type=checkbox]):not([type=radio]):focus, select:focus, textarea:focus { outline:2px solid var(--accent); outline-offset:1px }
-input::placeholder, textarea::placeholder { color:var(--muted) }
-input[type=checkbox], input[type=radio] { accent-color:var(--accent); width:15px; height:15px; margin:0 }
-textarea { width:100%; box-sizing:border-box; resize:vertical }
-progress { accent-color:var(--accent); width:100%; height:8px; border-radius:999px; overflow:hidden }
-fieldset { border:1px solid color-mix(in srgb, var(--muted) 28%, transparent); border-radius:12px; padding:12px; margin:0; display:flex; flex-direction:column; gap:8px }
-legend { color:var(--muted); padding:0 6px; font-size:12px }
-small, .muted { color:var(--muted) } table { width:100%; text-align:left } td, th { padding:8px }
-</style><style></style></head><body></body></html>`;
+<style>${frameStyles}</style><style></style></head><body></body></html>`;
 
 interface FrameProps {
   view: ExtensionView;
@@ -41,15 +23,24 @@ export function ExtensionFrame({ view, preview, click }: FrameProps) {
   const frame = useRef<HTMLIFrameElement>(null);
   const callback = useRef(click);
   callback.current = click;
-  const paint = useCallback(() => {
+  const deferred = useRef<(() => void) | null>(null);
+  const paint = useCallback(function redraw() {
     const doc = frame.current?.contentDocument;
     if (!doc?.body || doc.URL !== "about:srcdoc") return;
+    // A mail refresh must not close an editor or overwrite a half-typed correction.
+    if (doc.querySelector("form:popover-open")) {
+      deferred.current = redraw;
+      return;
+    }
+    deferred.current = null;
+    const tabFocus = doc.activeElement?.getAttribute("role") === "tab" ? doc.activeElement.getAttribute("data-event") : null;
     const saved = captureFrameState(doc);
     const fragment = DOMPurify.sanitize(view.html, SANITIZE_CONFIG);
     sanitizeInputElements(fragment);
     for (const button of fragment.querySelectorAll("button")) {
       const data = button.dataset;
       const action = extensionActionSchema.safeParse(data.action);
+      if (button.matches(".mm-cell > button")) continue;
       if (data.event !== undefined) {
         button.type = "button";
         button.onclick = () => callback.current({ event: data.event! });
@@ -71,13 +62,20 @@ export function ExtensionFrame({ view, preview, click }: FrameProps) {
         if (!isFormButton) button.disabled = true;
       }
     }
-    for (const form of fragment.querySelectorAll("form")) {
-      const eventName = form.dataset.event;
-      form.onsubmit = (e) => {
+    // The sandbox does not allow form submission, so no submit event ever fires: the submit button and Enter send it.
+    for (const form of fragment.querySelectorAll<HTMLFormElement>("form[data-event]")) {
+      const send = () => callback.current({ event: form.dataset.event!, values: serializeFormValues(form) });
+      for (const button of form.querySelectorAll("button")) {
+        const data = button.dataset;
+        if (data.event !== undefined || data.open !== undefined || data.id !== undefined) continue;
+        if ((button.getAttribute("type") ?? "").trim().toLowerCase() === "reset") continue;
+        button.type = "button";
+        button.onclick = send;
+      }
+      form.onkeydown = (e) => {
+        if (e.key !== "Enter" || e.isComposing || (e.target as Element).tagName !== "INPUT") return;
         e.preventDefault();
-        if (eventName !== undefined) {
-          callback.current({ event: eventName, values: serializeFormValues(form) });
-        }
+        send();
       };
     }
     for (const control of fragment.querySelectorAll<ExtensionControl>(
@@ -89,9 +87,15 @@ export function ExtensionFrame({ view, preview, click }: FrameProps) {
         callback.current({ event: eventName, values: serializeControlValue(control) });
       };
     }
+    bindTabs(fragment);
+    bindCellEditors(fragment, (event, values) => callback.current({ event, values }), () => deferred.current?.());
     doc.head.querySelectorAll("style")[1]!.textContent = view.css;
     doc.body.replaceChildren(fragment);
     restoreFrameState(doc, saved);
+    if (tabFocus !== null) {
+      const tabs = doc.querySelectorAll<HTMLButtonElement>('.mm-tabs button[role="tab"]');
+      [...tabs].find((tab) => tab.dataset.event === tabFocus)?.focus({ preventScroll: true });
+    }
     // Let the app handle its rebindable sidebar shortcuts and Undo while a tab button has focus,
     // without intercepting keys typed into form controls.
     doc.onkeydown = (event) => {
@@ -102,12 +106,19 @@ export function ExtensionFrame({ view, preview, click }: FrameProps) {
       });
       if (!window.dispatchEvent(press)) event.preventDefault();
     };
-  }, [view, preview]);
+  }, [view.html, view.css, view.grants, preview]);
   const theme = useCallback(() => {
     const root = frame.current?.contentDocument?.documentElement;
     if (!root) return;
     const css = getComputedStyle(document.documentElement);
-    for (const key of ["background", "foreground", "muted-foreground", "sidebar-primary", "raise-1", "raise-2", "shade-rgb", "lite-rgb", "sa", "la"]) {
+    root.style.colorScheme = css.colorScheme;
+    root.style.fontSize = css.fontSize;
+    for (const key of [
+      "background", "foreground", "muted-foreground", "sidebar-primary", "raise-1", "raise-2", "raise-3",
+      "shade-rgb", "lite-rgb", "sa", "la", "font-sans", "pressed", "glow", "float", "face-hover-soft",
+      "key-tint", "key-tint-hover", "chart-1", "chart-2", "chart-3", "chart-4", "chart-5",
+      "amber", "purple", "success", "destructive", "tile-s", "tile-l", "tile-ink",
+    ]) {
       root.style.setProperty("--" + key, css.getPropertyValue("--" + key));
     }
   }, []);
@@ -118,5 +129,10 @@ export function ExtensionFrame({ view, preview, click }: FrameProps) {
   }, [theme]);
   useEffect(paint, [paint]);
   return <iframe ref={frame} sandbox="allow-same-origin" title={view.manifest.name} srcDoc={shell}
-    onLoad={() => { theme(); paint(); }} className="min-h-0 w-full flex-1 rounded-2xl border-0" />;
+    onLoad={() => {
+      const doc = frame.current?.contentDocument;
+      document.fonts.forEach((font) => { if (font.family === "Saira") doc?.fonts.add(font); });
+      theme();
+      paint();
+    }} className="min-h-0 w-full flex-1 rounded-2xl border-0" />;
 }

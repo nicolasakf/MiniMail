@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { MAIL_WINDOW } from "@shared/mail-window";
 import { refreshSummary } from "@shared/list-changes";
-import type { AccountError, ListChange, MailFolder, MessageSummary } from "@shared/types";
+import type { Account, AccountError, ListChange, ListResult, MailFolder, MessageSummary } from "@shared/types";
 
 import { api } from "@/lib/api";
 import { recordInfo } from "@/lib/events";
@@ -30,21 +30,23 @@ function withStored(listed: MessageSummary[], stored: MessageSummary[]): Message
 
 /**
  * The mail the Dashboard counts: every message of Inbox, Archive, Spam and Trash of every account:
- * the lists' window (`MAIL_WINDOW`) from the servers and all the older mail stored here. Loads only
- * while `active`. The windows are painted from the copy on disk, then the servers' answer, and reloaded
- * quietly whenever the main process reports changed mail. The older mail is read once (and again on the
- * refresh button or `reread`) and released when the Dashboard is left.
+ * the lists' window (`MAIL_WINDOW`) and all the older mail stored here. Start on first visit and
+ * keep both across tab switches. While away, coalesce change signals into one quiet window refresh
+ * on return. Only an explicit refresh or a change to history itself needs another full read.
  */
 export function useDashboardMail(
-  accountCount: number,
+  accounts: readonly Account[],
   active: boolean,
   actions: MailActions,
   actionVersion: number,
-  /** The address shown for an account in the Log line of a refresh. */
-  labelOf: (accountId: string) => string,
 ) {
-  const label = useRef(labelOf);
-  label.current = labelOf;
+  const accountKey = useMemo(
+    () => accounts.length ? JSON.stringify(accounts.map(({ id }) => id).sort()) : "",
+    [accounts],
+  );
+  const [openedFor, setOpenedFor] = useState("");
+  const currentAccounts = useRef(accounts);
+  currentAccounts.current = accounts;
   const [listed, setListed] = useState<MessageSummary[]>(NO_ROWS);
   const [loading, setLoading] = useState(true);
   /** The servers have not answered yet; what is on screen is the copy saved on disk. */
@@ -52,22 +54,29 @@ export function useDashboardMail(
   const [errors, setErrors] = useState<AccountError[]>([]);
   const ticket = useRef(0);
   const snapshot = useRef(0);
-  const stored = useOlderMail(active ? DASHBOARD_FOLDERS : NO_FOLDERS, "all", accountCount, { everything: true });
-  const { follow, reread } = stored;
+  const dirty = useRef(false);
+
+  // Never paint another account's rows, even for one frame or a same-size account swap.
+  if (openedFor !== accountKey && (active || openedFor)) {
+    setOpenedFor(active ? accountKey : "");
+    setListed(NO_ROWS);
+    setErrors([]);
+    setLoading(true);
+    setSyncing(false);
+  }
+  const stored = useOlderMail(openedFor ? DASHBOARD_FOLDERS : NO_FOLDERS, "all", accounts.length, {
+    everythingFor: openedFor,
+  });
+  const { follow, reread, retryIfFailed } = stored;
 
   const load = useCallback(
     /** `refreshed` is the refresh button: it also leaves one line in the Log about what changed. */
     async (silent: boolean, refreshed = false) => {
+      if (!openedFor) return;
+      dirty.current = false;
       const current = ++ticket.current;
       const started = performance.now();
       const stale = () => current !== ticket.current;
-      if (accountCount === 0) {
-        setListed(NO_ROWS);
-        setErrors([]);
-        setLoading(false);
-        setSyncing(false);
-        return;
-      }
       if (refreshed) reread();
       if (!silent) {
         setLoading(true);
@@ -86,18 +95,16 @@ export function useDashboardMail(
         });
       }
 
-      const byFolder = new Map<MailFolder, MessageSummary[]>();
+      const byFolder = new Map<MailFolder, ListResult>();
       const failures: AccountError[] = [];
-      const successful = new Set<MailFolder>();
       const changed: ListChange[] = [];
       await Promise.all(
         DASHBOARD_FOLDERS.map(async (folder) => {
           try {
             const result = await api.mail.list({ folder, limit: MAIL_WINDOW, changes: refreshed });
-            byFolder.set(folder, result.messages);
+            byFolder.set(folder, result);
             changed.push(...(result.changes ?? []));
             failures.push(...result.errors);
-            if (result.errors.length === 0) successful.add(folder);
           } catch (error) {
             // expected: the failed request was recorded by the main process; this feeds the banner.
             failures.push({ accountId: "", message: errorText(error) });
@@ -106,15 +113,24 @@ export function useDashboardMail(
       );
       if (stale()) return;
       if (refreshed) {
-        const { title, context } = refreshSummary(changed, failures, (id) => label.current(id));
+        const { title, context } = refreshSummary(changed, failures, (id) =>
+          currentAccounts.current.find((account) => account.id === id)?.email ?? id,
+        );
         recordInfo("refresh", title, "", { context });
       }
-      if (successful.size === DASHBOARD_FOLDERS.length) snapshot.current = started;
-      // A folder that failed outright keeps what is on screen rather than emptying the charts.
+      if (failures.length === 0) snapshot.current = started;
+      else dirty.current = true;
+      // A failed folder or account keeps its last good rows while the others update.
       setListed((onScreen) =>
         keepUnchanged(
           // In the folders' own order, whichever answered first, so an unchanged answer compares equal.
-          DASHBOARD_FOLDERS.flatMap((folder) => byFolder.get(folder) ?? onScreen.filter((m) => m.folder === folder)),
+          DASHBOARD_FOLDERS.flatMap((folder) => {
+            const result = byFolder.get(folder);
+            if (!result) return onScreen.filter((row) => row.folder === folder);
+            if (!result.errors.length) return result.messages;
+            const failed = new Set(result.errors.map((error) => error.accountId));
+            return result.messages.concat(onScreen.filter((row) => row.folder === folder && failed.has(row.accountId)));
+          }),
           onScreen,
         ),
       );
@@ -130,33 +146,45 @@ export function useDashboardMail(
       setLoading(false);
       setSyncing(false);
     },
-    [accountCount, actions, reread],
+    [openedFor, reread],
   );
   useEffect(() => {
-    if (active) void load(false);
-  }, [active, load]);
+    snapshot.current = 0;
+    dirty.current = false;
+    void load(false);
+    return () => { ticket.current += 1; };
+  }, [load]);
+
+  const changed = useCallback(() => {
+    if (!openedFor) return;
+    if (active) void load(true);
+    else dirty.current = true;
+  }, [active, openedFor, load]);
+  useEffect(() => openedFor ? api.mail.onChanged(changed) : undefined, [openedFor, changed]);
 
   useEffect(() => {
-    if (!active) return undefined;
-    return api.mail.onChanged(() => void load(true));
-  }, [active, load]);
+    if (!active || !openedFor) return;
+    if (dirty.current) void load(true);
+    retryIfFailed();
+  }, [active, openedFor, load, retryIfFailed]);
 
-  // Leaving releases what was read: every later command would otherwise work through all of it.
-  useEffect(() => {
-    if (active) return;
-    ticket.current += 1;
-    setListed(NO_ROWS);
-    setLoading(true);
-    setSyncing(false);
-  }, [active]);
+  useEffect(() => follow(listed), [follow, listed, stored.rows, openedFor]);
 
-  useEffect(() => follow(listed), [follow, listed, stored.rows]);
-
-  const messages = useMemo(() => withStored(listed, stored.rows), [listed, stored.rows]);
-  const projected = useMemo(
-    () => actions.project(messages, new Set(DASHBOARD_FOLDERS), undefined, () => snapshot.current),
-    [actions, actionVersion, messages],
+  const project = useCallback(
+    () => actions.project(
+      withStored(listed, stored.rows),
+      new Set(DASHBOARD_FOLDERS),
+      new Set(accounts.map((account) => account.id)),
+      () => snapshot.current,
+    ),
+    [accounts, actions, actionVersion, listed, stored.rows],
   );
+  // A preview, correction or category edit in another view can affect either copy.
+  const revise = useCallback((change: (rows: MessageSummary[]) => MessageSummary[]) => {
+    if (!openedFor) return;
+    setListed(change);
+    stored.revise(change);
+  }, [openedFor, stored.revise]);
   const fillPreviews = usePreviewFill((rows) => {
     const filled = new Map(rows.map((row) => [row.id, row]));
     const patch = (held: MessageSummary[]) =>
@@ -164,20 +192,25 @@ export function useDashboardMail(
         const found = filled.get(row.id);
         return found && row.partial && !found.partial ? { ...row, snippet: found.snippet, partial: false } : row;
       });
-    setListed(patch);
-    stored.revise(patch);
+    revise(patch);
   });
+  const refreshHistory = useCallback(() => {
+    if (!openedFor) return;
+    reread();
+    changed();
+  }, [openedFor, reread, changed]);
   return {
-    messages: projected,
+    project,
+    changed,
     loading,
-    syncing,
+    syncing: active && syncing,
     errors,
     reload: load,
     fillPreviews,
     /** Nothing whole to show yet: the stored mail or the first lists are still being read. */
-    waiting: accountCount > 0 && (!stored.read || (loading && listed.length === 0)),
-    reread,
-    revise: stored.revise,
+    waiting: accounts.length > 0 && (!stored.read || (loading && listed.length === 0)),
+    reread: refreshHistory,
+    revise,
     apply: stored.apply,
   };
 }

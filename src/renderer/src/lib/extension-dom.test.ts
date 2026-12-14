@@ -121,7 +121,7 @@ describe("SANITIZE_CONFIG", () => {
     }
     for (const attr of [
       "type", "name", "value", "placeholder", "checked", "selected", "disabled", "readonly",
-      "min", "max", "step", "rows", "cols", "for", "data-change-event", "data-key", "aria-label", "title", "id",
+      "min", "max", "step", "rows", "cols", "for", "data-change-event", "data-edit-event", "data-key", "role", "aria-selected", "aria-label", "title", "id",
     ]) {
       expect(SANITIZE_CONFIG.ALLOWED_ATTR).toContain(attr);
     }
@@ -268,6 +268,15 @@ describe("captureFrameState and restoreFrameState", () => {
     expect(nextActiveInput.selectionEnd).toBe(11);
   });
 
+  it("keeps a manually collapsed keyed group closed while new groups start open", () => {
+    const saved = captureFrameState(mockDoc({ elements: [new MockElement("details", { "data-key": "g1" })] }));
+    const existing = new MockElement("details", { "data-key": "g1", open: "" });
+    const added = new MockElement("details", { "data-key": "g2", open: "" });
+    restoreFrameState(mockDoc({ elements: [added, existing] }), saved);
+    expect(existing.open).toBe(false);
+    expect(added.open).toBe(true);
+  });
+
   it("clamps restored cursor position and tolerates inputs where selection APIs throw", () => {
     const activeDate = new MockElement("input", { type: "date", name: "start", value: "2026-12-12" });
     Object.defineProperty(activeDate, "selectionStart", {
@@ -312,5 +321,11 @@ describe("isEditableTarget and shouldForwardKeydown", () => {
     expect(shouldForwardKeydown({ key: "Escape", target: input })).toBe(true);
     expect(shouldForwardKeydown({ key: "a", target: button })).toBe(true);
     expect(shouldForwardKeydown({ key: "z", target: button })).toBe(true);
+  });
+});
+
+describe("names and ids in a button or field", () => {
+  it("are not treated as links, so a value with a colon is kept", () => {
+    expect(SANITIZE_CONFIG.ADD_URI_SAFE_ATTR).toEqual(expect.arrayContaining(["data-event", "data-id", "data-open"]));
   });
 });

@@ -114,6 +114,7 @@ export class TabStore {
     if (await directory(folder)) {
       // Refresh only MiniMail's original, unedited documentation and examples on Edit with…
       for (const [name, digest, contents] of [
+        ["SDK.md", "a0a34bcb812e5e53a5c521c3867a0638f76db9a6cd64cfc6ebb38ad731961613", guide],
         ["SDK.md", "90be699438078ea3c9596ed2c93f455735a6f05fc5176a828a28d843e0fcfcb9", guide],
         ["SDK.md", "c3eebcbe8b26cf950570b354e99ff0ed0c462242183f17b3a31ec946de69380a", guide],
         ["SDK.md", "2da6363235c7d97d6271a7f4adf4522c9f0fce12900f05f0a687592bea6fa895", guide],

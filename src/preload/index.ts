@@ -98,6 +98,9 @@ const api: MiniMailApi = {
   completion: {
     suggest: (request) => invoke(IPC.completionSuggest, request),
   },
+  aiRequest: {
+    apply: (patch) => invoke(IPC.aiRequestApply, patch),
+  },
   senders: {
     trusted: () => invoke(IPC.sendersTrusted),
     trust: (email) => invoke(IPC.sendersTrust, email),

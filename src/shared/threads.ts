@@ -1,4 +1,5 @@
 import { dropFolderDuplicates, sameMessageKey } from "./dashboard";
+import { newestFirst } from "./mail-order";
 import type { MailAction, MailFolder, MessageSummary } from "./types";
 
 export interface Thread {
@@ -38,7 +39,7 @@ export function groupThreads(messages: readonly MessageSummary[]): Thread[] {
 
   const threads: Thread[] = [];
   for (const [id, bucket] of buckets) {
-    const sorted = [...bucket].sort(byDateAscending);
+    const sorted = bucket.length === 1 ? bucket : bucket.sort(byDateAscending);
     const latest = sorted[sorted.length - 1];
     threads.push({
       id,
@@ -54,9 +55,7 @@ export function groupThreads(messages: readonly MessageSummary[]): Thread[] {
     });
   }
 
-  return threads.sort(
-    (a, b) => Date.parse(b.latest.date) - Date.parse(a.latest.date),
-  );
+  return newestFirst(threads, (thread) => thread.latest.date);
 }
 
 /**

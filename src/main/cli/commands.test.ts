@@ -121,8 +121,9 @@ function setup(options: Setup = {}) {
         colorMode: "dark" as const,
         view: { view: "category" as const, unreadOnly: false, shownFolders: ["inbox" as const] },
         notifications: { enabled: true, folders: ["inbox"], content: "full", sound: true, whenOpen: "quiet", dockBadge: true, groupBursts: true, categories: { mode: "all", ids: [] }, accounts: {} },
+        aiRequest: { sorting: {}, features: {}, completion: {}, tabs: {} },
       },
-      readOnly: { olderMail: { download: true } },
+      readOnly: { olderMail: { download: true }, tabs: [{ id: "tab-1", name: "Bills" }] },
     }),
     lists: () => ({
       blocked: { senders: ["spam@bad.example"], domains: ["bad.example"] },
@@ -1062,7 +1063,7 @@ describe("settings", () => {
   it("gives the schema of what can be changed with --schema", async () => {
     const { run } = setup();
     const answer = data(await run("settings", [], { schema: true }));
-    expect(Object.keys(answer.schema.properties).sort()).toEqual(["appearance", "notifications", "shortcuts", "view"]);
+    expect(Object.keys(answer.schema.properties).sort()).toEqual(["aiRequest", "appearance", "notifications", "shortcuts", "view"]);
     expect(answer.schema.additionalProperties).toBe(false);
     expect(answer.use).toContain("settings edit");
   });

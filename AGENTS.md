@@ -110,6 +110,9 @@ so a new place for these commands must too.
   reusing `TabProjectionCache` (`main/extensions/cache.ts`) so UI events skip re-querying SQLite and re-decrypting bodies.
   Preview stays synthetic-only, exposes script errors safely (`previewError`) and shows count-only `previewStats` plus
   estimated maximum AI cost (`main/extensions/estimate.ts`).
+- Reuse the frame’s built-in theme and declarative SDK helpers (`ui.tabs`, `ui.editable`, `ui.breakdown`).
+  Optional manifest `exchangeRates` supplies `render({fx})` through a fixed public request in main while the approved tab
+  is visible, awake and online. Never send guest values in a request. Preview uses sample quotes only.
 - [Sidebar AI tasks](docs/sidebar-tab-sdk.md) are declared in the manifest (`choice`, `extract` with scalars/enums/arrays,
   `text`), with optional `when` gating on `choice` tasks (`skipped` never bills and settles arrivals). Main binds each grant
   to its provider and model, runs automatic tasks concurrently (4 per tab, batched UI refresh, backoff on consecutive
@@ -146,6 +149,21 @@ Descriptions and info tooltips in the Settings dialog state **what** a setting i
   is not obvious); it never repeats the label or explains a word the person already knows.
 - A real consequence is a fact and may be stated plainly ("Cannot be undone", "Downloads mail again"), without
   emphasis or reassurance.
+
+## Extra fields of the AI requests are written by hand or by the CLI
+
+`settings.json`, section `aiRequest` (`shared/ai-request.ts`, `main/ai-request.ts`): `sorting`, `features`, `completion` and
+`tabs.<id>`. There is **no page in Settings** for it, on purpose (decided); `minimail settings edit` is the other way in.
+
+- **A new AI call takes them**: `callSettings` for a chat model, `providerOptions(provider, fields)` for a decision model
+  (`main/ai-provider.ts`). Spread them after the call's own settings, so the person's win. A sidebar tab's task takes
+  sorting (classification) or features (the rest), with `tabs.<id>` on top.
+- **What is refused** (agreed; ask before changing it): anything that sets the model, what is sent, the answer's format,
+  tools, streaming, retries, headers, base URL or keys (`byok`), turns zero data retention off, adds fallback models to
+  sorting (its cost estimate prices one model), or a top-level name that is not a field. There is no size limit. A hand
+  edit skips the refused part and says so once in the Log; the CLI refuses the whole edit.
+- **The section is read from disk again** (`HAND_EDITED` in `settings-file.ts`), so it can be edited while the app runs.
+  The other sections are still read once at start and written over by the app.
 
 ## What is sorted, and what it costs, is the person's choice
 
@@ -278,7 +296,7 @@ option (`--limit`, `--offset`, `--fields`) and say in the answer what it covered
   page applies it like clicks (`applySettings` in `renderer/lib/cli-page.ts`: `savePref`, `updateNotify`, the color mode
   through `lib/color-mode.ts`) with one Log row "via CLI" and one Undo. A new setting for the CLI is a field in the schema, the
   snapshot (`SettingsSnapshot`, `valuesOf`, `changesOf`) and `applySettings`, plus a test; no new command. Never in it, on purpose:
-  the `cli` section, accounts, passwords and AI keys. Notification defaults and account overrides include category filters.
+  the `cli` section, accounts, passwords and AI keys. `aiRequest` is in it (see "Extra fields of the AI requests"). Notification defaults and account overrides include category filters.
   `categories create|edit|reorder|delete` saves definitions through the category editor’s IPC and never starts a sort. Deletion files affected mail under no category.
 - **Settings** live in the `cli` section of `settings.json` (version 5: `enabled`, `disabled`, `ask` per ask-first
   command (`send`, `unsubscribe`, `invitation`, `code`, `delete`, `save-attachment`, `categories delete`), `allowedRecipients`, `trustedSenders`, `hideLinks`, `pathLink`, `skillTargets`; older versions are upgraded by `STEPS` in `settings.ts`). Off by
@@ -412,8 +430,10 @@ The list's row of **every** message is kept, with no cap, in `rows` / `folders` 
   the categories change and when a history download or a sort of stored mail ends. A refresh that brought nothing new keeps the same array
   (`keepUnchanged`), so nothing is redrawn. Keep both: the app refreshes every few seconds, and the stored mail is tens
   of thousands of rows.
-- **The Dashboard** reads all the stored mail of its folders when it is opened (`use-dashboard-mail.ts`) and releases it
-  when it is left.
+- **The Dashboard** reads its full history on first visit (`use-dashboard-mail.ts`) and keeps it across tab switches for
+  the same accounts. Changes signalled while away prompt one quiet check of the recent lists on return. The charts
+  reuse their totals (`dashboard-data.ts`) until the mail, filters, range or local day changes. Keep the full history
+  separate from the main list's paging.
 - **Search** (`mail-search.ts`, in the main process) matches every stored row and the saved text (held in memory, never
   written unencrypted). No server search. `category:` is matched in the main process (stored answer, else the header guess) and `is:priority` by the page. Results no list holds
   are marked `unlisted`: `MailActions` does not wait for a list to confirm changes to them. With words and more than 8
@@ -529,6 +549,9 @@ state is `quotesShown` in `ThreadView` (per message id, reset when the conversat
   a message that is only history (or a forward) is shown whole, and nothing is removed or rewritten: HTML is wrapped in
   `.minimail-quote` inside the frame and hidden by a class on its body (`minimail-folded`), so showing it reloads nothing;
   plain text is split by `splitQuotedText`. A frame with a fold is measured from zero so folding shrinks it again.
+- **What marks history in HTML:** the other clients' wrappers (`HOLDERS`, `OPENERS`), MiniMail's own
+  `blockquote type="cite"` (`prepareRichBody`), and any blockquote whose first line is "On … wrote:"
+  (`opensWithAttribution`; MiniMail's replies sent before the attribute look like this). Another blockquote stays in view.
 - **Opt-in.** `MessageBody` folds only when given `quotes`; the composer's forwarded original and anything else that
   must show a message as it will be sent passes none.
 - **Find opens it.** The conversation's ⌘F unfolds the history of a message when the word is only (or also) there

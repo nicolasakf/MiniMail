@@ -1610,6 +1610,12 @@ export function createDemoApi(): MiniMailApi {
       onOpenConversation() { return () => {}; },
       onOpenView() { return () => {}; },
     },
+    aiRequest: {
+      // The demo sends no requests, so there is nothing to add to them.
+      async apply() {
+        return {};
+      },
+    },
     completion: {
       // A canned answer after a short wait, so the dimmed text can be tried without a key.
       async suggest(request) {

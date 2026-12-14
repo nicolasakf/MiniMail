@@ -8,6 +8,7 @@ const snapshot = (over: Partial<SettingsSnapshot> = {}): SettingsSnapshot => ({
   colorMode: "system",
   view: { view: "category", unreadOnly: false, shownFolders: ["inbox"] },
   notifications: { enabled: true, folders: ["inbox"], content: "full", sound: true, whenOpen: "quiet", dockBadge: true, groupBursts: true, categories: { mode: "all", ids: [] }, accounts: {} },
+  aiRequest: { sorting: {}, features: {}, completion: {}, tabs: {} },
   ...over,
 });
 
@@ -26,7 +27,7 @@ describe("settingsEditSchema", () => {
 
   it("is described as a JSON Schema that names every part and refuses extra keys", () => {
     const schema = settingsEditJsonSchema() as { properties: Record<string, { description?: string }>; additionalProperties?: boolean };
-    expect(Object.keys(schema.properties).sort()).toEqual(["appearance", "notifications", "shortcuts", "view"]);
+    expect(Object.keys(schema.properties).sort()).toEqual(["aiRequest", "appearance", "notifications", "shortcuts", "view"]);
     expect(schema.additionalProperties).toBe(false);
     expect(schema.properties.shortcuts!.description).toContain("none");
     expect(JSON.stringify(schema)).toContain("archive");
@@ -79,5 +80,32 @@ describe("valuesOf and changesOf", () => {
     expect(shortcutsAfter({ archive: { key: "q" } }, { archive: "default" })).toEqual({});
     expect(shortcutsAfter({}, { archive: archive.default })).toEqual({});
     expect(shortcutsAfter({}, { archive: null })).toEqual({ archive: null });
+  });
+});
+
+describe("aiRequest", () => {
+  const resolve = (aiRequest: Record<string, unknown>) => resolveEdit(settingsEditSchema.parse({ aiRequest }));
+
+  it("reads values like a hand edit of the file, and keeps null for what is removed", () => {
+    expect(resolve({ completion: { top_p: 0.5, temperature: null }, features: null, tabs: { t: { providerOptions: {} } } })).toEqual({
+      patch: { aiRequest: { completion: { topP: 0.5, temperature: null }, features: null, tabs: { t: { providerOptions: null } } } },
+    });
+  });
+
+  it("refuses the whole edit for a field MiniMail sets itself, one it does not know, or a sampling field for sorting", () => {
+    const answer = resolve({
+      completion: { model: "x/y", providerOptions: { gateway: { zeroDataRetention: false }, openrouter: { messages: [] } } },
+      sorting: { temperature: 1 },
+    });
+    expect("errors" in answer && answer.errors.join(" ")).toMatch(/aiRequest\.completion\.model.*zeroDataRetention.*openrouter\.messages/);
+    expect("errors" in answer && answer.errors.join(" ")).toContain("aiRequest.sorting.temperature");
+  });
+
+  it("names each field that would change, and nothing that is already so", () => {
+    const current = snapshot({ aiRequest: { sorting: {}, features: { temperature: 1 }, completion: { topP: 0.5 }, tabs: {} } });
+    expect(changesOf(current, { aiRequest: { features: null, completion: { topP: 0.5, seed: 3 } } })).toEqual([
+      { path: "aiRequest.features", from: { temperature: 1 }, to: null },
+      { path: "aiRequest.completion.seed", from: null, to: 3 },
+    ]);
   });
 });

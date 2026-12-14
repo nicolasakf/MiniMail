@@ -3,9 +3,9 @@ import { z } from "zod";
 
 import {
   extensionActionSchema, type AiEstimate, type ExtensionAction, type ExtensionGrants, type ExtensionManifest,
-  type ExtensionReply, type ExtensionRequest, type ExtensionView, type FormValues, type PreviewStats,
+  type ExtensionInfo, type ExtensionReply, type ExtensionRequest, type ExtensionView, type FormValues, type PreviewStats,
 } from "@shared/extensions";
-import { matchesSearch, parseSearch } from "@shared/search-query";
+import { parseSearch, searchPredicate } from "@shared/search-query";
 import type { MessageSummary } from "@shared/types";
 import type { CliBackend, StoredMail } from "../cli/commands";
 import { detailCarriesCode, messageForCli, rowForCli } from "../cli/redact";
@@ -17,6 +17,7 @@ import type { MissingAttachment, TabAttachments } from "./attachments";
 import { TabProjectionCache } from "./cache";
 import { TabDownloads } from "./downloads";
 import type { TabEstimator } from "./estimate";
+import { RateFeed, sampleRates } from "./exchange-rates";
 import type { Invocation } from "./evaluate";
 import { manifestQueries, runTabQueries } from "./query";
 import { scheduledOutputSchema, TabScheduler } from "./schedule";
@@ -114,12 +115,14 @@ function projectForScript(bundle: Bundle, messages: TabMessage[]): TabMessage[] 
 export class ExtensionHost {
   private tabs = new Map<string, SavedTab>();
   private drafts = new Set<string>();
+  private readonly draftStatus = new Map<string, NonNullable<ExtensionInfo["draftStatus"]>>();
   private readonly badges = new Map<string, number>();
   private readonly problems = new Map<string, string>();
   private readonly previews = new Map<string, { revision: string; state: SavedTab["state"]; name: string }>();
   private readonly pending = new Map<string, Promise<unknown>>();
   private readonly cache = new TabProjectionCache<ScreenedData>();
   private readonly loaded: Promise<void>;
+  private readonly rates: RateFeed;
   private readonly downloads: TabDownloads;
   private readonly scheduler: TabScheduler;
   private timer?: ReturnType<typeof setTimeout>;
@@ -128,6 +131,10 @@ export class ExtensionHost {
   private visible?: string;
 
   constructor(private readonly deps: Deps) {
+    this.rates = new RateFeed(() => {
+      const tab = this.visible && this.tabs.get(this.visible);
+      return !!(tab && tab.enabled && tab.bundle.manifest.exchangeRates && !this.stopped);
+    }, deps.ready, deps.changed);
     this.downloads = new TabDownloads(deps.fetchText, deps.ready, () => this.refresh());
     this.scheduler = new TabScheduler({
       ready: () => !this.stopped && deps.ready(),
@@ -146,6 +153,7 @@ export class ExtensionHost {
 
   stop() {
     this.stopped = true;
+    this.rates.stop();
     this.downloads.stop();
     this.deps.attachments?.stop();
     this.deps.ai.cancel();
@@ -157,6 +165,7 @@ export class ExtensionHost {
   leave(id = this.visible) {
     if (!id || id !== this.visible) return;
     this.visible = undefined;
+    this.rates.stop();
     if (!this.tabs.get(id)?.grants.background) {
       this.downloads.cancel(id);
       this.deps.attachments?.cancel(id);
@@ -207,6 +216,11 @@ export class ExtensionHost {
     }
   }
 
+  /** The installed tabs by id and name, for settings that are kept per tab. */
+  savedTabs(): { id: string; name: string }[] {
+    return [...this.tabs].map(([id, tab]) => ({ id, name: tab.bundle.manifest.name }));
+  }
+
   private list(): ExtensionReply {
     const ids = new Set([...this.tabs.keys(), ...this.drafts]);
     return { tabs: [...ids].map((id) => {
@@ -214,6 +228,7 @@ export class ExtensionHost {
       return {
         id, name: tab?.bundle.manifest.name ?? this.previews.get(id)?.name ?? "New tab", icon: tab?.bundle.manifest.icon ?? "Puzzle",
         installed: !!tab, enabled: !!tab?.enabled, draft: this.drafts.has(id),
+        draftStatus: this.draftStatus.get(id),
         downloading: this.downloads.remaining(id) + (this.deps.attachments?.remaining(id) ?? 0),
         badge: this.badges.get(id) ?? 0, problem: this.problems.get(id),
       };
@@ -222,13 +237,22 @@ export class ExtensionHost {
 
   async handle(request: ExtensionRequest): Promise<ExtensionReply> {
     await this.loaded;
-    if (request.kind === "list") return this.list();
+    if (request.kind === "list") {
+      // A coding agent may have edited files while MiniMail was in the background.
+      // Ordinary mail changes also request the list, without a disk scan.
+      if (request.checkDrafts) {
+        await Promise.all([...this.drafts].filter((id) => this.tabs.has(id))
+          .map((id) => this.inTurn(id, () => this.checkDraft(id))));
+      }
+      return this.list();
+    }
     const id = request.id ?? randomUUID();
     if (request.kind === "leave") {
       this.leave(id);
       return this.list();
     }
-    if (request.kind === "render" && id !== this.visible) {
+    const opening = request.kind === "render" && id !== this.visible;
+    if (opening) {
       this.leave();
       this.visible = id;
     }
@@ -330,6 +354,7 @@ export class ExtensionHost {
           this.deps.attachments?.cancel(id);
           this.cache.invalidate(id);
           this.previews.delete(id);
+          this.draftStatus.delete(id);
           this.problems.delete(id);
           this.badges.delete(id);
           recordAction("extensions", tab ? "Updated a sidebar tab" : "Installed a sidebar tab", "", { context: bundle.manifest.name });
@@ -354,6 +379,7 @@ export class ExtensionHost {
           await this.deps.store.remove(id);
           this.tabs.delete(id);
           this.drafts.delete(id);
+          this.draftStatus.delete(id);
           this.badges.delete(id);
           this.problems.delete(id);
           this.previews.delete(id);
@@ -400,6 +426,7 @@ export class ExtensionHost {
         default: {
           if (!tab?.enabled) throw new Error("This tab is disabled.");
           if (request.kind === "render" || request.kind === "infer") {
+            if (opening || (request.kind === "render" && request.retry)) await this.checkDraft(id);
             const click = request.kind === "infer" ? request : undefined;
             if (click && (this.visible !== id || click.revision !== revision(tab.bundle))) throw new Error("Reopen the tab to run this task.");
             // UI-only events (sort, filter, form submit) reuse the cached screened projection for instant response.
@@ -419,7 +446,7 @@ export class ExtensionHost {
           const row = data.rows.get(request.message);
           if (!row || row.folder === "drafts" || row.folder === "pinned") throw new Error("That message is no longer in this tab.");
           if (request.kind === "open") {
-            this.deps.backend.openConversation({ messageId: row.id, accountId: row.accountId, threadId: row.threadId, folder: row.folder });
+            this.deps.backend.openConversation({ messageId: row.id, accountId: row.accountId, threadId: row.threadId, folder: row.folder, tab: id });
           } else {
             if (!tab.grants.actions.includes(request.action)) throw new Error("This tab cannot perform that action.");
             await this.apply(tab, request.action, [row]);
@@ -445,6 +472,7 @@ export class ExtensionHost {
     useCache: boolean,
     click?: Extract<ExtensionRequest, { kind: "infer" }>,
   ): Promise<ExtensionView> {
+    if (this.visible === id && tab.bundle.manifest.exchangeRates) this.rates.refresh(retry);
     const data = await this.data(id, tab, useCache);
     if (!useCache || click) {
       if (tab.bundle.manifest.ai.length || click) await this.prepareAI(id, tab, data, click);
@@ -457,7 +485,25 @@ export class ExtensionHost {
   }
 
   private async draft(id: string, tab?: SavedTab) {
-    return tab && !this.drafts.has(id) ? tab.bundle : this.deps.store.readDraft(id);
+    if (tab && !this.drafts.has(id)) return tab.bundle;
+    const bundle = await this.deps.store.readDraft(id);
+    if (tab && revision(bundle) !== revision(tab.bundle)) this.draftStatus.set(id, "changed");
+    else this.draftStatus.delete(id);
+    return bundle;
+  }
+
+  /** Compare only. An unfinished draft must never run or prevent opening the last approved version. */
+  private async checkDraft(id: string) {
+    const tab = this.tabs.get(id);
+    if (!tab || !this.drafts.has(id)) return;
+    try {
+      await this.draft(id, tab);
+    } catch {
+      if (this.draftStatus.get(id) !== "unreadable") {
+        reportWarning("extensions", "Could not read a sidebar tab draft", "The installed version is unchanged.", { context: tab.bundle.manifest.name });
+      }
+      this.draftStatus.set(id, "unreadable");
+    }
   }
 
   private async save(id: string, tab: SavedTab) {
@@ -529,7 +575,7 @@ export class ExtensionHost {
     const messages: TabMessage[] = [];
     const missingAttachments = new Map<string, MissingAttachment[]>();
     const shaping = { hideLinks: true, categoryName: (catId: string) => categories.get(catId) };
-    const parsedQueries = manifestQueries(tab.bundle.manifest).map((q) => parseSearch(q));
+    const queries = manifestQueries(tab.bundle.manifest).map((q) => searchPredicate(parseSearch(q)));
     let withheld = 0;
     let yieldAt = performance.now() + 8;
     for (const row of found) {
@@ -548,7 +594,7 @@ export class ExtensionHost {
       if ("withheld" in item || this.deps.knownCode(row.id) || (detail && detailCarriesCode(detail)) || attCheck?.hasCode) {
         // Even the count must not let a query probe the subject or snippet of a sign-in message.
         const stripped = { ...row, subject: "", snippet: "" };
-        if (parsedQueries.some((q) => matchesSearch(stripped, q))) withheld++;
+        if (queries.some((matches) => matches(stripped))) withheld++;
         continue;
       }
       const account = accounts.get(row.accountId);
@@ -611,7 +657,8 @@ export class ExtensionHost {
   ): Promise<ExtensionView> {
     const missing = messages.filter((m) => m.body === null).length;
     const scriptRows = projectForScript(bundle, messages);
-    const input = this.input(scriptRows, scope, withheld, preview ? bundle.manifest : grants, state, event, values, missing);
+    const input: Invocation["input"] = this.input(scriptRows, scope, withheld, preview ? bundle.manifest : grants, state, event, values, missing);
+    if (bundle.manifest.exchangeRates) input.fx = preview ? sampleRates : this.rates.current();
     const output = rendered.parse(await this.deps.run({ source: bundle.source, arrival: false, mode: "render", input }));
     if (preview && id) {
       this.previews.set(id, { revision: revision(bundle), state: output.state, name: bundle.manifest.name });
@@ -717,6 +764,7 @@ export class ExtensionHost {
   resume() {
     if (this.deps.ready()) {
       void this.scheduler.tick();
+      this.rates.refresh();
       if (this.deferred) this.refresh();
     }
   }

@@ -61,6 +61,7 @@ beforeAll(async () => {
   priority = await import("./priority");
 });
 
+const aiPatches: import("@shared/ai-request").AiRequestPatch[] = [];
 let notify: NotificationSettings | null;
 let stored: SavedDraft[] = [];
 let draftSerial = 0;
@@ -91,6 +92,11 @@ function deps(): import("./cli-page").PageDeps {
     notifySettings: () => notify,
     updateNotify: async (change) => {
       notify = change(notify!);
+    },
+    applyAiRequest: async (patch) => {
+      aiPatches.push(patch);
+      // Nothing was set before, so taking a change back removes what it named.
+      return Object.fromEntries(Object.entries(patch).map(([entry, fields]) => [entry, fields && Object.fromEntries(Object.keys(fields).map((key) => [key, null]))]));
     },
     links: {
       notifySettings: () => notify,
@@ -190,6 +196,14 @@ describe("settings", () => {
     notify!.accounts.a!.folders = ["archive"];
     undo.undoStack.undo(result.ref!);
     expect(notify!.accounts.a).toEqual({ sound: true, folders: ["archive"], mutedSenders: ["anna@example.com"] });
+  });
+
+  it("sends the AI request fields to be saved, and one Undo sends the change that takes them back", async () => {
+    aiPatches.length = 0;
+    const result = await page.handlePageRequest(edit({ aiRequest: { completion: { seed: 3 } } }), deps());
+    expect(result).toMatchObject({ outcome: "applied", count: 1 });
+    undo.undoStack.undo(result.ref!);
+    await vi.waitFor(() => expect(aiPatches).toEqual([{ completion: { seed: 3 } }, { completion: { seed: null } }]));
   });
 
   it("changes shortcuts, says so once in the Log as the CLI, and one Undo gives them back", async () => {

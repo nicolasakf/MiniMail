@@ -285,7 +285,8 @@ export function SearchBox({ inputRef, query, onQueryChange, onClose, onEnterList
               } else if (open && !showRecent && plain && (event.key === "Enter" || event.key === "Tab")) {
                 event.preventDefault();
                 pick(choices[active]);
-              } else if (event.key === "Enter" && plain && !event.repeat && !event.nativeEvent.isComposing) {
+              } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && !event.repeat && !event.nativeEvent.isComposing) {
+                // ⌘↵ sends the search to the coding agent, with or without the list open.
                 if (canMentionSearch(query) && mention.ready && mention.face) {
                   event.preventDefault();
                   remember(query);

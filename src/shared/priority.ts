@@ -88,11 +88,12 @@ export function priorityReason(
   list: PriorityList,
   message: Pick<MessageSummary, "accountId" | "threadId" | "from">,
 ): PriorityKind | null {
-  if (list.threads.includes(priorityThreadId(message))) return "threads";
+  if (list.threads.length && list.threads.includes(priorityThreadId(message))) return "threads";
+  if (!list.senders.length && !list.domains.length) return null;
   // Block wins: mail from a blocked sender or domain is on its way to the Trash, not priority mail.
   if (list.blocklist && isBlockedMessage(list.blocklist, message)) return null;
-  if (list.senders.includes(priorityKey("senders", message.from.email))) return "senders";
-  if (list.domains.includes(senderDomain(message.from.email))) return "domains";
+  if (list.senders.length && list.senders.includes(priorityKey("senders", message.from.email))) return "senders";
+  if (list.domains.length && list.domains.includes(senderDomain(message.from.email))) return "domains";
   return null;
 }
 

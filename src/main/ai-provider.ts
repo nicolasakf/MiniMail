@@ -1,7 +1,8 @@
-import type { LanguageModel } from "ai";
+import type { JSONValue, LanguageModel } from "ai";
 import { z } from "zod";
 
 import { SYSTEM_ONE_URLS, type AiProvider, type ChatProvider } from "@shared/ai-providers";
+import type { AiRequestFields } from "@shared/ai-request";
 
 /**
  * The two ways MiniMail reaches a model, whichever provider the person chose.
@@ -12,9 +13,34 @@ import { SYSTEM_ONE_URLS, type AiProvider, type ChatProvider } from "@shared/ai-
  *    which `callSystemOne` speaks directly.
  */
 
-/** Shared by all Gateway calls, including decision models. Never forward gateway options to OpenRouter. */
-export function providerOptions(provider: AiProvider) {
-  return provider === "vercel" ? { gateway: { zeroDataRetention: true } } : undefined;
+type ProviderOptions = Record<string, Record<string, JSONValue>>;
+
+/** What the person wrote for a provider's options; it came from JSON, so it is JSON. */
+const written = (fields: AiRequestFields): ProviderOptions => (fields.providerOptions ?? {}) as ProviderOptions;
+
+/**
+ * Shared by all Gateway calls, including decision models, with the person's own options. Zero data retention is
+ * set last, so nothing they write can turn it off. Never forward gateway options to OpenRouter.
+ */
+export function providerOptions(provider: AiProvider, fields: AiRequestFields = {}): ProviderOptions | undefined {
+  if (provider === "vercel") {
+    const { openrouter: _openrouter, typesafe: _typesafe, gateway, ...others } = written(fields);
+    return { ...others, gateway: { ...gateway, zeroDataRetention: true } };
+  }
+  if (provider === "openrouter") {
+    // Its SDK leaves `reasoning` out of the request, so it is said among OpenRouter's own options.
+    const effort: Record<string, JSONValue> =
+      fields.reasoning && fields.reasoning !== "provider-default" ? { reasoning: { effort: fields.reasoning } } : {};
+    const openrouter = { ...effort, ...written(fields).openrouter };
+    return Object.keys(openrouter).length > 0 ? { openrouter } : undefined;
+  }
+  return undefined;
+}
+
+/** The person's fields as the AI SDK takes them. Spread after a call's own settings, so theirs win. */
+export function callSettings(provider: ChatProvider, fields: AiRequestFields = {}) {
+  const { providerOptions: _options, ...settings } = fields;
+  return { ...settings, providerOptions: providerOptions(provider, fields) };
 }
 
 /** A failed HTTP call, carrying the status the way the AI SDK's own errors do (`statusCode`). */
@@ -74,13 +100,15 @@ export async function callSystemOne(
   apiKey: string,
   request: SystemOneRequest,
   signal: AbortSignal,
+  fields: AiRequestFields = {},
 ): Promise<SystemOneAnswers> {
   const url = SYSTEM_ONE_URLS[provider];
   if (!url) throw new Error(`No decision endpoint is known for ${provider}.`);
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify(request),
+    // Called directly, so their options for this provider are fields of the body; the request's own come last.
+    body: JSON.stringify({ ...written(fields)[provider], ...request }),
     signal,
   });
   const text = await response.text();

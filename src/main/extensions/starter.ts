@@ -92,7 +92,10 @@ MiniMail preserves scroll position, open <details> (add data-key="..."), and foc
 Return {html, css?, badge?}. badge is a nonnegative integer.
 HTML supports layout, headings, sections, details/summary, lists, tables, buttons, progress, fieldset/legend and safe form controls
 (<form>, <input>, <select>, <option>, <textarea>, <label>; no scripts, file/password inputs, links, images or external resources).
-Use CSS variables --ink, --muted, --accent, --panel. .card, .row, .muted and .chip are built in.
+MiniMail supplies its own font, theme, lighting, forms, tables, buttons and menus. Start without CSS.
+Use .card for a section, .toolbar for wrapping controls, .row for one line, .muted for secondary text and .chip for a badge.
+For custom layouts use --ink, --muted, --accent and --panel. Chart colors are hsl(var(--chart-1)) through hsl(var(--chart-5)).
+Give scrolling containers and <details> a stable data-key to preserve position or collapsed state.
 ALWAYS use ui.escape(value) for dynamic text. Helpers:
 - ui.open(id, label): button that opens the conversation in MiniMail
 - ui.event(value, label): button triggering render with event=value
@@ -102,6 +105,27 @@ ALWAYS use ui.escape(value) for dynamic text. Helpers:
 - ui.input(name, {type?, value?, placeholder?, checked?, min?, max?, step?, changeEvent?, className?, ariaLabel?})
 - ui.select(name, [{value, label}], {selected?, changeEvent?, className?, ariaLabel?})
 - ui.textarea(name, {value?, placeholder?, rows?, cols?, changeEvent?, className?, ariaLabel?})
+- A control's name or id must not be a word the DOM uses (name, title, action, method): the sanitizer removes it
+
+## Tabs, editable cells and charts
+
+- ui.tabs([{event:"all", label:"All"}, {event:"group", label:"Grouped"}], state.view || "all", "View")
+  makes a keyboard-navigable tab list. Save event in state.view when event is "all" or "group", then render that view.
+- ui.editable(event, displayHtml, controlsHtml, accessibleLabel) opens a cell on double-click or keyboard activation.
+  Pass escaped display text and named controls without a surrounding form or changeEvent. Done, Enter in an input or
+  clicking outside commits the changed form once. Escape cancels. Use stable row ids, not positions. Example:
+  if (event === "note:42") state.note = values.memo
+  const cell = ui.editable("note:42", ui.escape(state.note || "—"), ui.input("memo", {value:state.note}), "Note")
+- ui.breakdown([{label:"Travel", value:30, text:"30 USD"}, {label:"Books", value:70, text:"70 USD"}])
+  draws a stacked bar and labeled shares. Use nonnegative numbers, optional formatted text and optional trusted CSS color.
+
+## Public exchange rates
+
+Add "exchangeRates": true to manifest.json for render({fx}). ui.convert(fx, amount, "BRL", "EUR") returns the
+unrounded equivalent or null if unavailable. Store the original amount and currency, never a converted value.
+fx.rates lists units per USD, fx.dates contains each quote's YYYY-MM-DD date. fx.status is "sample" in preview,
+"loading", "ready", "offline" or "error". Offline and error may have cached quotes. Label cached and partial results.
+MiniMail fetches the same public Frankfurter table while the installed tab is open. No guest network access.
 
 ## AI tasks and triage funnels
 

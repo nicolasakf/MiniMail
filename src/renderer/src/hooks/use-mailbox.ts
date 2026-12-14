@@ -5,7 +5,7 @@ import { toast } from "@/lib/toast";
 import { FIRST_PAGE, MAIL_WINDOW } from "@shared/mail-window";
 import { dropFolderDuplicates } from "@shared/dashboard";
 import { refreshSummary } from "@shared/list-changes";
-import { isEmptySearch, matchesSearch, parseSearch, type SearchLookups } from "@shared/search-query";
+import { isEmptySearch, parseSearch, searchPredicate, type SearchLookups } from "@shared/search-query";
 import { groupThreads, type Thread } from "@shared/threads";
 import type {
   Account,
@@ -104,7 +104,7 @@ export function useMailbox(
   const [errors, setErrors] = useState<AccountError[]>([]);
   const [query, setQuery] = useState("");
   const [actionVersion, redrawActions] = useState(0);
-  const actionChanged = useRef<() => void>(() => undefined);
+  const dashboardChanged = useRef<() => void>(() => undefined);
   const refreshAfterAction = useRef<() => void>(() => undefined);
   const [found, setFound] = useState<Found>(NOTHING_FOUND);
   /** Bumped when the stored mail changed, so a search on screen is run again. */
@@ -129,7 +129,7 @@ export function useMailbox(
     () => redrawActions((version) => version + 1),
     () => {
       refreshAfterAction.current();
-      actionChanged.current();
+      dashboardChanged.current();
       setSearchTick((tick) => tick + 1);
     },
     // Old mail is changed here at once: no list holds it to bring the change.
@@ -331,6 +331,8 @@ export function useMailbox(
       );
       if (stale()) return;
       if (reload) {
+        // A manual refresh can discover changes without a push notification.
+        dashboardChanged.current();
         const { title, context } = refreshSummary(changed, failed, (id) => accountLabels.current.get(id) ?? id);
         recordInfo("refresh", title, "", { context });
       }
@@ -382,7 +384,8 @@ export function useMailbox(
   // --- Search over everything stored on this computer --------------------------------------------
   const searchFolders: readonly MailFolder[] =
     folder === "inbox" ? SHOWN_FOLDERS : folder === "pinned" || folder === "drafts" ? [] : [folder];
-  const searching = searchFolders.length > 0 && !isEmptySearch(parseSearch(query));
+  const search = useMemo(() => parseSearch(query), [query]);
+  const searching = searchFolders.length > 0 && !isEmptySearch(search);
   const where = `${folder}|${scope}`;
   const searchKey = searching ? `${where}|${query}` : "";
   useEffect(() => {
@@ -549,6 +552,7 @@ export function useMailbox(
         return true;
       } catch (error) {
         toast.error(`Could not change the category: ${errorText(error)}`);
+        dashboardChanged.current();
         void refresh(true);
         return false;
       }
@@ -598,25 +602,25 @@ export function useMailbox(
 
   const lookups = useMemo(() => searchLookupsFor(accounts, searchLookups), [accounts, searchLookups]);
 
+  // Typing a search doesn't change the folders or which copy of a message the Inbox shows.
+  const inFolders = useMemo(() => {
+    if (folder !== "inbox") return projected;
+    const shown = shownKey.split(",");
+    // Duplicates go first so mail in the Inbox is never shown again from Archive.
+    return dropFolderDuplicates(projected).filter(
+      (m) => !m.sorting && (!SHOWN_FOLDERS.includes(m.folder as ShownFolder) || shown.includes(m.folder)),
+    );
+  }, [projected, folder, shownKey]);
+
   const visibleMessages = useMemo(() => {
-    const search = parseSearch(query);
-    // The Inbox list holds only the folders checked; a message moved elsewhere stays out of sight.
-    // Duplicates go first so a message that is in the inbox is not shown again from Archive.
-    const inFolders =
-      folder === "inbox"
-        ? dropFolderDuplicates(projected).filter(
-            (m) =>
-              !m.sorting && (!SHOWN_FOLDERS.includes(m.folder as ShownFolder) || shownKey.split(",").includes(m.folder)),
-          )
-        : projected;
     if (isEmptySearch(search)) return inFolders;
     // The stored mail's search also reads saved text, which the page does not have: its word is taken
     // for the words (the filters are checked again, since a row may have changed since).
     const vouched = new Set(foundHere.key === searchKey ? foundHere.messages.map((m) => m.id) : []);
     const words = search.words.join(" ");
     const withText: SearchLookups = { ...lookups, textOf: (m) => (vouched.has(m.id) ? words : "") };
-    return inFolders.filter((m) => matchesSearch(m, search, withText));
-  }, [projected, query, folder, shownKey, lookups, foundHere, searchKey]);
+    return inFolders.filter(searchPredicate(search, withText));
+  }, [inFolders, search, lookups, foundHere, searchKey]);
 
   const threads: Thread[] = useMemo(() => groupThreads(visibleMessages), [visibleMessages]);
 
@@ -643,7 +647,7 @@ export function useMailbox(
     undo,
     actions,
     actionVersion,
-    actionChanged,
+    dashboardChanged,
     /** What the search found, in every folder it covered (for the counts of the folders not shown). */
     foundRows: foundHere.messages.length > 0 ? foundHere.messages : NO_ROWS,
     /** The other messages of the conversations found, so an old one opens complete. */

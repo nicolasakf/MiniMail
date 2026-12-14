@@ -117,6 +117,18 @@ describe("groupThreads", () => {
     expect(threads[0].messages.map((m) => m.id)).toEqual(["1", "3"]);
   });
 
+  it("keeps input order for tied instants across offsets and within a conversation", () => {
+    const rows = Object.freeze([
+      msg({ id: "1", threadId: "a", date: "2026-11-01T01:30:00-05:00" }),
+      msg({ id: "2", threadId: "b", date: "2026-11-01T06:30:00Z" }),
+      msg({ id: "3", threadId: "a", date: "2026-11-01T06:30:00Z" }),
+      msg({ id: "4", threadId: "c", date: "2026-11-01T01:30:00-04:00" }),
+    ]);
+    const threads = groupThreads(rows);
+    expect(threads.map((thread) => thread.latest.id)).toEqual(["3", "2", "4"]);
+    expect(threads[0].messages.map((row) => row.id)).toEqual(["1", "3"]);
+  });
+
   it("never merges threads across accounts", () => {
     const threads = groupThreads([
       msg({ id: "1", accountId: "a1", threadId: "same" }),

@@ -11,9 +11,7 @@ import {
 
 import { accountLabel } from "@shared/accounts";
 import {
-  buildDashboardStats,
   DASHBOARD_RANGES,
-  receivedMail,
   type DashboardDrill,
   type DashboardFilter,
   type DashboardFlag,
@@ -25,14 +23,14 @@ import type {
   Account,
   AccountError,
   Category,
-  MessageSummary,
   ShownFolder,
 } from "@shared/types";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import { FLAT_KEY } from "@/components/ui/keys";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { SHOWN_FOLDERS, type AccountScope } from "@/hooks/use-mailbox";
+import type { AccountScope } from "@/hooks/use-mailbox";
+import type { dashboardData } from "@/lib/dashboard-data";
 
 import { AccountMark } from "./account-mark";
 import { CategoryIcon } from "./category-icon";
@@ -159,7 +157,7 @@ function categoryColor(category: Category | undefined): string {
 }
 
 interface DashboardProps {
-  messages: readonly MessageSummary[];
+  data: ReturnType<typeof dashboardData>;
   accounts: readonly Account[];
   categories: readonly Category[];
   loading: boolean;
@@ -184,7 +182,7 @@ interface DashboardProps {
 
 /** Statistics about received mail; every sender, domain, category, bar and cell opens its mail. */
 export function Dashboard({
-  messages,
+  data,
   accounts,
   categories,
   loading,
@@ -205,30 +203,11 @@ export function Dashboard({
   const [moreSenders, setMoreSenders] = useState(false);
   const [moreDomains, setMoreDomains] = useState(false);
 
-  const received = useMemo(
-    () =>
-      receivedMail(
-        messages.filter(
-          (message) =>
-            (scope === "all" || message.accountId === scope) &&
-            (!SHOWN_FOLDERS.includes(message.folder as ShownFolder) ||
-              shownFolders.includes(message.folder as ShownFolder)),
-        ),
-        accounts.map((account) => account.email),
-      ),
-    [messages, accounts, shownFolders, scope],
-  );
   // A long range takes a moment to add up: the skeleton is drawn first, then the figures are made.
   const shownRange = useDeferredValue(range);
   const switching = shownRange !== range;
-  // "Today" moves on with each change of the data, and with the day itself.
-  const today = new Date().toDateString();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const now = useMemo(() => Date.now(), [received, shownRange, today]);
-  const stats = useMemo(
-    () => buildDashboardStats(received, shownRange, now),
-    [received, shownRange, now],
-  );
+  const now = Date.now();
+  const { count, stats } = data.summary(shownRange, now);
   const categoryById = useMemo(
     () => new Map(categories.map((category) => [category.id, category])),
     [categories],
@@ -496,7 +475,7 @@ export function Dashboard({
             <Skeleton className="hidden h-4 w-24 lg:block" />
           ) : (
             <span className="hidden truncate text-xs text-muted-foreground lg:inline">
-              {formatCount(received.length)} messages
+              {formatCount(count)} messages
               {errors.length > 0 &&
                 ` · ${errors.length} account${errors.length > 1 ? "s" : ""} not reached`}
             </span>

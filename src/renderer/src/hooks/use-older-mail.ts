@@ -33,16 +33,17 @@ const NO_ROWS: MessageSummary[] = [];
 /**
  * The stored mail behind a list, read once and then kept up to date with what changes: a command on one
  * of its messages changes it here, and mail that newer arrivals push past the lists' window is taken in
- * (`follow`). It is read again only on request (`reread`). With `everything`, all of it is read at once.
+ * (`follow`). It is read again only on request (`reread`). With `everythingFor`, read it all for that set of accounts.
  */
 export function useOlderMail(
   folders: readonly MailFolder[],
   scope: string,
   accountCount: number,
-  { everything = false }: { everything?: boolean } = {},
+  { everythingFor }: { everythingFor?: string } = {},
 ) {
   const paged = folders.filter((folder): folder is PagedFolder => (PAGED as readonly string[]).includes(folder));
-  const key = paged.length > 0 ? `${scope}|${[...paged].sort().join(",")}` : "";
+  const everything = everythingFor !== undefined;
+  const key = paged.length > 0 ? JSON.stringify([scope, [...paged].sort(), everythingFor]) : "";
   const view = useRef({ key, paged, scope });
   view.current = { key, paged, scope };
 
@@ -65,6 +66,7 @@ export function useOlderMail(
   /** What the lists beside these rows hold, as last told. */
   const listed = useRef<{ key: string; ids: ReadonlySet<string> } | null>(null);
 
+  const failed = useRef<string | null>(null);
   const request = useCallback(
     (extend: boolean) =>
       inTurn(async () => {
@@ -72,6 +74,7 @@ export function useOlderMail(
         if (key === "") return;
         const known = state.current.key === key ? state.current : undefined;
         if (extend && !known?.more) return;
+        failed.current = null;
         const reached = everything ? FIRST_DATE : known && (extend || known.extended) ? known.horizon : undefined;
         try {
           const response = await api.mail.older({
@@ -80,11 +83,14 @@ export function useOlderMail(
             ...(reached === undefined ? {} : { reached, extend }),
           });
           if (view.current.key !== key) return;
-          const added = new Set(response.messages.map((row) => row.id));
-          const kept = extend && state.current.key === key ? state.current.rows.filter((row) => !added.has(row.id)) : [];
+          let rows = response.messages;
+          if (extend && state.current.key === key) {
+            const added = new Set(rows.map((row) => row.id));
+            rows = [...state.current.rows.filter((row) => !added.has(row.id)), ...rows];
+          }
           put({
             key,
-            rows: [...kept, ...response.messages],
+            rows,
             horizon: response.horizon,
             more: response.more,
             extended: extend || (known?.extended ?? false),
@@ -92,13 +98,17 @@ export function useOlderMail(
         } catch {
           // expected: recorded by the main process; the rows on screen stay, and scrolling asks again.
           // A view waiting for everything must not wait for ever for what could not be read.
-          if (everything && view.current.key === key && state.current.key !== key) put({ ...NOTHING, key });
+          if (everything && view.current.key === key) {
+            failed.current = key;
+            if (state.current.key !== key) put({ ...NOTHING, key });
+          }
         }
       }),
     [everything, inTurn, put],
   );
 
   useEffect(() => {
+    failed.current = null;
     // No view to read for: what was held is released.
     if (key === "") {
       listed.current = null;
@@ -169,6 +179,9 @@ export function useOlderMail(
 
   /** What is stored changed in a way the rows held cannot tell: read down to where the view is again. */
   const reread = useCallback(() => void request(false), [request]);
+  const retryIfFailed = useCallback(() => {
+    if (failed.current === view.current.key) reread();
+  }, [reread]);
   /** More mail is being stored: only a list not yet scrolled back looks again. */
   const look = useCallback(() => {
     if (!everything && !state.current.extended) void request(false);
@@ -184,6 +197,7 @@ export function useOlderMail(
     loading,
     loadMore,
     reread,
+    retryIfFailed,
     look,
     follow,
     apply,

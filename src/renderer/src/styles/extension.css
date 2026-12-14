@@ -1,0 +1,83 @@
+/* The frame shares the window's type, highlight and lighting variables, even when the
+   person changes them while a tab is open. Leave the window grain visible underneath. */
+:root {
+  --ink: hsl(var(--foreground));
+  --panel: hsl(var(--background));
+  --muted: hsl(var(--muted-foreground));
+  --accent: hsl(var(--sidebar-primary));
+  --edge: inset 0 -1px rgb(var(--lite-rgb) / calc(.85 * var(--la))), inset 0 -2px rgb(var(--shade-rgb) / calc(.22 * var(--sa)));
+}
+* { box-sizing: border-box }
+body { margin: 0; padding: 10px 14px 24px; color: var(--ink); font: .875rem/1.43 var(--font-sans); -webkit-font-smoothing: antialiased; overflow-wrap: anywhere }
+h1,h2,h3,p { margin: 0 }
+h2 { font-size: 1.25rem; font-weight: 600 }
+small, .muted, th { color: var(--muted) }
+small { font-size: .75rem }
+.row, .toolbar, form, label { display: flex; align-items: center; gap: 8px }
+.row { gap: 12px }
+.toolbar, form { flex-wrap: wrap }
+label { display: inline-flex; gap: 6px }
+.card, .mm-tabs, fieldset { box-shadow: var(--raise-1); border-radius: 18px; padding: 16px; corner-shape: squircle }
+.chip { display: inline-block; color: var(--accent); padding: 2px 9px; box-shadow: var(--raise-3); border-radius: 20px }
+button, input, select, textarea { font: inherit; color: inherit; border: 0; border-radius: 10px; corner-shape: squircle; padding: 6px 10px; min-width: 0; outline: none }
+button { cursor: pointer; text-align: left; background: transparent; font-weight: 500; transition: box-shadow .1s, background-color .1s }
+button:hover:enabled { box-shadow: var(--raise-2) }
+button[data-open], button[data-task] { color: var(--accent) }
+button:disabled { opacity: .55; cursor: default }
+button:active:enabled { box-shadow: var(--pressed) }
+:is(button, summary, select, input[type=checkbox], input[type=radio]):focus-visible { outline: none; box-shadow: var(--raise-2), var(--glow) }
+input:not([type=checkbox],[type=radio]), select, textarea { background-color: var(--panel); box-shadow: var(--raise-1) }
+.card :is(input:not([type=checkbox],[type=radio]), select, textarea), form[popover] :is(input,select,textarea) { box-shadow: var(--raise-2) }
+select, summary { cursor: pointer }
+select { padding-right: 6px }
+input::placeholder, textarea::placeholder { color: var(--muted) }
+input[type=checkbox], input[type=radio] { accent-color: var(--accent); flex: none; width: 18px; height: 18px; margin: 0; padding: 0; cursor: pointer }
+input[type=checkbox] { appearance: none; display: grid; place-items: center; border-radius: 6px; box-shadow: var(--raise-2) }
+input[type=checkbox]:checked { color: var(--accent); background: var(--key-tint) }
+input[type=checkbox]:checked::after { content: ""; width: 6px; height: 10px; margin-bottom: 3px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg) }
+input[type=checkbox]:disabled { opacity: .5; cursor: default }
+textarea { width: 100%; resize: vertical }
+progress { accent-color: var(--accent); width: 100%; height: 8px; border-radius: 999px; overflow: hidden }
+fieldset { border: 0; margin: 0; display: flex; flex-direction: column; gap: 8px }
+legend { color: var(--muted); padding: 0 6px; font-size: .75rem }
+table { border-spacing: 0; width: 100%; text-align: left; font-variant-numeric: tabular-nums }
+td, th { padding: 8px }
+th { font-weight: 500; white-space: nowrap; box-shadow: var(--edge) }
+tbody tr:hover { background: var(--face-hover-soft) }
+.mm-tabs { display: inline-flex; gap: 4px; border-radius: 15px; height: 2.5rem; padding: 5px; color: var(--muted) }
+.mm-tabs button { white-space: nowrap; padding: 0 12px }
+.mm-tabs [aria-selected=true] { color: var(--accent); background: var(--key-tint); box-shadow: var(--raise-2) }
+.mm-tabs [aria-selected=true]:hover { background: var(--key-tint-hover) }
+.mm-cell > button { width: 100%; font-weight: inherit; text-align: inherit; min-height: 32px; cursor: text; padding: 5px 7px; user-select: none }
+.mm-cell > button:hover { background: var(--panel) }
+form[data-edit-event] { display: none }
+form[data-edit-event]:popover-open {
+  display: flex; flex-direction: column; align-items: stretch; flex-wrap: nowrap; position: fixed;
+  inset: auto; margin: 0; border: 0; background: var(--panel); color: var(--ink); text-align: left;
+  box-shadow: var(--float); border-radius: 14px; padding: 12px; gap: 10px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px);
+  overflow: auto; font-size: .875rem; font-weight: 400; white-space: normal;
+}
+form[popover] label { justify-content: space-between; gap: 12px }
+form[popover] label:has(input[type=checkbox]) { justify-content: flex-start }
+form[popover] button { color: var(--accent); text-align: center }
+.mm-bar { display: flex; gap: 2px; height: 12px; border-radius: 4px; overflow: hidden }
+.mm-legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(245px,100%), 1fr)); gap: 6px 28px; margin-top: 12px; font-variant-numeric: tabular-nums }
+.mm-legend > div { display: flex; align-items: center; gap: 8px }
+.mm-legend i { height: 10px; width: 10px; border-radius: 50%; flex: none }
+.mm-legend span { flex: 1 }
+.mm-legend b { font-weight: 500; white-space: nowrap }
+.mm-legend small { min-width: 46px; text-align: right }
+
+/* Use Chromium's keyboard and selection behavior with MiniMail's menu and item surfaces. */
+@supports (appearance: base-select) {
+  select, ::picker(select) { appearance: base-select }
+  select { padding: 7px 12px; gap: 10px; border-radius: 12px }
+  select::picker-icon { content: ""; width: 6px; height: 6px; margin: auto 2px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg) }
+  ::picker(select) {
+    margin-block: 5px; background: var(--panel); color: var(--ink); padding: 5px; border-radius: 14px;
+    border: 0; box-shadow: var(--float); font: inherit; corner-shape: squircle;
+  }
+  option { padding: 6px 10px; border-radius: 9px; background: transparent; cursor: pointer }
+  option:hover, option:focus-visible { box-shadow: var(--raise-2); outline: none; background: var(--panel) }
+  option:checked { color: var(--accent); background: var(--key-tint) }
+}
