@@ -114,13 +114,19 @@ vi.mock("imapflow", () => {
       const content = message.parts ?? { text: `Hello ${message.uid}` };
       return { uid: message.uid, bodyParts: new Map(keys.flatMap((key) => (key in content ? [[key, Buffer.from(content[key])] as const] : []))) };
     }
-    async download(uid: string, part: string) {
-      server.partDownloads.push({ uid: Number(uid), part });
+    async download(uid: string, part: string, { chunkSize = 64 * 1024 }) {
       const message = server.messages.find((candidate) => candidate.uid === Number(uid));
       const content = message?.parts?.[part];
       if (content === undefined) return {};
       const { Readable } = await import("node:stream");
-      return { meta: { filename: "report.pdf", contentType: "application/pdf" }, content: Readable.from([Buffer.from(content)]) };
+      const bytes = Buffer.from(content);
+      function* chunks() {
+        for (let start = 0; start <= bytes.length; start += chunkSize) {
+          server.partDownloads.push({ uid: Number(uid), part });
+          yield bytes.subarray(start, start + chunkSize);
+        }
+      }
+      return { meta: { filename: "report.pdf", contentType: "application/pdf" }, content: Readable.from(chunks()) };
     }
     async *fetch(range: string | number[], query: { source?: unknown; headers?: unknown; labels?: boolean; envelope?: boolean }) {
       // A number array is uids; "n:*" and "n:m" are sequence ranges (1-based, inclusive).
@@ -884,6 +890,14 @@ describe("ImapProvider with saved messages", () => {
     expect(file.data.toString()).toBe("PDFDATA");
     expect(server.partDownloads).toEqual([{ uid: 1, part: "2" }]);
     expect(server.wholeMessages).toEqual([]);
+  });
+
+  it("reads a large attachment in a few round trips and keeps its final partial chunk", async () => {
+    const data = "x".repeat(5 * 1024 * 1024) + "end";
+    server.messages[0].parts = { "2": data };
+    const file = await relaunch().attachment("inbox", "1", "2");
+    expect(server.partDownloads).toHaveLength(2);
+    expect(file.data.equals(Buffer.from(data))).toBe(true);
   });
 
   it("leaves embedded images for the moment a message is opened, and keeps the text as it came", async () => {

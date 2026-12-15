@@ -60,6 +60,8 @@ import { RequestGate, type Lane } from "./request-gate";
 
 /** Bytes of each message fetched for the list view (enough for headers + a preview). */
 const PREVIEW_BYTES = 24 * 1024;
+/** Each chunk costs one round trip. Larger reads still stream one part, with no limit on the number of reads. */
+const ATTACHMENT_CHUNK_BYTES = 4 * 1024 * 1024;
 /**
  * Previews are downloaded in batches, with the mailbox lock released in between so opening a
  * message never waits for a whole refresh. Each batch is sized to take about this long, from
@@ -1574,14 +1576,17 @@ export class ImapProvider implements MailProvider {
       try {
         if (!this.sameNumbering(client, place)) return;
         // Only this part crosses the network, not the message it came with.
-        const { meta, content } = await client.download(String(uid), attachmentId, { uid: true });
+        const { meta, content } = await client.download(String(uid), attachmentId, {
+          uid: true,
+          chunkSize: ATTACHMENT_CHUNK_BYTES,
+        });
         if (!content) return;
         const chunks: Buffer[] = [];
-        for await (const chunk of content) chunks.push(Buffer.from(chunk as Uint8Array));
+        for await (const chunk of content) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
         file = {
           filename: meta?.filename ?? "attachment",
           contentType: meta?.contentType ?? "application/octet-stream",
-          data: Buffer.concat(chunks),
+          data: chunks.length === 1 ? chunks[0] : Buffer.concat(chunks),
         };
       } finally {
         lock.release();

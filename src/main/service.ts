@@ -91,6 +91,7 @@ interface CredentialSource {
  */
 export class MailService {
   private readonly providers = new Map<string, MailProvider>();
+  private readonly attachmentDownloads = new Map<string, { provider: MailProvider; download: Promise<AttachmentFile> }>();
   private readonly refreshing = new Map<string, Promise<OAuthTokens>>();
   private readonly reconnecting = new Set<string>();
   /** Called when a provider pushes a change; set by `watch`. */
@@ -726,11 +727,26 @@ export class MailService {
     return answer ? { ...detail, invitation: { ...invitation, response: answer } } : detail;
   }
 
-  /** Downloads one attachment of a message. */
+  /** Share simultaneous reads, but never keep attachment bytes after a transfer or across a reconnect. */
   async attachment(id: string, attachmentId: string): Promise<AttachmentFile> {
     const ref = parseMessageId(id);
     if (!ref) throw new Error("That message no longer exists.");
-    return this.providerForId(ref.accountId).attachment(ref.folder, ref.nativeId, attachmentId);
+    const provider = this.providerForId(ref.accountId);
+    const key = JSON.stringify([id, attachmentId]);
+    const pending = this.attachmentDownloads.get(key);
+    if (pending?.provider === provider) return pending.download;
+
+    const download = perfTime(
+      "download attachment",
+      () => provider.attachment(ref.folder, ref.nativeId, attachmentId),
+      (file) => `${file.data.length} bytes`,
+    );
+    this.attachmentDownloads.set(key, { provider, download });
+    try {
+      return await download;
+    } finally {
+      if (this.attachmentDownloads.get(key)?.download === download) this.attachmentDownloads.delete(key);
+    }
   }
 
   /** Answers the invitation in a message, and remembers the answer where the server will not. */

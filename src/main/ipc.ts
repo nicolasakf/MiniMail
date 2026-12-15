@@ -147,7 +147,7 @@ export function registerIpc(options: {
         assertTrustedSender(event, rendererUrl);
         const result = await run(event, ...(args as Args));
         const done = doneTitle(channel);
-        if (done) recordAction(ipcArea(channel), done);
+        if (done && !(channel === IPC.mailSaveAttachment && result === false)) recordAction(ipcArea(channel), done);
         return result;
       } catch (error) {
         reportIpcFailure(channel, error);
@@ -226,9 +226,9 @@ export function registerIpc(options: {
     const ref = attachmentRefSchema.parse({ messageId, attachmentId });
     return service.attachment(ref.messageId, ref.attachmentId).then((file) => attachmentFiles.open(file));
   });
-  handle(IPC.mailSaveAttachment, (messageId: unknown, attachmentId: unknown) => {
+  handle(IPC.mailSaveAttachment, (messageId: unknown, attachmentId: unknown, filename: unknown) => {
     const ref = attachmentRefSchema.parse({ messageId, attachmentId });
-    return service.attachment(ref.messageId, ref.attachmentId).then((file) => attachmentFiles.save(file));
+    return attachmentFiles.save(z.string().parse(filename), service.attachment(ref.messageId, ref.attachmentId));
   });
   handle(IPC.mailAttachmentContent, async (messageId: unknown, attachmentId: unknown) => {
     const ref = attachmentRefSchema.parse({ messageId, attachmentId });

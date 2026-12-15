@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 
 import type { AttachmentFile } from "./providers/types";
-import { reportError } from "./events";
+import { reportError, reportWarning, wasReported } from "./events";
 
 /** The largest attachment MiniMail writes to disk. */
 export const MAX_OPEN_BYTES = 100 * 1024 * 1024;
@@ -70,11 +70,26 @@ export class AttachmentFiles {
     if (failure) throw new Error(`Could not open "${file.filename}": ${failure}`);
   }
 
-  /** Saves the file where the user chooses; false when they cancel. */
-  async save(file: AttachmentFile): Promise<boolean> {
+  /** Ask while the file downloads. Only the native dialog can supply a destination. */
+  async save(filename: string, download: Promise<AttachmentFile>): Promise<boolean> {
+    // A failure can arrive while the dialog is open. Surface it on confirmation, log it on cancel.
+    const pending = download.then(
+      (file) => ({ file }),
+      (error: unknown) => ({ error }),
+    );
+    const path = await this.deps.chooseSavePath(safeFileName(filename));
+    if (!path) {
+      void pending.then((result) => {
+        if ("error" in result && !wasReported(result.error)) {
+          reportWarning("attachments", "Download failed for a canceled save", result.error);
+        }
+      });
+      return false;
+    }
+    const result = await pending;
+    if ("error" in result) throw result.error;
+    const { file } = result;
     this.check(file);
-    const path = await this.deps.chooseSavePath(safeFileName(file.filename));
-    if (!path) return false;
     await writeFile(path, file.data);
     await this.deps.quarantine?.(path).catch((error) => reportError("attachments", "Could not mark the attachment as downloaded", error));
     return true;

@@ -104,7 +104,7 @@ export interface MiniMailApi {
     /** Downloads one attachment and opens it with the app the system picks (risky types are shown in their folder instead). */
     openAttachment(messageId: string, attachmentId: string): Promise<void>;
     /** Downloads one attachment to a place the user chooses; false when they cancel. */
-    saveAttachment(messageId: string, attachmentId: string): Promise<boolean>;
+    saveAttachment(messageId: string, attachmentId: string, filename: string): Promise<boolean>;
     /** Downloads one attachment into the form a message being written carries (used to continue a server draft). */
     attachmentContent(messageId: string, attachmentId: string): Promise<DraftAttachment>;
     /** Answers the calendar invitation in a message; the organizer is told. */

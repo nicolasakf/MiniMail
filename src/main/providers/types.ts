@@ -74,6 +74,8 @@ export const OWN_SCOPE = "id";
  */
 export interface BodyView {
   get(folder: MailFolder, nativeId: string, scope: string): StoredBody | undefined;
+  /** Read the file listing without changing which message texts are kept offline. */
+  attachmentInfo?(folder: MailFolder, nativeId: string, attachmentId: string): AttachmentInfo | undefined;
   /** The ids, in order, that have no saved text. Cheap: nothing is decrypted. */
   missing(folder: MailFolder, nativeIds: readonly string[], scope: string): string[];
   /** `rank` is the message's date when it was downloaded ahead of time: it then ranks by age, not as read just now. */

@@ -1032,7 +1032,7 @@ export function ThreadView({
   };
   const saveAttachment = async (attachment: ThreadAttachment) => {
     try {
-      await api.mail.saveAttachment(attachment.messageId, attachment.id);
+      await api.mail.saveAttachment(attachment.messageId, attachment.id, attachment.filename);
     } catch (failure) {
       toast.error(`Couldn't save ${attachment.filename}`, { description: failure instanceof Error ? failure.message : String(failure) });
     }

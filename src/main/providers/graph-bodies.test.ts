@@ -102,6 +102,42 @@ describe("GraphProvider with saved messages", () => {
   const downloads = () => requests.filter((request) => /\/me\/messages\/[^/]+$/.test(request)).length;
   const imageRequests = () => requests.filter((request) => request.includes("/attachments/")).length;
 
+  it("downloads a listed file as bytes with its saved name, even after a restart", async () => {
+    await relaunch().prefetch("inbox", ["m1"]);
+    const bytes = Buffer.alloc(5000, 0xff);
+    const fetch = vi.fn(async () => new Response(bytes));
+    vi.stubGlobal("fetch", fetch);
+    const file = await relaunch().attachment("inbox", "m1", "a1");
+    expect(saved.stats().oldest).toBe(Date.parse("2026-11-20T10:00:00.000Z"));
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "https://graph.microsoft.com/v1.0/me/messages/m1/attachments/a1/$value",
+      expect.objectContaining({ method: "GET" }),
+    );
+    expect(file).toEqual({ filename: "report.pdf", contentType: "application/pdf", data: bytes });
+  });
+
+  it.each([200, 405])("uses the original file response for mismatched or unsupported raw content (%i)", async (status) => {
+    await relaunch().prefetch("inbox", ["m1"]);
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response("not the file", { status }))
+      .mockResolvedValueOnce(json({ name: "report.pdf", contentType: "application/pdf", contentBytes: "UERG" }));
+    vi.stubGlobal("fetch", fetch);
+    const file = await relaunch().attachment("inbox", "m1", "a1");
+    expect(file.data.toString()).toBe("PDF");
+    expect(fetch.mock.calls.map(([url]) => url.split("attachments/")[1])).toEqual(["a1/$value", "a1"]);
+  });
+
+  it("keeps the Outlook retry handling on binary downloads", async () => {
+    await relaunch().prefetch("inbox", ["m1"]);
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(json({ error: { code: "TooManyRequests" } }, 429))
+      .mockResolvedValueOnce(new Response(Buffer.alloc(5000)));
+    vi.stubGlobal("fetch", fetch);
+    const file = await relaunch().attachment("inbox", "m1", "a1");
+    expect(file.data.length).toBe(5000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps a message when it is opened, and opens it later without the network", async () => {
     const first = await relaunch().get("inbox", ["m1"]);
     expect(first[0].cc).toEqual([{ name: "Bob", email: "bob@example.com" }]);

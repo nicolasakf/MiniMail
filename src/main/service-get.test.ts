@@ -29,6 +29,40 @@ afterEach(() => {
 
 const id = makeMessageId({ accountId: "a", folder: "inbox", nativeId: "7" });
 
+describe("MailService.attachment", () => {
+  const file = { filename: "report.pdf", contentType: "application/pdf", data: Buffer.from("pdf") };
+  const setup = () => {
+    const service = new MailService(new AccountStore(join(dir, "accounts.json")), {}, async () => undefined, {} as Categorizer);
+    const attachment = vi.fn(async () => file);
+    vi.spyOn(service as unknown as { providerForId: () => unknown }, "providerForId").mockReturnValue({ attachment });
+    return { service, attachment };
+  };
+
+  it("shares only overlapping reads of the same message and part", async () => {
+    const { service, attachment } = setup();
+    const other = makeMessageId({ accountId: "a", folder: "inbox", nativeId: "8" });
+    const requests = [
+      service.attachment(id, "2"),
+      service.attachment(id, "2"),
+      service.attachment(id, "3"),
+      service.attachment(other, "2"),
+    ];
+    expect(await Promise.all(requests)).toEqual([file, file, file, file]);
+    expect(attachment).toHaveBeenCalledTimes(3);
+    await service.attachment(id, "2");
+    expect(attachment).toHaveBeenCalledTimes(4);
+  });
+
+  it("allows a fresh download after a shared transfer fails", async () => {
+    const { service, attachment } = setup();
+    attachment.mockRejectedValueOnce(new Error("offline"));
+    const results = await Promise.allSettled([service.attachment(id, "2"), service.attachment(id, "2")]);
+    expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    expect(await service.attachment(id, "2")).toBe(file);
+    expect(attachment).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("MailService.get", () => {
   it("gives an opened message its category, which a provider cannot know", async () => {
     // A provider always answers `categoryId: null`; the answer is the stored one.

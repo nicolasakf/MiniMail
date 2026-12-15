@@ -41,8 +41,9 @@ describe("canOpenDirectly", () => {
 describe("AttachmentFiles", () => {
   const roots: string[] = [];
   const setup = () => {
-    const tempRoot = join(mkdtempSync(join(tmpdir(), "minimail-test-")), "opened");
-    roots.push(tempRoot);
+    const root = mkdtempSync(join(tmpdir(), "minimail-test-"));
+    const tempRoot = join(root, "opened");
+    roots.push(root);
     const deps = {
       tempRoot,
       openPath: vi.fn(async (_path: string) => ""),
@@ -50,7 +51,7 @@ describe("AttachmentFiles", () => {
       chooseSavePath: vi.fn(async (): Promise<string | null> => null),
       quarantine: vi.fn(async (_path: string) => undefined),
     };
-    return { files: new AttachmentFiles(deps), deps, tempRoot };
+    return { files: new AttachmentFiles(deps), deps, tempRoot, target: join(root, "out.pdf") };
   };
   const file = (filename: string) => ({ filename, contentType: "x/y", data: Buffer.from("hello") });
 
@@ -80,14 +81,35 @@ describe("AttachmentFiles", () => {
     await expect(files.open(file("a.pdf"))).rejects.toThrow('Could not open "a.pdf": no app');
   });
 
-  it("saves where the user chooses, and does nothing on cancel", async () => {
-    const { files, deps, tempRoot } = setup();
-    expect(await files.save(file("a.pdf"))).toBe(false);
-    const target = join(mkdtempSync(join(tmpdir(), "minimail-save-")), "out.pdf");
+  it("shows Save As immediately and writes only after the file arrives", async () => {
+    const { files, deps, tempRoot, target } = setup();
     deps.chooseSavePath.mockResolvedValueOnce(target);
-    expect(await files.save(file("a.pdf"))).toBe(true);
+    let finish!: (value: ReturnType<typeof file>) => void;
+    const saving = files.save("../a.pdf", new Promise((resolve) => { finish = resolve; }));
+    expect(deps.chooseSavePath).toHaveBeenCalledWith("a.pdf");
+    expect(existsSync(target)).toBe(false);
+    finish(file("a.pdf"));
+    expect(await saving).toBe(true);
     expect(readFileSync(target, "utf8")).toBe("hello");
+    expect(deps.quarantine).toHaveBeenCalledWith(target);
     expect(existsSync(tempRoot)).toBe(false);
+  });
+
+  it("cancels without waiting for the download and handles a late failure", async () => {
+    const { files, deps } = setup();
+    let fail!: (error: Error) => void;
+    const saving = files.save("a.pdf", new Promise((_, reject) => { fail = reject; }));
+    expect(await saving).toBe(false);
+    fail(new Error("offline"));
+    expect(deps.quarantine).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed download without overwriting the chosen file", async () => {
+    const { files, deps, target } = setup();
+    deps.chooseSavePath.mockResolvedValue(target);
+    await files.save("a.pdf", Promise.resolve(file("a.pdf")));
+    await expect(files.save("b.pdf", Promise.reject(new Error("offline")))).rejects.toThrow("offline");
+    expect(readFileSync(target, "utf8")).toBe("hello");
   });
 
   it("removes what it left behind", async () => {

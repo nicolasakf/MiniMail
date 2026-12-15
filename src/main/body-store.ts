@@ -230,6 +230,8 @@ export class BodyStore {
   forAccount(accountId: string): BodyView {
     return {
       get: (folder, nativeId, scope) => (kept(folder) ? this.get(accountId, place(folder), nativeId, scope) : undefined),
+      attachmentInfo: (folder, nativeId, attachmentId) =>
+        kept(folder) ? this.peek(accountId, place(folder), nativeId, true)?.attachments.find((item) => item.id === attachmentId) : undefined,
       missing: (folder, nativeIds, scope) => (kept(folder) ? this.missing(accountId, place(folder), nativeIds, scope) : [...nativeIds]),
       put: (folder, nativeId, scope, body, rank) => {
         if (kept(folder)) this.put(accountId, place(folder), nativeId, scope, body, rank);

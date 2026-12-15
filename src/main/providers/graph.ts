@@ -977,11 +977,19 @@ export class GraphProvider implements MailProvider {
     }
   }
 
-  async attachment(_folder: MailFolder, nativeId: string, attachmentId: string): Promise<AttachmentFile> {
-    const raw = await this.request(
-      "GET",
-      `/me/messages/${encodeURIComponent(nativeId)}/attachments/${encodeURIComponent(attachmentId)}`,
-    );
+  async attachment(folder: MailFolder, nativeId: string, attachmentId: string): Promise<AttachmentFile> {
+    const path = `/me/messages/${encodeURIComponent(nativeId)}/attachments/${encodeURIComponent(attachmentId)}`;
+    // The saved message already names the file. $value avoids transferring and parsing a base64 JSON string.
+    // Outlook items (messages, events and contacts) can return a MIME representation instead of a file.
+    const info = this.bodies?.attachmentInfo?.(folder, nativeId, attachmentId);
+    if (info && info.size > 0 && !/^(message\/|text\/(calendar|x-vcard|vcard))/i.test(info.contentType)) {
+      const bytes = await this.request("GET", `${path}/$value`);
+      if (Buffer.isBuffer(bytes) && bytes.length === info.size) {
+        return { filename: info.filename, contentType: info.contentType, data: bytes };
+      }
+      // A different length can mean a MIME wrapper. Fall back to Graph's explicit file content.
+    }
+    const raw = await this.request("GET", path);
     const file = attachmentFileSchema.parse(raw);
     if (!file.contentBytes) throw new Error("This kind of attachment cannot be downloaded.");
     return {
@@ -1314,11 +1322,14 @@ export class GraphProvider implements MailProvider {
     const started = Date.now();
     try {
       for (let attempt = 0; ; attempt += 1) {
-        const { response, text } = await this.throughDrops(method, path, async () => {
+        const { response, text, bytes } = await this.throughDrops(method, path, async () => {
           const token = await this.getAccessToken();
           // Only the call itself holds a place at the gate, not the wait before it is tried again.
           return this.gate.run(lane, () => this.exchange(method, path, body, extraHeaders, token));
         });
+        if (bytes) return bytes;
+        // Graph does not support $value for reference attachments. Let the usual metadata request handle them.
+        if (response.status === 405 && path.endsWith("/$value")) return undefined;
         // A throttled call was not carried out, so any method can go again; a failing server may
         // have carried it out, so only reads are repeated. Graph answers a transient backend fault
         // with a bare 500 `UnknownError`, so that is retried like a 502/503/504.
@@ -1386,7 +1397,7 @@ export class GraphProvider implements MailProvider {
     body: unknown,
     extraHeaders: Record<string, string>,
     token: string,
-  ): Promise<{ response: Response; text: string }> {
+  ): Promise<{ response: Response; text: string; bytes?: Buffer }> {
     const response = await fetch(`${GRAPH}${path}`, {
       method,
       headers: {
@@ -1397,6 +1408,9 @@ export class GraphProvider implements MailProvider {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
+    if (response.ok && path.endsWith("/$value")) {
+      return { response, text: "", bytes: Buffer.from(await response.arrayBuffer()) };
+    }
     return { response, text: await response.text() };
   }
 
