@@ -1206,7 +1206,7 @@ export function createDemoApi(): MiniMailApi {
   const manualCategories = new Map<string, string | null>();
   const trustedSenders = new Set<string>();
   // Like everything else in the demo, drafts and the saved view and filters last until the page is reloaded.
-  let demoLibrary: Awaited<ReturnType<MiniMailApi["composeLibrary"]["get"]>> = { signatures: [] };
+  let demoLibrary: Awaited<ReturnType<MiniMailApi["composeLibrary"]["get"]>> = { signatures: [], defaults: {}, addTo: { replies: false, forwards: false } };
   let demoDrafts: SavedDraft[] = [];
   let demoNotifications: NotificationSettings = structuredClone(DEFAULT_NOTIFICATION_SETTINGS);
   let demoOffline: OfflineSettings = { ...DEFAULT_OFFLINE_SETTINGS };

@@ -6,7 +6,7 @@ import type { PriorityKind } from "@shared/priority";
 import { notificationChanges, notificationsAfter, notificationValues, shortcutsAfter } from "@shared/cli-settings";
 import { groupThreads } from "@shared/threads";
 import { draftCarriesCode } from "@shared/verification-code";
-import type { Account, Category, DraftAttachment, MailAction, MessageSummary, SaveCategoriesOptions, SavedDraft } from "@shared/types";
+import type { Account, Category, ComposeMode, DraftAttachment, MailAction, MessageSummary, SaveCategoriesOptions, SavedDraft } from "@shared/types";
 
 import type { ActResult } from "@/hooks/use-mailbox";
 import { getBlockList } from "@/lib/blocklist";
@@ -51,6 +51,13 @@ export interface PageDeps {
   unsubscribe: (rows: readonly MessageSummary[]) => Promise<UnsubscribeOutcome>;
   /** The connected accounts, for the composer's own rules about who a reply goes to. */
   accounts: () => Account[];
+  /** The text with the account's default signature under it, where Settings add it to this kind of message (see `signedBody`); null when none goes there. */
+  signedBody: (
+    accountId: string,
+    mode: ComposeMode,
+    written: string,
+    options?: { below?: string; keepFrom?: string },
+  ) => Promise<{ body: string; bodyHtml: string } | null>;
   /** Downloads one file of a message, for a forward that includes them. */
   attachmentContent: (messageId: string, attachmentId: string) => Promise<DraftAttachment>;
   /** The drafts kept on this computer. `save` and `remove` reject when the file could not be written. */
@@ -212,6 +219,9 @@ async function draftFromCompose(compose: DraftCompose, deps: PageDeps): Promise<
   const problem = attachmentProblem(files);
   if (problem) throw new Error(problem);
   const written = compose.body ?? "";
+  // The default signature goes in as in the composer; a plain-text forward keeps its original under it.
+  const plainForward = seed.mode === "forward" && !seed.forwarded;
+  const signed = await deps.signedBody(seed.accountId, seed.mode, written, { below: plainForward ? seed.body : "" });
   return {
     id: deps.drafts.newId(),
     savedAt: new Date().toISOString(),
@@ -225,6 +235,7 @@ async function draftFromCompose(compose: DraftCompose, deps: PageDeps): Promise<
     subject: compose.subject ?? seed.subject,
     // A plain-text forward carries the original in the body; an HTML one and a reply's quote are kept apart, as in the composer.
     body: compose.mode === "forward" ? `${written}${seed.body}` : written,
+    ...signed,
     ...(files.length > 0 ? { attachments: files } : {}),
     ...(seed.quoted ? { quoted: seed.quoted } : {}),
     ...(seed.forwarded ? { forwarded: seed.forwarded } : {}),
@@ -307,7 +318,13 @@ async function draft(request: Extract<PageRequest, { kind: "draft" }>, deps: Pag
     } });
     return { outcome: "applied", count: 1, ref, draft: draftInfo(previous) };
   }
-  const next = changedDraft(previous, request.changes);
+  let next = changedDraft(previous, request.changes);
+  if (request.changes.body !== undefined) {
+    // A signature the draft held stays under the new text.
+    const at = previous.body.indexOf(FORWARD_MARKER);
+    const below = previous.mode === "forward" && !previous.forwarded && at >= 0 ? previous.body.slice(at) : "";
+    next = { ...next, ...(await deps.signedBody(previous.accountId, previous.mode, request.changes.body, { below, keepFrom: previous.body })) };
+  }
   await deps.drafts.save(next, request.expected);
   const context = draftCarriesCode(next) ? undefined : next.subject || "(no subject)";
   recordAction("drafts", "Changed a draft via CLI", "", { context, ref, accountId: next.accountId });

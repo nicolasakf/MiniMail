@@ -75,13 +75,15 @@ interface SessionOptions {
   onSending?: () => void;
   /** An immediate send that started with `onSending` failed; the message is what the composer shows. */
   onSendFailed?: (message: string) => void;
+  /** Whether the body holds only what the composer put there itself (the default signature). */
+  isBlankBody?: () => boolean;
 }
 
 /**
  * Everything the composer holds and does, apart from how it looks: the fields, the draft that
  * Esc keeps, sending (now or later), moving into its own window, and closing.
  */
-export function useComposerSession({ seed, accounts, onClose, onSending, onSendFailed }: SessionOptions) {
+export function useComposerSession({ seed, accounts, onClose, onSending, onSendFailed, isBlankBody }: SessionOptions) {
   const [accountId, setAccountId] = useState(seed.accountId || accounts[0]?.id || "");
   const [to, setTo] = useState<Contact[]>(seed.to);
   const [cc, setCc] = useState<Contact[]>(seed.cc);
@@ -101,9 +103,9 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
   /** The error of the last send that failed; while the composer still shows it, the minimized pill is red. */
   const [failedSend, setFailedSend] = useState<string | null>(null);
   // Read when a send ends, long after the render that started it.
-  const hooks = useRef({ onSending, onSendFailed });
+  const hooks = useRef({ onSending, onSendFailed, isBlankBody });
   useLayoutEffect(() => {
-    hooks.current = { onSending, onSendFailed };
+    hooks.current = { onSending, onSendFailed, isBlankBody };
   });
 
   /** The body lives in the editor; it is read here only when something needs it, never per keystroke. */
@@ -123,6 +125,19 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     () => (bodyHtml.current === undefined ? seed.body : plainBody(bodyHtml.current)),
     [seed.body],
   );
+
+  /** The body as it now stands is what the form opened with: the composer put something in it by itself. */
+  const acceptBody = useCallback(() => {
+    if (opened.current) opened.current = { ...opened.current, bodyHtml: bodyHtml.current };
+  }, []);
+
+  /** Whether there is something the person wrote or chose, so it is worth keeping as a draft. */
+  const worthKeeping = useCallback(() => {
+    const fields = readFields();
+    return hooks.current.isBlankBody?.()
+      ? hasContent({ ...fields, bodyHtml: undefined }, "")
+      : hasContent(fields, readBodyText());
+  }, [readBodyText, readFields]);
 
   /** What the form held when it opened, so closing an untouched form keeps nothing. */
   const opened = useRef<ComposerFields | null>(null);
@@ -189,9 +204,8 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     }
     if (!enter("saving")) return;
     if (!saveFailed.current && isChanged()) {
-      const fields = readFields();
       try {
-        if (hasContent(fields, readBodyText())) {
+        if (worthKeeping()) {
           const saved = record();
           await withTimeout(saveDraft(saved), SAVE_TIMEOUT_MS, "Saving took too long.");
           showDraftSavedToast(saved.id);
@@ -209,7 +223,7 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
       }
     }
     await finish();
-  }, [enter, finish, isChanged, leave, readBodyText, readFields, record, seed.serverMessageId]);
+  }, [enter, finish, isChanged, leave, record, seed.serverMessageId, worthKeeping]);
 
   /** Closes and forgets the draft. */
   const discard = useCallback(async () => {
@@ -285,9 +299,8 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     if (!enter("detaching")) return;
     setError(null);
     try {
-      const fields = readFields();
       const saved = record();
-      if (isChanged() && hasContent(fields, saved.body)) {
+      if (isChanged() && worthKeeping()) {
         await withTimeout(saveDraft(saved), SAVE_TIMEOUT_MS, "Saving took too long.");
       }
       await withTimeout(api.composerWindow.open(saved), WINDOW_TIMEOUT_MS, "The new window did not open.");
@@ -299,7 +312,7 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     }
     finished.current = true;
     await finish();
-  }, [enter, finish, isChanged, leave, readFields, record]);
+  }, [enter, finish, isChanged, leave, record, worthKeeping]);
 
   const addFiles = useCallback(
     async (files: File[]) => {
@@ -332,6 +345,7 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     fields: { accountId, to, cc, bcc, toText, ccText, bccText, showCc, showBcc, subject, sendAt, quoted, forwarded, attachments },
     set: { setAccountId, setTo, setCc, setBcc, setToText, setCcText, setBccText, setShowCc, setShowBcc, setSubject, setSendAt, setQuoted, setForwarded },
     bodyHtml,
+    acceptBody,
     error,
     setError,
     phase,
@@ -345,7 +359,7 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     detach,
     addFiles,
     removeAttachment,
-    hasContent: () => hasContent(readFields(), readBodyText()),
+    hasContent: worthKeeping,
   };
 }
 

@@ -112,6 +112,7 @@ function syntheticMailbox() {
     links: { notifySettings: () => DEFAULT_NOTIFICATION_SETTINGS, updateNotify: unexpected, changed: noop },
     unsubscribe: unexpected,
     accounts: () => [account],
+    signedBody: async () => null,
     attachmentContent: unexpected,
     drafts: { list: () => [], save: unexpected, remove: unexpected, trashServer: unexpected, newId: unexpected },
   };

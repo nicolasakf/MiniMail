@@ -82,6 +82,7 @@ import { SHOWN_FOLDERS, searchLookupsFor, useMailbox } from "@/hooks/use-mailbox
 import { api } from "@/lib/api";
 import { effectiveCategoryLayout, setAppearance, useAppearance } from "@/lib/appearance";
 import { newMessageSeed, type ComposeSeed } from "@/lib/compose";
+import { signedBody } from "@/lib/signatures";
 import { conversationRequest, hostOf, minimizeOthers, popIn, popOut, popOutAway, repliesIn, setMinimized, showExisting, type ComposeOptions } from "@/lib/composer-host";
 import { refreshContacts } from "@/lib/contact-cache";
 import { deleteDraft, listDrafts, newDraftId, removeDraft, removeServerDraft, saveDraft, seedFromDraft, seedFromServerDraft, useDrafts } from "@/lib/drafts";
@@ -1244,6 +1245,7 @@ export function MailApp() {
     withdraw: takeBackRequest,
     unsubscribe: (rows) => unsubscribeForCli(rows, unsubscribedLists, { unsubscribe: api.mail.unsubscribe, remember: recordUnsubscribed }),
     accounts: () => accounts,
+    signedBody,
     attachmentContent: api.mail.attachmentContent,
     drafts: {
       list: api.drafts.list,

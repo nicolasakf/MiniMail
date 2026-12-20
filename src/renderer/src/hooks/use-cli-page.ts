@@ -30,6 +30,7 @@ export function useCliPage(deps: PageDeps): void {
       withdraw: (askId, reason) => latest.current.withdraw(askId, reason),
       unsubscribe: (rows) => latest.current.unsubscribe(rows),
       accounts: () => latest.current.accounts(),
+      signedBody: (...args) => latest.current.signedBody(...args),
       attachmentContent: (messageId, attachmentId) => latest.current.attachmentContent(messageId, attachmentId),
       drafts: {
         list: () => latest.current.drafts.list(),

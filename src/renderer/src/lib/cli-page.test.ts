@@ -74,6 +74,9 @@ let count = 1;
 let settle: "applied" | "failed" | "undone" | "timeout" = "applied";
 const settleWaits: number[] = [];
 
+/** What `signedBody` answers; no account has a default signature unless a test says so. */
+let signed: import("./cli-page").PageDeps["signedBody"] = async () => null;
+
 function deps(): import("./cli-page").PageDeps {
   return {
     perform: (action, ids) => {
@@ -109,6 +112,7 @@ function deps(): import("./cli-page").PageDeps {
     withdraw: vi.fn(),
     unsubscribe: async (rows) => unsubscribed(rows.length),
     accounts: () => [{ id: "a", provider: "imap", email: "me@example.com", displayName: "Me" } as unknown as Account],
+    signedBody: async (...args) => signed(...args),
     attachmentContent: async (_messageId, id) => ({ filename: "a.pdf", contentType: "application/pdf", contentBase64: btoa(id) }),
     drafts: {
       list: () => stored,
@@ -562,6 +566,41 @@ describe("drafts", () => {
     );
     await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, changes: { body: "changed" } }, deps());
     expect(stored[0]).toMatchObject({ subject: "Keep", body: "changed", to: [{ name: "", email: "anna@example.com" }] });
+  });
+
+  it("puts the signature the settings give under a message and under its new text", async () => {
+    const asked: unknown[][] = [];
+    signed = async (accountId, mode, written, options) => {
+      asked.push([accountId, mode, written, options]);
+      return { body: `${written}\n\nAna`, bodyHtml: `<p>${written}</p><p></p><p>Ana</p>` };
+    };
+    const made = await page.handlePageRequest({ kind: "draft", op: "create", compose: { mode: "new", accountId: "a", body: "Hi" } }, deps());
+    expect(stored[0]).toMatchObject({ body: "Hi\n\nAna", bodyHtml: "<p>Hi</p><p></p><p>Ana</p>" });
+    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, changes: { body: "Hello" } }, deps());
+    expect(stored[0]).toMatchObject({ body: "Hello\n\nAna", bodyHtml: "<p>Hello</p><p></p><p>Ana</p>" });
+    await page.handlePageRequest({ kind: "draft", op: "create", compose: { mode: "reply", accountId: "a", original: original(), body: "ok" } }, deps());
+    expect(stored.find((draft) => draft.mode === "reply")).toMatchObject({ body: "ok\n\nAna", quoted: expect.stringContaining("wrote:") });
+    expect(asked).toEqual([
+      ["a", "new", "Hi", { below: "" }],
+      ["a", "new", "Hello", { below: "", keepFrom: "Hi\n\nAna" }],
+      ["a", "reply", "ok", { below: "" }],
+    ]);
+    signed = async () => null;
+  });
+
+  it("keeps the original of a plain-text forward under the signature", async () => {
+    const asked: unknown[][] = [];
+    signed = async (accountId, mode, written, options) => {
+      asked.push([mode, written, options?.below?.startsWith("\n\n---------- Forwarded message")]);
+      return { body: `${written}|signed`, bodyHtml: "<p>signed</p>" };
+    };
+    const made = await page.handlePageRequest(
+      { kind: "draft", op: "create", compose: { mode: "forward", accountId: "a", original: original(), to: [{ name: "", email: "dee@example.com" }], body: "FYI" } },
+      deps(),
+    );
+    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, changes: { body: "Please read" } }, deps());
+    expect(asked).toEqual([["forward", "FYI", true], ["forward", "Please read", false]]);
+    signed = async () => null;
   });
 
   it("keeps the forwarded original when the body of a plain-text forward is edited", async () => {

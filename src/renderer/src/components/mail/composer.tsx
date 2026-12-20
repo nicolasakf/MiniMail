@@ -23,6 +23,7 @@ import { useComposerHost } from "./use-composer-host";
 import { ResizeHandles } from "./composer-resize";
 import { AttachmentList, DropOverlay, ErrorNotice, ForwardedOriginal, MinimizedPill, QuotedText, ScheduleNotice, SendButton } from "./composer-parts";
 import { useComposerSession } from "./composer-session";
+import { useDefaultSignature } from "./use-default-signature";
 import { ToolButton } from "./composer-ui";
 import { RichEditor } from "./rich-editor";
 
@@ -89,6 +90,7 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     accounts,
     onClose,
     onSending: detached ? undefined : () => onMinimizedChange?.(true),
+    isBlankBody: () => defaultSignature.isBlank(),
     onSendFailed: (message) => {
       if (!minimized) return;
       dismissFailToast();
@@ -133,7 +135,8 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
-  const signatures = useSignatureLibrary(fields.accountId, setError);
+  const signatures = useSignatureLibrary(setError);
+  const defaultSignature = useDefaultSignature({ editorRef: editor, library: signatures.library, accountId: fields.accountId, seed, onPlaced: session.acceptBody });
 
   // Suggested text after the cursor. Each composer is one session, so its newest request replaces its older one.
   const completionSettings = useCompletionSettings();
@@ -196,15 +199,20 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     if (wasMinimized.current && !minimized) {
       requestAnimationFrame(() => {
         if (fields.to.length === 0) panel.current?.querySelector<HTMLInputElement>('input[aria-label="To"]')?.focus();
-        else editor.current?.commands.focus("end");
+        // In a new message the end is under the signature, so the caret stays where it was.
+        else editor.current?.commands.focus(seed.mode === "new" ? null : "end");
       });
     }
     wasMinimized.current = minimized;
-  }, [fields.to.length, minimized]);
+  }, [fields.to.length, minimized, seed.mode]);
 
   const insertSignature = (html: string) => {
     const current = editor.current;
     if (!current) return;
+    if (defaultSignature.replaceWith(html)) {
+      current.commands.focus();
+      return;
+    }
     const content = cleanEditorHtml(html, true);
     if (current.isEmpty) current.chain().focus().insertContent(content).run();
     else current.chain().focus("end").insertContentAt(current.state.doc.content.size, `<p></p>${content}`).run();

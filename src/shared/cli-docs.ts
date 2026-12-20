@@ -513,7 +513,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
       ["echo \"Hello\" | minimail draft new --to anna@example.com --subject Hi --body -", "Body from standard input."],
     ],
     answer: "{ done, draft, note, ref, undo }. `draft.id` is what `draft edit`, `draft delete` and `send` take.",
-    notes: ["Use draft list to find saved drafts, or list drafts for drafts on the server.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: ["The account's default signature, if it has one, is added under the text.", "Use draft list to find saved drafts, or list drafts for drafts on the server.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft reply": {
     about: "Starts a reply to the sender of a message, with the original quoted below. Nothing is sent.",
@@ -526,7 +526,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     },
     examples: [["minimail draft reply '3f2|inbox|1042' --body \"Thanks, Friday works.\"", "Reply to the sender."]],
     answer: "{ done, draft, note, ref, undo }. `draft.id` is what `draft edit`, `draft delete` and `send` take.",
-    notes: ["A message with a sign-in code cannot be replied to from the CLI.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: ["A message with a sign-in code cannot be replied to from the CLI.", "The account's default signature is added under the text when Settings, Signatures add it to replies.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft reply-all": {
     about: "Starts a reply to everyone on a message, with the original quoted below. Nothing is sent.",
@@ -539,7 +539,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     },
     examples: [["minimail draft reply-all '3f2|inbox|1042' --body \"Count me in.\"", "Reply to everyone."]],
     answer: "{ done, draft, note, ref, undo }. `draft.id` is what `draft edit`, `draft delete` and `send` take.",
-    notes: ["A message with a sign-in code cannot be replied to from the CLI.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: ["A message with a sign-in code cannot be replied to from the CLI.", "The account's default signature is added under the text when Settings, Signatures add it to replies.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft forward": {
     about: "Starts a forward of a message, with the original below what you write. Nothing is sent.",
@@ -554,7 +554,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     },
     examples: [["minimail draft forward '3f2|inbox|1042' --to bob@example.com --body \"FYI\"", "Forward to one person."]],
     answer: "{ done, draft, note, ref, undo }. `draft.id` is what `draft edit`, `draft delete` and `send` take.",
-    notes: ["A message with a sign-in code cannot be forwarded from the CLI.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: ["A message with a sign-in code cannot be forwarded from the CLI.", "The account's default signature is added under the text when Settings, Signatures add it to forwards.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft edit": {
     about: "Changes an existing draft. What you give replaces what was there; files are added to the ones already attached.",
@@ -569,7 +569,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     },
     examples: [["minimail draft edit d-12 --subject \"Lunch on Friday?\"", "Change only the subject."]],
     answer: "{ done, draft, note, ref, undo }.",
-    notes: ["Give at least one option.", "An edited server draft is saved in MiniMail.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: ["Give at least one option.", "A draft that holds its default signature keeps it under a replaced text.", "An edited server draft is saved in MiniMail.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft delete": {
     about: "Deletes a saved draft or moves a server draft to Trash.",

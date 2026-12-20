@@ -589,6 +589,17 @@ pane), open the composer as one more card at the end of that conversation instea
   needs (the conversation scrolls, `scrollToCenter` puts it in the middle of the screen when it appears, or its top when it is taller than the screen, and measures again 250 and 600 ms later until the reader scrolls or types; the editor's autofocus never scrolls to the caret, which had moved the view to the bottom edge of the card) and never shows the resize
   handles or the move-to-the-left button.
 
+## Default signature
+
+Signatures belong to no account: one library, any account can use any of them. Each account can have one default
+(`defaults` in `compose-library.json`, version 4; `shared/compose-library.ts`), chosen in Settings, Signatures, under the list
+where they are written. A **new message** always starts with it; a **reply** or a **forward**
+only where the two switches on that page say so (`addTo`, off by default; `signatureFor`). A continued draft is never given one
+(`use-default-signature.ts`; `minimail draft new|reply|reply-all|forward` do the same through `signedBody` in `lib/signatures.ts`).
+It goes above the quote of a reply and above the original of a forward. While it stands untouched (`lib/signature-block.ts`),
+changing From swaps it, picking another signature replaces it, and a message holding only it is not kept as a draft. Composers and Settings share one copy
+(`useComposeLibrary`); save a change through its `write`, which applies it to what is on disk.
+
 ## Undo
 
 Every user action that can be taken back is on the undo stack (`src/renderer/src/lib/undo-stack.ts`):

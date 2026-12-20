@@ -161,6 +161,13 @@ function closeSlashMenu(editor: Editor): void {
   editor.view.dispatch(editor.state.tr.setMeta(key, { dismiss: true }).setMeta("addToHistory", false));
 }
 
+/** Closes the menu if it is showing, for a host that gets Esc before the editor does. */
+export function dismissSlashMenu(editor: Editor): boolean {
+  if (!slashMenuAt(editor.state, slashExtras(editor))) return false;
+  closeSlashMenu(editor);
+  return true;
+}
+
 /** A chain that has removed the "/query" text and left the cursor where it was; null when the menu is not open. */
 export function slashChain(editor: Editor): ReturnType<Editor["chain"]> | null {
   const menu = slashMenuAt(editor.state, slashExtras(editor));

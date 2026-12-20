@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 import type { Editor } from "@tiptap/core";
 import { ArrowLeft, Code2, Pencil, PenLine, Plus, Trash2 } from "lucide-react";
 
-import type { ComposeLibrary } from "@shared/compose-library";
+import { withDefaultSignature, withSignature, withSignatureUse, withoutSignature, type Signature } from "@shared/compose-library";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -16,14 +16,15 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { api } from "@/lib/api";
 import { cleanEditorHtml } from "@/lib/rich-compose";
+import { useComposeLibrary } from "@/lib/signatures";
+import { dismissSlashMenu } from "@/lib/slash-plugin";
+import { cn } from "@/lib/utils";
 
 import { ToolButton } from "./composer-ui";
 import { RichEditor } from "./rich-editor";
-import { noteShownError } from "@/lib/events";
 
-export type Signature = ComposeLibrary["signatures"][number];
+export type { Signature };
 
 /** A signature being written: no id yet for a new one. */
 export interface SignatureDraft {
@@ -38,73 +39,49 @@ const MAX_HTML = 100_000;
 /** What is left of a body once tags and blanks are gone; a picture still counts as something. */
 const visibleContent = (html: string) => html.replace(/<(?!img\b)[^>]*>|&nbsp;|\s/gi, "");
 
-/** The signatures kept on this computer (encrypted, with the drafts) and the account's share of them. */
-export function useSignatureLibrary(accountId: string, onError: (message: string) => void) {
-  const [library, setLibrary] = useState<ComposeLibrary | null>(null);
-  const [busy, setBusy] = useState(false);
-  const report = useRef(onError);
-  useEffect(() => {
-    report.current = onError;
-  });
-
-  useEffect(() => {
-    let live = true;
-    api.composeLibrary.get().then(
-      (value) => {
-        if (live) setLibrary(value);
-      },
-      (reason: unknown) => {
-        if (live) report.current(`Could not load signatures: ${String(reason)}`);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
-
-  const write = useCallback(async (next: ComposeLibrary): Promise<boolean> => {
-    setBusy(true);
-    try {
-      setLibrary(await api.composeLibrary.set(next));
-      report.current("");
-      return true;
-    } catch (reason) {
-      report.current(reason instanceof Error ? reason.message : String(reason));
-      noteShownError("Could not save signatures and templates", reason);
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+/** The signatures kept on this computer (encrypted, with the drafts) and which one each account starts with. */
+export function useSignatureLibrary(onError: (message: string) => void) {
+  const { library, busy, write } = useComposeLibrary(onError);
 
   const save = useCallback(
     async (draft: SignatureDraft): Promise<boolean> => {
-      if (!library || !accountId || busy) return false;
+      if (!library || busy) return false;
       if (!draft.id && library.signatures.length >= MAX_SIGNATURES) {
-        report.current(`Keep up to ${MAX_SIGNATURES} signatures.`);
+        onError(`Keep up to ${MAX_SIGNATURES} signatures.`);
         return false;
       }
-      const signatures = draft.id
-        ? library.signatures.map((item) => (item.id === draft.id ? { ...item, name: draft.name, html: draft.html } : item))
-        : [...library.signatures, { id: crypto.randomUUID(), name: draft.name, accountId, html: draft.html }];
-      return write({ signatures });
+      const signature = { id: draft.id ?? crypto.randomUUID(), name: draft.name, html: draft.html };
+      return write((now) => withSignature(now, signature));
     },
-    [accountId, busy, library, write],
+    [busy, library, onError, write],
   );
 
   const remove = useCallback(
     async (id: string) => {
-      if (library && !busy) await write({ signatures: library.signatures.filter((item) => item.id !== id) });
+      if (library && !busy) await write((now) => withoutSignature(now, id));
     },
     [busy, library, write],
   );
 
+  const setDefault = useCallback(
+    (accountId: string, id: string | null) => write((now) => withDefaultSignature(now, accountId, id)),
+    [write],
+  );
+
+  const setUse = useCallback(
+    (kind: "replies" | "forwards", on: boolean) => write((now) => withSignatureUse(now, kind, on)),
+    [write],
+  );
+
   return {
     loaded: library !== null,
+    library,
     busy,
-    signatures: library?.signatures.filter((item) => item.accountId === accountId) ?? [],
+    signatures: library?.signatures ?? [],
     save,
     remove,
+    setDefault,
+    setUse,
   };
 }
 
@@ -181,11 +158,15 @@ export function SignatureMenu({ library, disabled, onInsert, onEdit }: {
  * a second modal on top of the composer is what used to leave the page unclickable. Every saved
  * body goes through the same sanitizer as the composer's, so what is stored is what can be sent.
  */
-export function SignatureSheet({ draft, busy, onCancel, onSave }: {
+export function SignatureSheet({ draft, busy, onCancel, onSave, className = "absolute inset-x-0 bottom-0 top-12 z-30 bg-background", escapeRef }: {
   draft: SignatureDraft;
   busy: boolean;
   onCancel: () => void;
   onSave: (draft: SignatureDraft) => void;
+  /** Where the sheet sits; by default over the composer, under its title bar. */
+  className?: string;
+  /** For a host that takes Esc before the sheet sees it (a dialog): filled with what Esc does here. */
+  escapeRef?: RefObject<(() => void) | null>;
 }) {
   const editor = useRef<Editor | null>(null);
   const overlay = useRef<HTMLDivElement>(null);
@@ -196,6 +177,21 @@ export function SignatureSheet({ draft, busy, onCancel, onSave }: {
   const [source, setSource] = useState(false);
   const [sourceText, setSourceText] = useState("");
   const [error, setError] = useState("");
+  const [opened] = useState(() => ({ name: draft.name, html }));
+
+  // Esc in a dialog closes a menu of the editor, or goes back while nothing was changed.
+  useEffect(() => {
+    if (!escapeRef) return;
+    escapeRef.current = () => {
+      if (editor.current && !source && dismissSlashMenu(editor.current)) return;
+      if (scroll.current?.querySelector("[data-editor-panel]")) return;
+      const untouched = name === opened.name && (source ? sourceText === opened.html : html === opened.html);
+      if (untouched) onCancel();
+    };
+    return () => {
+      escapeRef.current = null;
+    };
+  });
 
   const toggleSource = () => {
     if (source) {
@@ -222,7 +218,7 @@ export function SignatureSheet({ draft, busy, onCancel, onSave }: {
     <section
       role="region"
       aria-label={draft.id ? "Edit signature" : "New signature"}
-      className="absolute inset-x-0 bottom-0 top-12 z-30 flex flex-col bg-background"
+      className={cn("flex flex-col", className)}
       onKeyDown={(event) => {
         if (event.defaultPrevented) return;
         if (event.key === "Escape") {

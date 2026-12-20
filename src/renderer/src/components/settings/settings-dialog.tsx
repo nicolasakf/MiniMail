@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Bell, Keyboard, Palette, SlidersHorizontal, Sparkles, SquareTerminal, Tags, User, Users, type LucideIcon } from "lucide-react";
+import { Bell, Keyboard, Palette, PenLine, SlidersHorizontal, Sparkles, SquareTerminal, Tags, User, Users, type LucideIcon } from "lucide-react";
 
 import type { Account, AiStatus, Category, CategoryState } from "@shared/types";
 
@@ -17,13 +17,15 @@ import { AppearanceTab } from "./appearance-tab";
 import { NotificationsTab } from "./notifications-tab";
 import { SendersTab } from "./senders-tab";
 import { ShortcutsTab } from "./shortcuts-tab";
+import { SignaturesTab } from "./signatures-tab";
 
-export const SETTINGS_TABS = ["appearance", "accounts", "categories", "ai-features", "senders", "notifications", "shortcuts", "cli", "advanced"] as const;
+export const SETTINGS_TABS = ["appearance", "accounts", "signatures", "categories", "ai-features", "senders", "notifications", "shortcuts", "cli", "advanced"] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 const NAV: { id: SettingsTab; title: string; icon: LucideIcon }[] = [
   { id: "appearance", title: "Appearance", icon: Palette },
   { id: "accounts", title: "Accounts", icon: Users },
+  { id: "signatures", title: "Signatures", icon: PenLine },
   { id: "categories", title: "Categories", icon: Tags },
   { id: "ai-features", title: "AI Features", icon: Sparkles },
   { id: "senders", title: "Senders", icon: User },
@@ -99,6 +101,7 @@ export function SettingsDialog({
   /** Pages already opened stay mounted (hidden), so unsaved category edits survive a look at another page. */
   const [visited, setVisited] = useState<ReadonlySet<SettingsTab>>(() => new Set([initialTab]));
   const renaming = useRef(false);
+  const signatureEscape = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -129,6 +132,11 @@ export function SettingsDialog({
         onEscapeKeyDown={(event) => {
           // Escape while an account alias is being edited cancels the edit; the dialog stays open.
           if (renaming.current) event.preventDefault();
+          // While a signature is being written, Escape never closes the dialog over it.
+          if (tab === "signatures" && signatureEscape.current) {
+            event.preventDefault();
+            signatureEscape.current();
+          }
           // Escape in a box whose suggestions are open only closes them.
           const target = event.target;
           if (target instanceof HTMLElement && target.getAttribute("aria-expanded") === "true") event.preventDefault();
@@ -136,7 +144,7 @@ export function SettingsDialog({
       >
         <DialogHeader className="sr-only">
           <DialogTitle>Settings</DialogTitle>
-          <DialogDescription>Appearance, accounts, categories, AI features, senders, notifications, keyboard shortcuts, the command line for AI agents and advanced choices.</DialogDescription>
+          <DialogDescription>Appearance, accounts, signatures, categories, AI features, senders, notifications, keyboard shortcuts, the command line for AI agents and advanced choices.</DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-1 gap-3 p-3">
           <nav
@@ -169,6 +177,7 @@ export function SettingsDialog({
                 onRenamingChange={setRenaming}
               />,
             )}
+            {page("signatures", <SignaturesTab accounts={accounts} escapeRef={signatureEscape} />)}
             {page("categories", <CategoriesPanel categories={categories} ai={ai} onState={onCategoryState} />)}
             {page("ai-features", <AiFeaturesTab ai={ai} onState={onCategoryState} />)}
             {page("senders", <SendersTab accounts={accounts} />)}
