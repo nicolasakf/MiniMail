@@ -167,6 +167,7 @@ function syntheticMailbox() {
       carriesCode: async () => false,
       codeOf: async () => null,
       isPriority: () => false,
+      snoozedUntil: () => null,
       categories: () => [],
       contacts: async () => [],
       settings: unexpected,

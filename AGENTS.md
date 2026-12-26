@@ -16,7 +16,7 @@ Keep the same order, labels, icons and wording across the three. Where an action
 copying it (see `blockChoices` in `lib/blocklist.ts`). If an action cannot apply somewhere (for
 example Sent and Drafts), leave it out of all three the same way.
 
-Current order in the email view toolbar: Pin, read / unread, Category, Priority, Mute, Block, Unsubscribe, a divider,
+Current order in the email view toolbar: Pin, read / unread, Snooze, Category, Priority, Mute, Block, Unsubscribe, a divider,
 Inbox, Archive, Trash, Spam, Delete forever. (The bulk bar follows the same order, Priority included (`PrioritySelectionMenuButton`, `setPriority`), with a divider after the selection count and one before the moves;
 the selection count comes first there, and the context menu lists the everyday commands first, Unsubscribe right after Mute, then the
 discarding ones after a divider.) Unsubscribe is shown whenever at least one selected conversation
@@ -29,6 +29,10 @@ place asks first with the same card (`unsubscribeConfirm` in `lib/unsubscribe-co
 **Priority is the one filter command offered in Sent** (not Drafts): there it acts on the people the conversation was
 sent to (`threadContacts` and `blockTargets` fall back to the recipients when only the user wrote), in the toolbar, the
 context menu and the bulk bar alike. Mute, Block, Unsubscribe, Merge and Split stay out of Sent.
+
+**Snooze** is offered in the Inbox, the Archive and Sent (`canSnooze`), not in Drafts, Trash and Spam. Every place opens the
+same choices (`snoozeChoices` in `lib/snooze-times.ts`, with the times of Send later), and it also has a hover button on a
+row, after Pin. See "Snoozed conversations" below.
 
 **Merge** shows two or more conversations of one account as one (see "Merged conversations" below). It needs a
 selection, so it is offered where there is one: the bulk bar (after Unsubscribe, before the divider), the context menu of
@@ -137,6 +141,20 @@ first so nothing behind it reacts). Fixed keys (arrows, Enter, Esc, Tab,
 Delete, ⌘A, ⌘Z, ⌘G, ⌘↵) are listed by hand in `shortcuts-tab.tsx`. Only the changes from the defaults are saved
 (`UiPrefs.shortcuts`). Archive acts on one press; Trash and Spam ask for two (each of the three can be set either way).
 
+## Swiping back and forward
+
+Two fingers sideways go back and forward everywhere Back does (`SwipeArea` in `components/mail/swipe-area.tsx`, one around
+every page; `lib/swipe-navigation.ts` holds every rule and has the tests).
+
+- **Where a gesture starts and ends comes from the system**, not from pauses between wheel events: a wheel event does not
+  say whether the fingers are down, resting or gone (momentum). Main forwards Chromium's `gestureScrollBegin` and
+  `gestureScrollEnd` (`input-event`, `system.onScrollGesture`). So a swipe counts in the middle of the last scroll's
+  momentum, and a pull holds while the fingers rest. The pause (`IDLE_MS`) is only for a plain browser (the demo).
+- **Nothing heavy while it moves.** The pull writes one transform. On a change of page the compositor fades the old page
+  out while the new one is built and drawn for the first time, and only then does the new one move.
+- **A page that just appeared must not animate anything that repaints** (a mask, a shadow, a size): it lands in the
+  middle of the swipe. This is why the scroll fade eases only on a scroll (`data-fade-eased`).
+
 ## Settings text: say what it is, not why it matters
 
 Descriptions and info tooltips in the Settings dialog state **what** a setting is or does, and nothing else.
@@ -198,7 +216,7 @@ mail to the sorting model goes through `Categorizer`'s `ready` check.
 
 `minimail` (code in `src/main/cli/`) lets an AI agent on this computer use MiniMail, only as far as the person
 allowed in Settings, CLI. Commands, by group: Always (status, help, open, view, undo, outbox, jobs), Read (list, search, show, thread, attachment,
-refresh, wait, categories, contacts, lists, settings), Organize (pin, mark-read, category, priority, mute, block, merge, split, category definitions, `settings edit`,
+refresh, wait, categories, contacts, lists, settings), Organize (pin, mark-read, snooze, category, priority, mute, block, merge, split, category definitions, `settings edit`,
 the moves), Drafts (`draft new|reply|reply-all|forward|edit|delete|list`) and Ask first (`send`, `unsubscribe`, `invitation`, `code`, `delete`, `save-attachment`, `categories delete`).
 
 The CLI is meant to be as capable as the person, except for its own settings, and to **say what it cannot see** instead of
@@ -481,7 +499,7 @@ textures are made by `scripts/generate-grain.mjs` (`assets/grain-light.png`, `gr
   under a corner button, inset its track (`[&::-webkit-scrollbar-track]:mt-8` in the Settings dialog).
 - **Scroll fade:** the edges of every scrolling part fade out (a mask, about 20px, `--scroll-fade`) only while there is more
   to scroll to that way. `lib/scroll-fade.ts` finds parts by their `overflow-*-auto` class (or `.scroll-fade`) and sets
-  `data-fade="t b l r"`; `globals.css` draws it. A part where an edge must stay solid (the composer's text) has
+  `data-fade="t b l r"` (before the first paint; it eases only on a scroll); `globals.css` draws it. A part where an edge must stay solid (the composer's text) has
   `data-no-fade`. Do not add a gradient overlay of your own to a scroller. **A part that is itself a plate** (a menu, a
   suggestion list: it draws an outer shadow) never fades, found from its computed `box-shadow` (`drawsOuterShadow`): a mask clips
   everything outside the box, so it cut the shadow off and made some menus look flatter than the others. Keep the plate and
@@ -538,6 +556,28 @@ dropped the headers can arrive under another one, so the person can **merge** co
   `MAX_MERGE_AT_ONCE` conversations per request (a sanity limit on one request, not on how many a conversation holds).
 - **The links follow the server's thread id.** If a server hands out other ids, the link stops applying and the
   conversations show apart again; mail is never lost.
+
+## Snoozed conversations
+
+A snooze is a record beside the mail, never a change to it: nothing is moved, and the server is not told. Code:
+`shared/snooze.ts` (states and rules), `main/snoozes.ts` (the clock), `main/snooze-table.ts` (`snoozes` in `mail.sqlite`), and in the
+page `lib/snooze.ts` (the store and the actions), `lib/snooze-list.ts` (the sections), `components/mail/snooze-controls.tsx`.
+
+- **Three states:** `waiting`, `back` (its time came, not looked at) and `seen` (looked at; the bar stays and the list puts it
+  by its reminder's date). Then the record is removed. "Seen" is set when the person leaves the conversation, not when they
+  open it, so its row does not move while it is read.
+- **An answer ends it** in every state (a message dated after `newest`, not from an own address), except received mail that is
+  `back`: that one stays on top until opened. The person's own reply never ends it. Moving the conversation (archive, trash,
+  spam, delete) ends it, and the Undo of the move brings it back (`endSnoozesMoved`).
+- **Snoozing from Sent is the same feature** ("remind me if nobody replies", `awaiting`): what differs is that the reminder
+  waits for the network and lists the Inbox first, so an answer already on the server is known. An ordinary one goes off offline.
+- **`Snoozes.check`** runs on the app's timer and after every refresh; nothing goes off while the computer sleeps. Several due
+  at once are one notification. It notifies despite mutes and category filters; the account switch still counts.
+- **The list:** Back from snooze is the first section, above the categories, and is never hidden by the unread filter. Snoozed
+  is a folded heading after Pinned, in the Smart and List views. Neither shows in a search or an open category, where a clock marks the row.
+  Waiting conversations are left out of the lists, the priority chips and the Dock badge.
+- **Conversations are named by the main id** of a merge; the record keeps the id it was made with (`Snoozes.of`, `resolve`).
+- **No cap** on how many are snoozed or for how long.
 
 ## Quoted history is folded under an ellipsis
 

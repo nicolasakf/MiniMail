@@ -116,7 +116,8 @@ export function installScrollFade(): void {
     schedule();
   });
 
-  const apply = (part: Element) => {
+  /** The fade eases in and out as the part is scrolled. For anything else (it just appeared, or grew) it is simply there. */
+  const apply = (part: Element, eased = false) => {
     if (!part.isConnected || part.hasAttribute("data-no-fade")) {
       parts.delete(part);
       resizes.unobserve(part);
@@ -125,10 +126,14 @@ export function installScrollFade(): void {
     }
     const token = fadeToken(fadeEdges(metricsOf(part)));
     if (token === null) part.removeAttribute("data-fade");
-    else if (part.getAttribute("data-fade") !== token) part.setAttribute("data-fade", token);
+    else if (part.getAttribute("data-fade") !== token) {
+      part.toggleAttribute("data-fade-eased", eased);
+      part.setAttribute("data-fade", token);
+    }
   };
 
   const flush = () => {
+    cancelAnimationFrame(frame);
     frame = 0;
     const now = [...dirty];
     dirty.clear();
@@ -140,8 +145,10 @@ export function installScrollFade(): void {
   }
 
   /** Follow a part and the content directly inside it, whose size is the part's scrollable size. */
+  let found = false;
   const watch = (part: Element) => {
     if (!parts.has(part)) {
+      found = true;
       parts.add(part);
       resizes.observe(part);
     }
@@ -156,7 +163,7 @@ export function installScrollFade(): void {
 
   const changes = new MutationObserver((records) => {
     for (const record of records) {
-      for (const node of record.addedNodes) if (node instanceof Element) find(node);
+      for (const node of record.addedNodes) if (node instanceof Element && node.isConnected) find(node);
       const target = record.target;
       if (!(target instanceof Element)) continue;
       if (parts.has(target)) {
@@ -166,7 +173,11 @@ export function installScrollFade(): void {
       const part = parts.has(target) ? target : target.closest(FADE_SELECTOR);
       if (part && parts.has(part)) dirty.add(part);
     }
-    if (dirty.size > 0) schedule();
+    if (dirty.size === 0) return;
+    // A new part is marked before it is painted: a mask added a frame later would have its page drawn twice.
+    if (found) flush();
+    else schedule();
+    found = false;
   });
 
   // `scroll` does not bubble, so it is caught on the way down. The edges follow the scroll within the same frame.
@@ -174,7 +185,7 @@ export function installScrollFade(): void {
     "scroll",
     (event) => {
       const part = event.target;
-      if (part instanceof Element && parts.has(part)) apply(part);
+      if (part instanceof Element && parts.has(part)) apply(part, true);
     },
     { capture: true, passive: true },
   );

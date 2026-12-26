@@ -72,6 +72,16 @@ describe("undoStack", () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
+  it("forgets an action that can no longer be taken back", () => {
+    const run = vi.fn();
+    undoStack.push(entry("a"));
+    undoStack.push(entry("b", run));
+    undoStack.drop("b");
+    expect(undoStack.has("b")).toBe(false);
+    undoStack.undoLast();
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("does not throw when an undo does, and does not offer it again", () => {
     undoStack.push(
       entry("a", () => {

@@ -1,6 +1,6 @@
 import { memo, useRef, useState, type CSSProperties } from "react";
 
-import { Archive, BellOff, Inbox, ListX, Paperclip, ShieldAlert, ShieldBan, Zap, Trash2, type LucideIcon } from "lucide-react";
+import { AlarmClock, Archive, BellOff, Inbox, ListX, Paperclip, ShieldAlert, ShieldBan, Zap, Trash2, type LucideIcon } from "lucide-react";
 
 import { accountDetail } from "@shared/accounts";
 import { isBlockedThread } from "@shared/blocklist";
@@ -8,6 +8,7 @@ import { isMutedThread } from "@shared/notifications";
 import { unsubscribeCommand } from "@shared/unsubscribe";
 import { logoRequestFor } from "@shared/logos";
 import { shortcutHint } from "@shared/shortcuts";
+import { canSnooze, snoozeState } from "@shared/snooze";
 import { conversationFolder, MOVE_FOLDERS, type MoveFolder, type Thread } from "@shared/threads";
 import type { Account, MailAction, MailFolder } from "@shared/types";
 
@@ -20,6 +21,8 @@ import { useBlockList } from "@/lib/blocklist";
 import { usePriority } from "@/lib/priority";
 import { isLocalDraftThread } from "@/lib/local-drafts";
 import { rowHoverActions } from "@/lib/row-actions";
+import { useSnooze } from "@/lib/snooze";
+import { NO_REPLY_LABEL, SNOOZE_LABEL, snoozeTimeLabel } from "@/lib/snooze-times";
 import { unsubscribeButton } from "@/lib/unsubscribe-confirm";
 import { useUnsubscribed } from "@/lib/unsubscribed";
 import { FLAT_KEY } from "@/components/ui/keys";
@@ -41,6 +44,8 @@ export interface SelectModifiers {
 
 interface ThreadRowProps {
   thread: Thread;
+  /** The date shown at the right edge, when it is not the latest message's: where the list puts a reminder. */
+  at?: string;
   folder: MailFolder;
   accounts: readonly Account[];
   /** The row with the cursor (keyboard focus, last click). */
@@ -73,6 +78,8 @@ interface ThreadRowProps {
    * the confirmation card can open beside it. The button shows only when its mail offers a way.
    */
   onUnsubscribe?: (thread: Thread, point: { x: number; y: number }) => void;
+  /** Opens the snooze choices at `point`, under the hover button. */
+  onSnooze?: (thread: Thread, point: { x: number; y: number }) => void;
   /** Right-click: opens the row's menu at the pointer. */
   onMenu: (key: string, x: number, y: number) => void;
 }
@@ -87,6 +94,8 @@ const FOLDER_INFO: Record<MoveFolder, { icon: LucideIcon; label: string }> = {
 function isMoveFolder(folder: MailFolder): folder is MoveFolder {
   return (MOVE_FOLDERS as readonly MailFolder[]).includes(folder);
 }
+
+const capitalized = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** Names the folder a conversation is in (lists that mix folders). */
 function FolderBadge({ folder }: { folder: MailFolder }) {
@@ -103,6 +112,7 @@ function FolderBadge({ folder }: { folder: MailFolder }) {
 /** One conversation in the list: avatar, sender, subject, preview and time. */
 export const ThreadRow = memo(function ThreadRow({
   thread,
+  at,
   folder,
   accounts,
   selected,
@@ -117,6 +127,7 @@ export const ThreadRow = memo(function ThreadRow({
   rowKey,
   onAction,
   onUnsubscribe,
+  onSnooze,
   onMenu,
 }: ThreadRowProps) {
   const [hovered, setHovered] = useState(false);
@@ -134,6 +145,10 @@ export const ThreadRow = memo(function ThreadRow({
    * press began on the row itself opens it.
    */
   const pressed = useRef(false);
+  // A snoozed conversation carries a clock, and while it is put away its time is when it comes back.
+  const snooze = useSnooze(thread.id);
+  const waiting = snooze !== undefined && snoozeState(snooze) === "waiting";
+  const time = waiting ? capitalized(snoozeTimeLabel(snooze.until)) : formatListTime(at ?? thread.latest.date);
   const { latest } = thread;
   // The Inbox list can also show Archive, Trash and Spam mail: each conversation then acts and
   // is marked by the folder it is actually in.
@@ -146,8 +161,9 @@ export const ThreadRow = memo(function ThreadRow({
   const unsubscribedLists = useUnsubscribed();
   const unsubscribeCmd = hovered && onUnsubscribe !== undefined ? unsubscribeCommand([thread], unsubscribedLists) : null;
   const unsubscribable = unsubscribeCmd?.shown === true;
+  const snoozable = hovered && onSnooze !== undefined && canSnooze(rowFolder) && !isLocalDraftThread(thread);
   // Each action button is 24px wide with a 2px gap; the fade starts 20px before the first one.
-  const actionsWidth = (actions.length + (unsubscribable ? 1 : 0)) * 26 + 4;
+  const actionsWidth = (actions.length + (unsubscribable ? 1 : 0) + (snoozable ? 1 : 0)) * 26 + 4;
   const hoverFade: CSSProperties | undefined = hovered
     ? (() => {
         const mask = `linear-gradient(to right, black calc(100% - ${actionsWidth + 20}px), transparent calc(100% - ${actionsWidth}px))`;
@@ -181,7 +197,28 @@ export const ThreadRow = memo(function ThreadRow({
       <TooltipContent side="bottom">{unsubscribeAction.label}</TooltipContent>
     </Tooltip>
   ) : null;
-  const actionButtons = actions.map(({ action, label, icon: Icon, hint }) => (
+  const snoozeButton = snoozable ? (
+    <Tooltip key="snooze">
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={SNOOZE_LABEL}
+          className={cn("flex size-6 items-center justify-center rounded-lg", FLAT_KEY, "hover:plate-2")}
+          onClick={(event) => {
+            const box = event.currentTarget.getBoundingClientRect();
+            onSnooze?.(thread, { x: box.left, y: box.bottom });
+          }}
+        >
+          <AlarmClock className="size-3.5" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">
+        {SNOOZE_LABEL}
+        {shortcutHint(shortcuts.snooze) ? <ShortcutHint hint={shortcutHint(shortcuts.snooze)!} /> : null}
+      </TooltipContent>
+    </Tooltip>
+  ) : null;
+  const moveButtons = actions.map(({ action, label, icon: Icon, hint }) => (
     <Tooltip key={action}>
       <TooltipTrigger asChild>
         <button
@@ -199,8 +236,15 @@ export const ThreadRow = memo(function ThreadRow({
       </TooltipContent>
     </Tooltip>
   ));
+  // Pin, Snooze, then the moves: the order of the toolbar.
+  const actionButtons = [...moveButtons.slice(0, 1), snoozeButton, ...moveButtons.slice(1)];
   const senderIcon = (
     <>
+      {snooze && (
+        <span title={waiting ? "Snoozed" : "Back from snooze"} className="flex shrink-0">
+          <AlarmClock aria-label={waiting ? "Snoozed" : "Back from snooze"} className={cn("size-3.5", waiting ? "text-muted-foreground" : "text-sidebar-primary")} />
+        </span>
+      )}
       {priority && (
         <span title="Priority" className="flex shrink-0">
           <Zap aria-label="Priority" className="size-3.5 fill-amber text-amber" />
@@ -223,6 +267,11 @@ export const ThreadRow = memo(function ThreadRow({
       )}
     </>
   );
+  /** Why it came back: the person wrote last and nobody answered. */
+  const noReply =
+    snooze && !waiting && snooze.awaiting ? (
+      <span className="plate-3 shrink-0 rounded-[7px] px-1.5 text-[11px] font-medium leading-4 text-sidebar-primary">{NO_REPLY_LABEL}</span>
+    ) : null;
   const accountMark =
     showAccountDot && account ? (
       <span title={accountDetail(account)} className="flex">
@@ -317,13 +366,14 @@ export const ThreadRow = memo(function ThreadRow({
                 {showFolder && <FolderBadge folder={rowFolder} />}
                 {accountMark}
                 <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold text-muted-foreground">
-                  {formatListTime(latest.date)}
+                  {time}
                 </span>
               </>
             )}
           </div>
           <div className="flex min-w-0 items-center gap-2">
             <span className="min-w-0 truncate font-normal">{subjectText}</span>
+            {noReply}
             <CodeChip messageId={latest.id} date={latest.date} categoryId={latest.categoryId} />
             {thread.count > 1 && (
               <span className="plate-3 shrink-0 rounded-[7px] px-1.5 text-[11px] font-medium leading-4 text-muted-foreground">
@@ -350,6 +400,7 @@ export const ThreadRow = memo(function ThreadRow({
         <span className={cn("shrink truncate", thread.unread ? "font-semibold" : "font-medium")}>
           {subjectText}
         </span>
+        {noReply}
         <CodeChip messageId={latest.id} date={latest.date} categoryId={latest.categoryId} />
         {thread.count > 1 && (
           <span className="plate-3 shrink-0 rounded-[7px] px-1.5 text-[11px] font-medium leading-4 text-muted-foreground">
@@ -379,7 +430,7 @@ export const ThreadRow = memo(function ThreadRow({
           {showFolder && <FolderBadge folder={rowFolder} />}
           {accountMark}
           <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold text-muted-foreground">
-            {formatListTime(latest.date)}
+            {time}
           </span>
         </div>
       </div>

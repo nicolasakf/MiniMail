@@ -17,6 +17,7 @@ import { mutedCheck, withMute } from "@/lib/mute";
 import { applyColorMode, currentColorMode } from "@/lib/color-mode";
 import { setBlockedClearingPriority, setPriority } from "@/lib/priority";
 import { savedPref, savePref } from "@/lib/saved-prefs";
+import { snoozeConversations, stopSnoozing } from "@/lib/snooze";
 import { mergeConversations, splitConversations, type LinkDeps } from "@/lib/thread-links";
 import { newUndoRef, undoStack } from "@/lib/undo-stack";
 import { seedFromServerDraft } from "@/lib/drafts";
@@ -116,6 +117,14 @@ async function mute(request: Extract<PageRequest, { kind: "list" }>, deps: PageD
     run: () => void deps.updateNotify((current) => withMute(current, request.accountIds, kind, changing, !request.on)),
   });
   return { outcome: "applied", count: changing.length, ref };
+}
+
+async function snooze(request: Extract<PageRequest, { kind: "snooze" }>): Promise<PageResult> {
+  const threads = groupThreads(request.rows);
+  const { count, ref } = request.until === null
+    ? await stopSnoozing(threads, { via: VIA })
+    : await snoozeConversations(threads, request.until, { via: VIA });
+  return ref ? { outcome: "applied", count, ref } : NOTHING;
 }
 
 async function merge(request: Extract<PageRequest, { kind: "merge" }>, deps: PageDeps): Promise<PageResult> {
@@ -385,6 +394,8 @@ export async function handlePageRequest(request: PageRequest, deps: PageDeps): P
     }
     case "settings":
       return applySettings(request, deps);
+    case "snooze":
+      return snooze(request);
     case "merge":
       return merge(request, deps);
     case "split":

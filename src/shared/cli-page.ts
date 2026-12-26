@@ -146,6 +146,8 @@ export type PageRequest =
       accountIds: string[];
       trash: MessageSummary[];
     }
+  /** Snooze the conversations of these messages until a time (ms), or end their snoozes (null). */
+  | { kind: "snooze"; rows: MessageSummary[]; until: number | null }
   /**
    * Show conversations as one. `rows` hold every stored message of each conversation named, so the page can tell
    * which one started first.

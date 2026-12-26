@@ -27,6 +27,7 @@ import { NO_CATEGORY, type OpenConversationRequest } from "@shared/notifications
 import { MAIL_WINDOW } from "@shared/mail-window";
 import { changesOf, resolveEdit, settingsEditJsonSchema, settingsEditSchema, valuesOf, type SettingsSnapshot } from "@shared/cli-settings";
 import { SHORTCUT_COMMANDS, shortcutHint } from "@shared/shortcuts";
+import { canSnooze } from "@shared/snooze";
 import { MAX_MERGE_AT_ONCE } from "@shared/thread-links";
 import { isEmptySearch, parseSearch, searchPredicate, type SearchLookups } from "@shared/search-query";
 import { viewTitle } from "@shared/search-views";
@@ -43,7 +44,7 @@ import { readAttachment } from "./attachment-text";
 import { readAttachments } from "./draft-files";
 import type { CliJobs } from "./jobs";
 import { isPending, type CliOutbox } from "./outbox";
-import { draftDigest, draftRecipients, draftToSend, parseWhen } from "./send";
+import { draftDigest, draftRecipients, draftToSend, parseMoment, parseWhen } from "./send";
 import { attachmentCarriesCode, attachmentTextForCli, codeOf, detailCarriesCode, fieldsOf, maskLinks, headersForCli, messageForCli, pickFields, rowCarriesCode, rowForCli, searchable, UNTRUSTED_NOTE, withheld, type Shaping } from "./redact";
 
 /** What a `minimail` call sends: the words after the command, split into positional ones and `--flags`. */
@@ -117,6 +118,8 @@ export interface CliBackend {
   openView(title: string, conversations: string[]): string;
   /** The list rows for these message ids (from this computer's copy, else from the server). Ids that are gone are left out. */
   rows(ids: string[]): Promise<MessageSummary[]>;
+  /** When the conversation of this row comes back from a snooze (ms), or null when it is not put away. */
+  snoozedUntil(row: MessageSummary): number | null;
   /** Every stored message of the conversation a message belongs to, merged ones included, however old. */
   conversation(id: string): Promise<MessageSummary[]>;
   /**
@@ -314,6 +317,7 @@ function shapingOf(ctx: CliContext): Shaping {
     hideLinks: ctx.settings().hideLinks,
     showCodes: codesVisible(ctx),
     categoryName: (id) => categories.find((category) => category.id === id)?.name,
+    snoozedUntil: (row) => ctx.backend.snoozedUntil(row),
   };
 }
 
@@ -327,6 +331,7 @@ function lookupsOf(ctx: CliContext): SearchLookups {
     },
     categoryName: (id) => categories.find((category) => category.id === id)?.name ?? "",
     isPriority: (message) => ctx.backend.isPriority(message),
+    isSnoozed: (message) => ctx.backend.snoozedUntil(message) !== null,
     now: new Date(ctx.now()),
   };
 }
@@ -1290,6 +1295,32 @@ async function conversationRows(ctx: CliContext, rows: readonly MessageSummary[]
   return [...found.values()];
 }
 
+async function snooze(ctx: CliContext, args: Args) {
+  const { rows, missing } = await rowsOf(ctx, messageIdsOf(args.positional, "snooze"));
+  const remove = args.flags["remove"] === true;
+  const text = flagText(args, "until");
+  if (remove && text !== undefined) usage("Use --until to snooze, or --remove to end it, not both.");
+  if (!remove && text === undefined) usage("Say when they come back: --until 2026-11-22T09:00, or a delay like 30m, 2h or 1d. Or end the snooze with --remove.");
+  if (rows.some((row) => !canSnooze(row.folder))) usage("Only mail in the Inbox, the Archive and Sent can be snoozed.");
+  let until: number | null = null;
+  if (text !== undefined) {
+    try {
+      until = parseMoment(text, ctx.now());
+    } catch (error) {
+      // Said back to the caller as a mistake in the time it gave.
+      throw new CliError("usage", error instanceof Error ? error.message : String(error));
+    }
+    if (until <= ctx.now()) usage("Choose a time that is still ahead.");
+  }
+  const conversations = new Set(rows.map((row) => `${row.accountId}:${row.threadId}`)).size;
+  const result = await ctx.backend.page({ kind: "snooze", rows: await conversationRows(ctx, rows), until });
+  return changed(ctx, remove ? "snooze --remove" : "snooze", result, {
+    conversations,
+    ...(until === null ? {} : { until: new Date(until).toISOString() }),
+    ...(missing.length > 0 ? { missing } : {}),
+  });
+}
+
 async function merge(ctx: CliContext, args: Args) {
   const { rows, missing } = await rowsOf(ctx, messageIdsOf(args.positional, "merge"));
   if (rows.some((row) => row.folder === "drafts")) usage("Drafts cannot be merged.");
@@ -1913,6 +1944,8 @@ export async function handleCliRequest(raw: unknown, ctx: CliContext, signal: Ab
       case "priority":
       case "mute":
         return { ok: true, data: await lists(ctx, command.id, args) };
+      case "snooze":
+        return { ok: true, data: await snooze(ctx, args) };
       case "merge":
         return { ok: true, data: await merge(ctx, args) };
       case "split":

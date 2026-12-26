@@ -14,6 +14,9 @@ import {
   avatarSchema,
   assignCategorySchema,
   mergeThreadsSchema,
+  snoozeChangeSchema,
+  snoozeTargetsSchema,
+  snoozeUntilSchema,
   splitThreadsSchema,
   threadLinkChangeSchema,
   categoryListSchema,
@@ -53,6 +56,7 @@ import {
   mentionSearchRequestSchema,
   pageReplySchema,
 } from "@shared/schemas";
+import { SNOOZE_MAIL } from "@shared/snooze";
 import { MOVE_DESTINATION } from "@shared/threads";
 import type { AppEvent } from "@shared/events";
 import { rangeLabel } from "@shared/sort-estimate";
@@ -88,6 +92,7 @@ import type { Updater } from "./updater";
 import type { TrustedSenders } from "./trusted-senders";
 import { oauthCapabilities, type OAuthConfig } from "./oauth";
 import type { MailService } from "./service";
+import type { Snoozes } from "./snoozes";
 
 /** Only our own renderer (dev server or packaged file) may call privileged handlers. */
 function assertTrustedSender(event: IpcMainInvokeEvent, rendererUrl: string | undefined): void {
@@ -127,10 +132,11 @@ export function registerIpc(options: {
   pageBridge: PageBridge;
   updater: Updater;
   history: HistorySync;
+  snoozes: Snoozes;
   mention: Mention;
   extensions: ExtensionHost;
 }): void {
-  const { service, attachmentFiles, notifier, notificationSettings, offlineSettings, categorizer, completer, aiSettings, aiRequest, codes, logos, logoSettings, trusted, delivery, composeLibrary, drafts, prefs, journal, oauthConfig, rendererUrl, openExternal, openLog, openNotificationSettings, cli, pageBridge, updater, history, mention } = options;
+  const { service, attachmentFiles, notifier, notificationSettings, offlineSettings, categorizer, completer, aiSettings, aiRequest, codes, logos, logoSettings, trusted, delivery, composeLibrary, drafts, prefs, journal, oauthConfig, rendererUrl, openExternal, openLog, openNotificationSettings, cli, pageBridge, updater, history, snoozes, mention } = options;
   const sortPrices = new SortPrices();
 
   /**
@@ -357,6 +363,15 @@ export function registerIpc(options: {
   handle(IPC.threadsMerge, (request: unknown) => service.mergeThreads(mergeThreadsSchema.parse(request)));
   handle(IPC.threadsSplit, (request: unknown) => service.splitThreads(splitThreadsSchema.parse(request)));
   handle(IPC.threadsRevert, (change: unknown) => service.revertThreadLinks(threadLinkChangeSchema.parse(change)));
+  handle(IPC.snoozeList, () => snoozes.list());
+  handle(IPC.snoozeRows, () => service.conversations(snoozes.list(), SNOOZE_MAIL));
+  handle(IPC.snoozeSet, (targets: unknown, until: unknown) => snoozes.set(snoozeTargetsSchema.parse(targets), snoozeUntilSchema.parse(until)));
+  handle(IPC.snoozeClear, (targets: unknown) => snoozes.clear(snoozeTargetsSchema.parse(targets)));
+  handle(IPC.snoozeSeen, (targets: unknown) => snoozes.seen(snoozeTargetsSchema.parse(targets)));
+  handle(IPC.snoozeRevert, (change: unknown) => {
+    snoozes.revert(snoozeChangeSchema.parse(change));
+    void snoozes.check(); // Its time may have passed meanwhile.
+  });
   handle(IPC.sendersTrusted, () => trusted.list());
   handle(IPC.sendersTrust, (email: unknown) => trusted.add(senderEmail.parse(email)));
   handle(IPC.sendersUntrust, (email: unknown) => trusted.remove(senderEmail.parse(email)));

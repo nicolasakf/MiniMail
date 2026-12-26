@@ -26,6 +26,7 @@ import { pageViews } from "@/lib/search-views";
 import { mapRows } from "@/lib/stored-rows";
 import { applyCategory } from "@/lib/optimistic";
 import { ACTION_LABEL, MailActions, undoRef } from "@/lib/mail-actions";
+import { endSnoozesMoved } from "@/lib/snooze";
 import { newUndoRef, undoStack } from "@/lib/undo-stack";
 import { useOlderMail, usePreviewFill } from "@/hooks/use-older-mail";
 
@@ -70,7 +71,7 @@ function errorText(error: unknown): string {
 /** The lookups the search box's filters need: the given ones, plus `account:` answered from the accounts. */
 export function searchLookupsFor(
   accounts: readonly Account[],
-  given: Pick<SearchLookups, "categoryName" | "isPriority"> = {},
+  given: Pick<SearchLookups, "categoryName" | "isPriority" | "isSnoozed"> = {},
 ): SearchLookups {
   return {
     ...given,
@@ -89,7 +90,7 @@ export function searchLookupsFor(
 export function useMailbox(
   shownFolders: readonly ShownFolder[] = ["inbox"],
   /** What the search box's `category:` and `is:priority` need; `account:` is answered from the accounts loaded here. */
-  searchLookups: Pick<SearchLookups, "categoryName" | "isPriority"> = {},
+  searchLookups: Pick<SearchLookups, "categoryName" | "isPriority" | "isSnoozed"> = {},
 ) {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [accountsLoaded, setAccountsLoaded] = useState(false);
@@ -511,15 +512,25 @@ export function useMailbox(
       const wanted = new Set(ids);
       const rows = source.filter((row) => wanted.has(row.id));
       const done = UNDOABLE[action];
-      const { batch, count, undoable } = actions.enqueue(action, rows, !!done && !options.via, (id) => toast.dismiss(`undo-${id}`), undefined, options.via);
+      const { batch, count, undoable } = actions.enqueue(action, rows, !!done && !options.via, (id) => {
+        toast.dismiss(`undo-${id}`);
+        // Mail moved out of Sent has no way back once the server has it, so ⌘Z must no longer offer one.
+        if (!actions.canRevert(id)) undoStack.drop(undoRef(id));
+      }, undefined, options.via);
       // ⌘Z and the Undo on the Log row take it back from here, whether or not it has been sent yet.
-      const ref = count && actions.canRevert(batch) ? undoRef(batch) : undefined;
+      // A move that is still in its 6-second window can always be cancelled.
+      const ref = count && (actions.canRevert(batch) || undoable) ? undoRef(batch) : undefined;
+      // Filing or deleting a snoozed conversation settles it: no reminder is left. The Undo brings the snooze back too.
+      const resnooze = count ? endSnoozesMoved(action, rows) : null;
       if (ref) {
         undoStack.push({
           ref,
           label: `${ACTION_LABEL[action]} (${count === 1 ? "a message" : `${count} messages`})`,
           logged: true,
-          run: () => void actions.revert(batch),
+          run: () => {
+            void actions.revert(batch);
+            resnooze?.();
+          },
         });
       }
       if (count && undoable) {

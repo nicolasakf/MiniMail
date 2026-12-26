@@ -13,6 +13,7 @@ import { isPriorityEntry, isPriorityThread, type PriorityKind } from "@shared/pr
 import { parseMessageId } from "@shared/ids";
 import { logoRequestFor, type LogoRequest } from "@shared/logos";
 import { matchesShortcut, shortcutHint, shortcutOfPress } from "@shared/shortcuts";
+import { canSnooze, snoozeState } from "@shared/snooze";
 import type { Thread } from "@shared/threads";
 import type { Account, Category, Contact, InvitationResponse, MailAction, MailFolder, MessageDetail } from "@shared/types";
 
@@ -55,6 +56,7 @@ import { TargetsDialog } from "@/components/mail/targets-dialog";
 import type { MailActions } from "@/lib/mail-actions";
 import { actionsForThread } from "@/lib/row-actions";
 import { DELETE_FOREVER_CONFIRM } from "@/lib/delete-confirm";
+import { useSnooze } from "@/lib/snooze";
 import { unsubscribeButton, unsubscribeConfirm } from "@/lib/unsubscribe-confirm";
 import { useUnsubscribed } from "@/lib/unsubscribed";
 import { withTimeout } from "@/lib/timeout";
@@ -67,6 +69,7 @@ import { MessageBody } from "./message-body";
 import { FindBar } from "./find-bar";
 import { ForwardCard } from "./forward-card";
 import { FolderBadge } from "./folder-badge";
+import { SnoozeBar, SnoozeMenuButton, type SnoozeActions } from "./snooze-controls";
 import { MessageAttachments, ThreadCard } from "./thread-card";
 import { AccountMark } from "./account-mark";
 import { SenderAvatar } from "./sender-avatar";
@@ -76,6 +79,8 @@ import { draftIdOf, draftsForThread, isLocalDraftId } from "@/lib/local-drafts";
 import { scrollToCenter, type ComposeOptions } from "@/lib/composer-host";
 
 interface ThreadViewProps {
+  /** Snoozes the conversation, for the toolbar's button and the bar of a snoozed one; left out where it cannot be snoozed. */
+  snoozing?: SnoozeActions;
   /** Opening found that the server no longer has these messages. */
   onGone?: (ids: string[]) => void;
   mailActions: MailActions;
@@ -620,6 +625,7 @@ export function ThreadView({
   onMute,
   onUnsubscribe,
   onSplit,
+  snoozing,
   onSearch,
   onGone,
   shortcutsDisabled = false,
@@ -940,6 +946,10 @@ export function ThreadView({
     </>
   ) : null;
   // Mention to AI closes the group of commands for other tools, in Sent too but not in Drafts.
+  const snooze = useSnooze(thread.id);
+  const snoozeMenu = snoozing && canSnooze(folder) && (
+    <SnoozeMenuButton snoozed={snooze !== undefined && snoozeState(snooze) === "waiting"} {...snoozing} />
+  );
   const toolMenus = (
     <>
       {filterMenus}
@@ -1090,6 +1100,7 @@ export function ThreadView({
           )}
           {actions.map(({ action, label, icon: Icon, hint }) => (
             <Fragment key={action}>
+              {action === categoryMenuBefore && snoozeMenu}
               {/* The category and priority menus close the everyday buttons; a divider sets the moves to a folder apart. */}
               {action === categoryMenuBefore && categories && onMoveToCategory && (
                 <CategoryMenuButton
@@ -1112,6 +1123,7 @@ export function ThreadView({
               </ToolbarButton>
             </Fragment>
           ))}
+          {categoryMenuBefore === null && snoozeMenu}
           {categories && onMoveToCategory && categoryMenuBefore === null && (
             <CategoryMenuButton
               categories={categories}
@@ -1153,6 +1165,8 @@ export function ThreadView({
           </ForwardCard>
         </div>
       </header>
+
+      {snooze && snoozing && canSnooze(folder) && <SnoozeBar snooze={snooze} className={embedded ? "mx-4 mb-1 mt-1" : "mx-6 mb-1"} {...snoozing} />}
 
       {/* Floats over the conversation, so opening it does not move the page. */}
       {findOpen && (

@@ -74,7 +74,7 @@ fresh install (no account), so the first-run setup guide opens.
   way of receiving new mail for a while, so a card says so while the switch is on. Turning it off stops the download
   and keeps everything already downloaded: it stays on this computer, searched and sorted as before.
 - Search filters: type `/` in the search box for the fields (`from:`, `to:`, `subject:`, `has:attachment`,
-  `is:` unread / read / pinned / replied / priority, `in:` folder, `category:`, `account:`, `after:` and
+  `is:` unread / read / pinned / replied / priority / snoozed, `in:` folder, `category:`, `account:`, `after:` and
   `before:` with a date or today / yesterday / week / month / year). Pick one with ↵ or Tab, then its value
   (people come from the mail stored on this computer). A finished filter, with a space after it, becomes a chip: click it, or
   press Backspace in the empty box, to edit it as text again; × removes it. Use several at once: different
@@ -97,13 +97,25 @@ fresh install (no account), so the first-run setup guide opens.
   trade you are choosing.
 
 Shortcuts: `↑ ↓` or `J K` move, `Enter` or `O` opens, `Esc` goes back, `R` reply, `E` reply all, `F` forward,
-`P` pin, `U` read/unread, `I` move to Inbox, `A` archive (in Archive: back to the Inbox), `D D` or `Delete Delete`
+`P` pin, `U` read/unread, `H` snooze, `I` move to Inbox, `A` archive (in Archive: back to the Inbox), `D D` or `Delete Delete`
 trash, `S S` spam, `C` compose, `/` opens the menu of the selected item (also on right-click; type to filter its
 commands), `⌘1`–`⌘4` switch between Dashboard, Inbox, Drafts and Sent, `⌘K` search, `⌘F` finds words in the open
 conversation (`↵` / `⇧↵` or `⌘G` / `⇧⌘G` step through the matches, `Esc` closes), `⌘U` toggles the unread-only
 filter, `⌘⇧U` marks everything the list shows as read, `⌘,` opens Settings, `⌘Z` undoes the latest action, `⌘↵`
 sends. Change them under **Settings, Shortcuts**; arrows, `Enter`, `Esc`, `Tab`, `Delete`, `⌘A`, `⌘Z`, `⌘G` and
 `⌘↵` are fixed.
+
+**Snooze.** Press `H`, or use the clock on a row, in the toolbar, in the right-click menu or on a selection, and pick a time:
+in an hour, this evening, tomorrow morning, this weekend, next week, or any date. The conversation leaves the list and waits
+under a folded **Snoozed** heading (`is:snoozed` finds it too). When the time comes you get a notification, even from a muted
+sender, and it goes to **Back from snooze**, at the very top of the Inbox, until you open it. After that it sits in the list by
+the date of its reminder, and a bar at the top of the conversation snoozes it again in one click. If somebody answers before
+the time, it comes back right away.
+
+In **Sent**, the same button is "remind me if nobody replies": an answer cancels it, and otherwise the message shows in Back
+from snooze marked **No reply yet**. Drafts, Trash and Spam have no snooze. Snoozes are kept on this Mac only: your server and
+other email apps still show the mail in the Inbox, and a reminder that comes due while MiniMail is closed or the Mac is asleep
+shows as soon as it is back.
 
 **Startup speed.** Each account loads on its own, so a slow server never holds back the others,
 and MiniMail keeps a copy of the last list it saw (sender, subject, a short preview) so the
@@ -123,7 +135,7 @@ memory, so reopening is instant. In dev builds the
 terminal prints `[perf]` lines with timings (counts and durations only, no addresses or
 content); set `MINIMAIL_PERF=1` to get them elsewhere.
 
-Not built yet (by design): AI chat, calendar, snooze, attachments download, drafts autosave,
+Not built yet (by design): AI chat, calendar, attachments download, drafts autosave,
 undo, push notifications (it polls every 60 s and on window focus).
 
 ## Categories and AI sorting
@@ -342,9 +354,9 @@ invitation responses. See the [release guide](macos-release.md) for public build
 
 MiniMail has a `minimail` command that lets an AI agent on your computer, such as Claude Code, Codex or Cursor, work with your mail. It is **off** until you turn it on in **Settings, CLI** (or in the last, optional step of the setup guide).
 
-- **Only what you allow.** Each command has its own switch, in groups. **Read** (list, search, show, attachment, refresh, wait, categories, contacts, lists, settings), **Organize** (archive, trash, spam, mark read, pin, category, priority, mute, block, merge, split, settings edit, undo), **Drafts** and **Ask first**. Each change an agent makes is recorded in the Log as "via CLI" with an Undo, and `minimail undo` takes back its own changes.
+- **Only what you allow.** Each command has its own switch, in groups. **Read** (list, search, show, attachment, refresh, wait, categories, contacts, lists, settings), **Organize** (archive, trash, spam, mark read, pin, snooze, category, priority, mute, block, merge, split, settings edit, undo), **Drafts** and **Ask first**. Each change an agent makes is recorded in the Log as "via CLI" with an Undo, and `minimail undo` takes back its own changes.
 - **Nothing changes on screen when it reads.** Reading never opens a message and never marks it as read. Each read leaves one quiet row in the Log.
-- **It reads all your stored mail, however old.** `list` and `search` read every message stored on this computer, a page at a time (`--limit`, `--offset`, `--fields`; `--limit 0` only counts), with no maximum. Every answer says how many messages it covers and the date of the oldest, and warns when older mail is not downloaded (Settings, Advanced), since the CLI cannot read what is not on this computer. `is:priority` works in a search, and `minimail lists` shows who is blocked, muted or marked as priority.
+- **It reads all your stored mail, however old.** `list` and `search` read every message stored on this computer, a page at a time (`--limit`, `--offset`, `--fields`; `--limit 0` only counts), with no maximum. Every answer says how many messages it covers and the date of the oldest, and warns when older mail is not downloaded (Settings, Advanced), since the CLI cannot read what is not on this computer. `is:priority` and `is:snoozed` work in a search, and `minimail lists` shows who is blocked, muted or marked as priority.
 - **Attachments are read as text, or saved only when they are safe.** `minimail attachment` gives the text of a text file, a Word, Excel or PowerPoint file, and writes nothing to disk. `minimail save-attachment` saves a PDF, an image (PNG, JPEG, GIF, WebP) or an Office file without macros in a MiniMail folder, so the agent can read it with its own tools (many read PDFs and images directly). It asks you first with a card naming the sender and the file; **Always allow** trusts that address for later saves (Settings, CLI lists them), except when the server could not verify the sender. What a file is comes from its bytes, not its name: a script, a program, an archive or a text file renamed `invoice.pdf` is refused, and a PNG named `fix.py` is saved as `fix.png`. Saved files are only readable by your account, have no execute permission, and are deleted after 30 days.
 - **Settings change through one command.** `minimail settings edit --json '{...}'` takes a JSON document checked against a schema (`minimail settings --schema`): an unknown setting or a value out of range refuses all of it, and the answer lists what changed. Shortcuts, color mode, list preferences, notification category filters and account overrides can be changed this way, with one Undo. Use category IDs from `minimail categories` and account IDs from `minimail accounts`. Set an override field to `null` to use the default again. The CLI's own settings, accounts, passwords and AI keys cannot.
 - **Large changes run in the background.** An agent can name messages by a search (`minimail archive --search "from:news@example.com before:2025-01-01"`) and look first with `--dry-run`. More than 100 messages run as a job: the command returns at once, `minimail jobs --wait` says how it ended, and one Undo takes all of it back. Without that, a change to thousands of messages would time out while the server was still working.

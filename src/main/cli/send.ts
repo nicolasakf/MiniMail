@@ -66,11 +66,10 @@ export function draftDigest(saved: SavedDraft): string {
 const MINUTE = 60_000;
 
 /**
- * When to send, as `--at` says it: a time (`2026-11-22T09:00`, in this computer's time zone, or with an
- * offset) or a wait (`30m`, `2h`, `1d`). Throws an Error saying what is wrong; the time has to be at
- * least a minute away and within a year, like the composer's own scheduling.
+ * A moment as an option says it: a time (`2026-11-22T09:00`, in this computer's time zone, or with an offset) or a wait
+ * (`30m`, `2h`, `1d`). Throws an Error saying what is wrong.
  */
-export function parseWhen(text: string, now: number): number {
+export function parseMoment(text: string, now: number): number {
   const wait = /^(\d+)\s*(m|h|d)$/i.exec(text.trim());
   let at: number;
   if (wait) {
@@ -82,6 +81,15 @@ export function parseWhen(text: string, now: number): number {
   } else {
     throw new Error(`"${text}" is not a time. Write it like 2026-11-22T09:00, or 30m, 2h, 1d`);
   }
+  return at;
+}
+
+/**
+ * When to send, as `--at` says it. The time has to be at least a minute away and within a year, like the composer's own
+ * scheduling; an Error says so.
+ */
+export function parseWhen(text: string, now: number): number {
+  const at = parseMoment(text, now);
   if (at < now + MINUTE) throw new Error("Choose a send time at least a minute from now.");
   if (at > now + 365 * 24 * 60 * MINUTE) throw new Error("A message can be scheduled up to a year ahead.");
   return at;

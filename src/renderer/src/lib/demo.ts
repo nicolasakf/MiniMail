@@ -2,6 +2,7 @@ import { normalizeAlias, providerForEmailDomain } from "@shared/accounts";
 import { zohoSettings } from "@shared/imap-settings";
 import { MENTION_APPS } from "@shared/mention";
 import { defaultUiPrefs } from "@shared/prefs";
+import { snoozeFacts, snoozeKey, snoozeState, wasAnswered, endsOnAnswer, SNOOZE_MAIL, type Snooze, type SnoozeChange, type SnoozeTarget } from "@shared/snooze";
 import { trustKey } from "@shared/trust";
 import { ThreadLinkMap } from "@shared/thread-link-map";
 import { DEFAULT_NOTIFICATION_SETTINGS, type NotificationSettings } from "@shared/notifications";
@@ -1180,6 +1181,56 @@ export function createDemoApi(): MiniMailApi {
     ...summary
   }: MessageDetail): MessageSummary => demoLinks.relink([summary])[0]!;
 
+  // Snoozing as the main process does it, in memory. `?snoozed` starts with one that is back, one from Sent nobody answered and one put away.
+  let snoozes: Snooze[] = [];
+  const snoozeListeners = new Set<(snoozes: Snooze[]) => void>();
+  const toastListeners = new Set<Parameters<MiniMailApi["notifications"]["onToast"]>[0]>();
+  const mainTarget = ({ accountId, threadId }: SnoozeTarget): SnoozeTarget => ({ accountId, threadId: demoLinks.resolve(accountId, threadId) });
+  const snoozeMessages = (target: SnoozeTarget): MessageSummary[] =>
+    messages.map(summarize).filter((row) => SNOOZE_MAIL.includes(row.folder) && snoozeKey(row) === snoozeKey(target));
+  const demoOwn = (): ReadonlySet<string> => new Set(accounts.map((account) => account.email.toLowerCase()));
+  const writeSnoozes = (put: readonly Snooze[], remove: readonly SnoozeTarget[]): void => {
+    const gone = new Set([...put, ...remove].map(snoozeKey));
+    snoozes = [...snoozes.filter((snooze) => !gone.has(snoozeKey(snooze))), ...put];
+    snoozeListeners.forEach((listener) => listener([...snoozes]));
+  };
+  const heldSnoozes = (targets: readonly SnoozeTarget[]): Snooze[] => {
+    const wanted = new Set(targets.map((target) => snoozeKey(mainTarget(target))));
+    return snoozes.filter((snooze) => wanted.has(snoozeKey(snooze)));
+  };
+  const setSnooze = (targets: readonly SnoozeTarget[], until: number): SnoozeChange => {
+    const at = Date.now();
+    const after = targets.map(mainTarget).map((target): Snooze => ({
+      ...target, at, until, ...(snoozeFacts(snoozeMessages(target), demoOwn()) ?? { newest: at, awaiting: false }), firedAt: null, seenAt: null,
+    }));
+    const before = heldSnoozes(targets);
+    writeSnoozes(after, before);
+    return { before, after };
+  };
+  const checkSnoozes = (): void => {
+    const answered = snoozes.filter((snooze) => endsOnAnswer(snooze) && wasAnswered(snooze, snoozeMessages(snooze), demoOwn()));
+    if (answered.length > 0) writeSnoozes([], answered);
+    const due = snoozes.filter((snooze) => snooze.firedAt === null && snooze.until <= Date.now());
+    if (due.length === 0) return;
+    writeSnoozes(due.map((snooze) => ({ ...snooze, firedAt: Date.now() })), []);
+    const row = snoozeMessages(due[0]!)[0];
+    if (!row) return;
+    const open = { accountId: row.accountId, threadId: row.threadId, folder: "inbox" as const };
+    toastListeners.forEach((listener) =>
+      listener(due.length === 1
+        ? { title: due[0]!.awaiting ? "No reply yet" : "Back from snooze", body: row.subject, open }
+        : { title: `${due.length} conversations are back from snooze`, body: "" }),
+    );
+  };
+  setInterval(checkSnoozes, 1000);
+  if (new URLSearchParams(window.location.search).has("snoozed")) {
+    const seeds = [...new Map(messages.filter((message) => message.folder === "inbox" && !message.pinned).map((message) => [snoozeKey(message), message])).values()];
+    const sent = messages.find((message) => message.folder === "sent" && snoozeMessages(message).every((row) => row.folder === "sent"));
+    setSnooze([seeds[3], sent].flatMap((message) => (message ? [message] : [])), Date.now() - 60_000);
+    snoozes = snoozes.map((snooze) => ({ ...snooze, firedAt: Date.now() }));
+    setSnooze([seeds[5]!, seeds[7]!], Date.now() + 20 * 60 * 60_000);
+  }
+
   const capabilities: AccountCapabilities = { googleOAuth: true, microsoftOAuth: true };
 
   let logoSettings: LogoSettings = { ...DEFAULT_LOGO_SETTINGS };
@@ -1404,6 +1455,7 @@ export function createDemoApi(): MiniMailApi {
             matchesSearch(message, { words: search.words, filters }, {
               accountNames: (id) => accounts.find((account) => account.id === id)?.email ?? "",
               textOf: () => (message.text ?? htmlToText(message.html ?? "")).toLowerCase(),
+              isSnoozed: (row) => heldSnoozes([row]).some((snooze) => snoozeState(snooze) !== "seen"),
             }),
           )
           .map((message) => ({ ...summarize(message), categoryId: demoCategoryId(message, categories) }))
@@ -1846,6 +1898,40 @@ export function createDemoApi(): MiniMailApi {
         if (change.adopted && manualCategories.get(change.adopted.key) === change.adopted.categoryId) manualCategories.delete(change.adopted.key);
       },
     },
+    snooze: {
+      async list() {
+        return [...snoozes];
+      },
+      async rows() {
+        await wait(40);
+        return snoozes.flatMap(snoozeMessages).map((row) => {
+          const key = snoozeKey(row);
+          const message = messages.find((entry) => entry.id === row.id)!;
+          return { ...row, categoryId: manualCategories.has(key) ? manualCategories.get(key)! : demoCategoryId(message, categories) };
+        });
+      },
+      async set(targets, until) {
+        await wait(40);
+        return setSnooze(targets, until);
+      },
+      async clear(targets) {
+        await wait(40);
+        const before = heldSnoozes(targets);
+        writeSnoozes([], before);
+        return { before, after: [] };
+      },
+      async seen(targets) {
+        writeSnoozes(heldSnoozes(targets).filter((snooze) => snoozeState(snooze) === "back").map((snooze) => ({ ...snooze, seenAt: Date.now() })), []);
+      },
+      async revert(change) {
+        await wait(40);
+        writeSnoozes(change.before, heldSnoozes([...change.after, ...change.before]));
+      },
+      onChanged(listener) {
+        snoozeListeners.add(listener);
+        return () => void snoozeListeners.delete(listener);
+      },
+    },
     cli: {
       async get() {
         return demoCliState();
@@ -1915,8 +2001,9 @@ export function createDemoApi(): MiniMailApi {
         }
         return { status: "shown" };
       },
-      onToast() {
-        return () => {};
+      onToast(listener) {
+        toastListeners.add(listener);
+        return () => void toastListeners.delete(listener);
       },
     },
     events: demoEvents(),
@@ -1936,6 +2023,8 @@ export function createDemoApi(): MiniMailApi {
       async openExternal(url) {
         window.open(url, "_blank", "noopener,noreferrer");
       },
+      // A browser has no such signal; the swipe falls back to pauses between wheel events.
+      onScrollGesture() { return () => {}; },
       platform: "darwin",
       demo: true,
     },

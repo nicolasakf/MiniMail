@@ -77,7 +77,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     ],
   },
   undo: {
-    about: "Takes back a change the CLI made: a move, a flag, a category, a block, mute or priority entry, or a draft. Without a ref it takes back the latest one.",
+    about: "Takes back a change the CLI made: a move, a flag, a category, a snooze, a block, mute or priority entry, or a draft. Without a ref it takes back the latest one.",
     args: { "[ref]": "The `ref` of the answer to the change. Left out: the latest change made through the CLI." },
     examples: [
       ["minimail undo", "Take back the latest change."],
@@ -135,7 +135,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     options: {
       "--limit <n>": "How many rows to return. Default 25, no maximum. 0 returns only the totals.",
       "--offset <n>": "Skip this many rows first, to read on from where an earlier call stopped. Default 0.",
-      "--fields <list>": "Only these columns of each row, separated by commas (id, threadId, account, folder, from, to, subject, snippet, date, unread, pinned, answered, attachments, category). The id is always kept. Use it to read many rows cheaply.",
+      "--fields <list>": "Only these columns of each row, separated by commas (id, threadId, account, folder, from, to, subject, snippet, date, unread, pinned, answered, attachments, category, snoozedUntil). The id is always kept. Use it to read many rows cheaply.",
       "--account <email>": "Only this account (its address, alias or id). Default: all accounts.",
       "--unread": "Only unread messages, out of everything stored.",
     },
@@ -155,13 +155,13 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
   search: {
     about: "Searches all the mail stored on this computer, however old, with the syntax of MiniMail's search box. Plain words match the sender, subject, preview and the saved text of a message; `field:value` filters narrow it.",
     args: {
-      "<query>": "The words and filters. Fields: from:, to:, subject:, is: (unread, read, pinned, replied, priority), has: (file, invitation), in: (inbox, archive, sent, drafts, spam, trash), category:, account:, after:, before: (a date like 2026-01-31, or today, yesterday, week, month, year).",
+      "<query>": "The words and filters. Fields: from:, to:, subject:, is: (unread, read, pinned, replied, priority, snoozed), has: (file, invitation), in: (inbox, archive, sent, drafts, spam, trash), category:, account:, after:, before: (a date like 2026-01-31, or today, yesterday, week, month, year).",
     },
     options: {
       "--folder <list>": "Folders to search, separated by commas, or `all`. Default: the Inbox and the Archive, or what the query names with in:.",
       "--limit <n>": "How many rows to return. Default 25, no maximum. 0 returns only the number of matches.",
       "--offset <n>": "Skip this many matches first, to read on from where an earlier call stopped. Default 0.",
-      "--fields <list>": "Only these columns of each row, separated by commas (id, threadId, account, folder, from, to, subject, snippet, date, unread, pinned, answered, attachments, category). The id is always kept.",
+      "--fields <list>": "Only these columns of each row, separated by commas (id, threadId, account, folder, from, to, subject, snippet, date, unread, pinned, answered, attachments, category, snoozedUntil). The id is always kept.",
       "--account <email>": "Only this account (its address, alias or id). Default: all accounts.",
     },
     examples: [
@@ -169,6 +169,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
       ["minimail search invoice after:2026-10-01 has:file", "Invoices with a file since 1 October."],
       ["minimail search receipt --folder all --limit 200 --fields from,date,subject", "Every receipt in every folder, three columns."],
       ["minimail search is:priority is:unread", "Unread mail from the people marked as priority."],
+      ["minimail search is:snoozed --folder inbox,archive,sent", "What is snoozed, each with the time it comes back."],
     ],
     answer: "{ untrusted, query, folders, matches, offset, count, messages, errors, coverage }. `matches` counts all hits, `count` what is shown. `coverage` says how many messages were searched, the date of the oldest, and whether older mail is not downloaded.",
     notes: [
@@ -197,7 +198,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     about: "Lists every stored message of the conversation each named message belongs to, oldest first: what was received, sent and archived, merged conversations included, however old. The rows are the ones `list` and `search` return (with the same `threadId`); read their text with `show`.",
     args: { "<message-id>...": "One or more message ids (up to 100) from list, search, wait or refresh. A conversation named by several of its messages is returned once." },
     options: {
-      "--fields <list>": "Only these columns of each row, separated by commas (id, threadId, account, folder, from, to, subject, snippet, date, unread, pinned, answered, attachments, category). The id is always kept.",
+      "--fields <list>": "Only these columns of each row, separated by commas (id, threadId, account, folder, from, to, subject, snippet, date, unread, pinned, answered, attachments, category, snoozedUntil). The id is always kept.",
     },
     examples: [
       ["minimail thread '3f2|inbox|1042'", "All the messages of that conversation."],
@@ -423,6 +424,27 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
     ],
     answer: "{ done, changes, missing }. `changes` has one entry per kind, each with a ref for `undo`.",
     notes: ["Up to 50 senders or domains at a time. One of your own addresses or domains is refused.", "Recorded in the Log as \"via CLI\" and can be undone."],
+  },
+  snooze: {
+    about: "Puts conversations away until a time. They leave the Inbox list, and come back on top of it with a notification when the time comes, or at once when somebody answers. For a conversation whose last message is the person's own (in Sent), it is a reminder that only comes when nobody replied by then. Nothing changes on the server.",
+    args: { "<message-id>...": MESSAGE_IDS },
+    options: {
+      "--until <time>": "When they come back: a date and time like 2026-11-22T09:00, or a delay like 30m, 2h, or 1d. A conversation already snoozed gets the new time.",
+      "--remove": "Ends the snooze instead: they show in the list again, without a reminder.",
+    },
+    examples: [
+      ["minimail snooze '3f2|inbox|1042' --until 2026-11-22T09:00", "Bring it back on Sunday morning."],
+      ["minimail snooze '3f2|sent|88' --until 3d", "Remind the person in three days if nobody replied."],
+      ["minimail snooze '3f2|inbox|1042' --remove", "Stop snoozing it."],
+    ],
+    answer: "{ done, outcome, count, conversations, until, ref, undo }. `ref` is what `minimail undo <ref>` takes. `outcome` is `nothing` when there was no snooze to remove.",
+    notes: [
+      "Works on mail in the Inbox, the Archive and Sent. Drafts, Trash and Spam cannot be snoozed.",
+      "Rows of `list`, `search` and `thread` say in `snoozedUntil` when a snoozed conversation comes back; `search is:snoozed` finds them.",
+      "The reminder comes from MiniMail on this computer, so it waits until MiniMail is running and the computer is awake.",
+      "Archiving or deleting a snoozed conversation ends its snooze.",
+      "Recorded in the Log as \"via CLI\" and can be undone.",
+    ],
   },
   merge: {
     about: "Shows the conversations of these messages as one. The messages of the conversation that started first stay under their own id; the others show under it, with their category, priority and mute marks. Nothing on the server changes, and `split` takes it apart again.",

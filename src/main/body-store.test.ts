@@ -290,7 +290,7 @@ describe("BodyStore", () => {
     expect(launch().forAccount("a").get("inbox", "1", "1")?.html).toBe("<p>kept</p>");
     open.pop()!.close();
     const check = new DatabaseSync(file, { readOnly: true });
-    expect(check.prepare("SELECT value FROM meta WHERE key = 'version'").get()).toEqual({ value: "7" });
+    expect(check.prepare("SELECT value FROM meta WHERE key = 'version'").get()).toEqual({ value: "8" });
     expect(check.prepare("SELECT COUNT(*) AS n FROM preview_failures").get()).toEqual({ n: 0 });
     expect(check.prepare("SELECT COUNT(*) AS n FROM thread_links").get()).toEqual({ n: 0 });
     check.close();
@@ -307,7 +307,7 @@ describe("BodyStore", () => {
     expect(launch().forAccount("a").get("inbox", "1", "1")?.html).toBe("<p>kept</p>");
     open.pop()!.close();
     const check = new DatabaseSync(file, { readOnly: true });
-    expect(check.prepare("SELECT value FROM meta WHERE key = 'version'").get()).toEqual({ value: "7" });
+    expect(check.prepare("SELECT value FROM meta WHERE key = 'version'").get()).toEqual({ value: "8" });
     expect(check.prepare("SELECT COUNT(*) AS n FROM thread_links").get()).toEqual({ n: 0 });
     expect(check.prepare("SELECT COUNT(*) AS n FROM tab_attachments").get()).toEqual({ n: 0 });
     check.close();
@@ -324,6 +324,19 @@ describe("BodyStore", () => {
     expect(store.forAccount("a").get("inbox", "1", "1")?.html).toBe("<p>Hello</p>");
     expect(store.database()!.prepare("SELECT COUNT(*) AS n FROM tab_answers").get()).toEqual({ n: 0 });
     expect(store.database()!.prepare("SELECT COUNT(*) AS n FROM tab_attachments").get()).toEqual({ n: 0 });
+  });
+
+  it("adds the snoozed conversations to a version 7 file, keeping what is in it", () => {
+    launch().forAccount("a").put("inbox", "1", "1", body("<p>kept</p>"));
+    open.pop()!.close();
+    const old = new DatabaseSync(file);
+    old.exec("DROP TABLE snoozes; UPDATE meta SET value = '7' WHERE key = 'version'");
+    old.close();
+    const store = launch();
+    expect(store.forAccount("a").get("inbox", "1", "1")?.html).toBe("<p>kept</p>");
+    expect(store.database()!.prepare("SELECT COUNT(*) AS n FROM snoozes").get()).toEqual({ n: 0 });
+    expect(store.database()!.prepare("SELECT value FROM meta WHERE key = 'version'").get()).toEqual({ value: "8" });
+    expect(reported).toEqual([]);
   });
 
   it("leaves a file from a newer MiniMail alone", () => {

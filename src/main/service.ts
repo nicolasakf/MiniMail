@@ -9,6 +9,7 @@ import { FIRST_DATE, olderStep } from "@shared/older-mail";
 import { storeLimitBytes, type OfflineSettings } from "@shared/offline";
 import type { SortCount } from "@shared/sort-estimate";
 import { rangeStart, type SortRange } from "@shared/sort-range";
+import type { SnoozeTarget } from "@shared/snooze";
 import { MOVE_DESTINATION } from "@shared/threads";
 import type { MergeThreadsRequest, SplitThreadsRequest, ThreadLinkChange } from "@shared/thread-links";
 import type {
@@ -138,6 +139,8 @@ export class MailService {
     limited: () => false,
     reportDownloadFailure: (accountId, title, error) => reportSyncFailure(title, error, { accountId }),
   };
+  /** Called when an account was removed, so what other stores keep about it goes too. */
+  onAccountRemoved: (accountId: string) => void = () => undefined;
   /** Called when stored rows changed in the background (a search's previews arrived). */
   onRowsChanged: () => void = () => undefined;
 
@@ -291,6 +294,16 @@ export class MailService {
       found.push(...(await this.rows.conversation(message.accountId, thread, folders)));
     }
     return this.shaper([message.accountId], found)(found);
+  }
+
+  /** Every stored message of these conversations in these folders, however old, as the page sees them. */
+  async conversations(targets: readonly SnoozeTarget[], folders: readonly MailFolder[]): Promise<MessageSummary[]> {
+    if (!this.rows) return [];
+    const found: MessageSummary[] = [];
+    for (const { accountId, threadId } of targets) {
+      for (const thread of this.links.threadsOf(accountId, threadId)) found.push(...(await this.rows.conversation(accountId, thread, folders)));
+    }
+    return this.shaper([...new Set(found.map((row) => row.accountId))], found)(found);
   }
 
   /** The rows asked for, with the preview downloaded for those saved from headers alone. */
@@ -471,6 +484,7 @@ export class MailService {
     this.bodyStore?.dropAccount(accountId);
     this.categorizer.dropAccount(accountId);
     this.links.dropAccount(accountId);
+    this.onAccountRemoved(accountId);
     // A whole history is a lot of space: give it back to the disk.
     this.bodyStore?.compact();
   }

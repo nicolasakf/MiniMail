@@ -535,6 +535,26 @@ export const threadLinkChangeSchema = z.object({
     .optional(),
 });
 
+/** Conversations to snooze, or to stop snoozing. */
+export const snoozeTargetsSchema = z.array(z.object({ accountId: z.string().min(1).max(200), threadId: threadIdSchema })).min(1);
+
+/** When a snoozed conversation comes back (ms). */
+export const snoozeUntilSchema = z.number().int().positive().max(8_640_000_000_000_000);
+
+const snoozeSchema = z.object({
+  accountId: z.string().min(1).max(200),
+  threadId: threadIdSchema,
+  at: z.number(),
+  until: z.number(),
+  newest: z.number(),
+  awaiting: z.boolean(),
+  firedAt: z.number().nullable(),
+  seenAt: z.number().nullable(),
+});
+
+/** What a snooze changed, handed back to take it back. */
+export const snoozeChangeSchema = z.object({ before: z.array(snoozeSchema), after: z.array(snoozeSchema) });
+
 /** One or more message ids; capped so a bad call cannot ask for thousands of fetches. */
 export const idsSchema = z.array(z.string()).min(1).max(500);
 

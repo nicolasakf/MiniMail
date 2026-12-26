@@ -33,6 +33,7 @@ const COMMANDS = [
   { id: "archive", group: "mail", label: "Archive", default: { key: "a" }, confirmable: true },
   { id: "trash", group: "mail", label: "Move to Trash", default: { key: "d", twice: true }, confirmable: true },
   { id: "spam", group: "mail", label: "Report spam", default: { key: "s", twice: true }, confirmable: true },
+  { id: "snooze", group: "mail", label: "Snooze", default: { key: "h" } },
   { id: "menu", group: "mail", label: "Open menu", default: { key: "/" } },
   { id: "next", group: "navigation", label: "Next conversation", default: { key: "j" } },
   { id: "previous", group: "navigation", label: "Previous conversation", default: { key: "k" } },

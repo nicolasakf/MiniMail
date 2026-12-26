@@ -6,11 +6,13 @@ import type { Account, MailAction, MessageDetail, MessageSummary, SavedDraft } f
 // The lists are saved through the main process; this stands in for it and keeps what was saved.
 const saved = new Map<string, unknown>();
 const threadsApi = vi.hoisted(() => ({ merge: vi.fn(), split: vi.fn(), revert: vi.fn() }));
+const snoozeApi = vi.hoisted(() => ({ list: vi.fn(async () => []), set: vi.fn(), clear: vi.fn(), revert: vi.fn(async () => undefined) }));
 vi.stubGlobal("window", {
   addEventListener: () => undefined,
   minimail: {
     prefs: { set: async (patch: Record<string, unknown>) => void Object.entries(patch).forEach(([key, value]) => saved.set(key, value)) },
     threads: threadsApi,
+    snooze: snoozeApi,
   },
 });
 
@@ -357,6 +359,32 @@ describe("mute", () => {
     expect(await page.handlePageRequest(request(), deps())).toEqual({ outcome: "nothing", count: 0 });
     notify = null;
     await expect(page.handlePageRequest(request(), deps())).rejects.toThrow("have not loaded");
+  });
+});
+
+describe("snooze", () => {
+  const until = Date.parse("2099-01-02T09:00:00.000Z");
+  const record = { accountId: "a", threadId: "t1", at: 1, until, newest: 1, awaiting: false, firedAt: null, seenAt: null };
+
+  it("snoozes as the CLI, can be undone, and says so when there is nothing to end", async () => {
+    snoozeApi.clear.mockResolvedValue({ before: [], after: [] });
+    expect(await page.handlePageRequest({ kind: "snooze", rows: [mail("1")], until: null }, deps())).toEqual({ outcome: "nothing", count: 0 });
+
+    const change = { before: [], after: [record] };
+    snoozeApi.set.mockResolvedValue(change);
+    const result = await page.handlePageRequest({ kind: "snooze", rows: [mail("1")], until }, deps());
+    expect(snoozeApi.set).toHaveBeenCalledWith([{ accountId: "a", threadId: "t1" }], until);
+    expect(result).toMatchObject({ outcome: "applied", count: 1, ref: expect.stringContaining("undo-snooze") });
+    expect(recorded).toHaveBeenCalledWith("mail", expect.stringMatching(/^Snoozed a conversation until .* via CLI$/), "", expect.objectContaining({ ref: result.ref }));
+    undo.undoStack.undo(result.ref!);
+    expect(snoozeApi.revert).toHaveBeenCalledWith(change);
+  });
+
+  it("ends a snooze", async () => {
+    snoozeApi.clear.mockResolvedValue({ before: [record], after: [] });
+    const result = await page.handlePageRequest({ kind: "snooze", rows: [mail("1")], until: null }, deps());
+    expect(snoozeApi.clear).toHaveBeenCalledWith([{ accountId: "a", threadId: "t1" }]);
+    expect(result).toMatchObject({ outcome: "applied", count: 1 });
   });
 });
 

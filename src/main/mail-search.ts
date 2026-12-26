@@ -108,6 +108,8 @@ export class MailSearch {
     private readonly links?: Pick<ThreadLinks, "key">,
     /** The lists the CLI opened (`minimail view`): `view:` matches the conversations in one. */
     private readonly views?: Pick<SearchViews, "has">,
+    /** Whether a row's conversation is snoozed, for `is:snoozed`. */
+    private readonly isSnoozed?: (row: MessageSummary) => boolean,
   ) {}
 
   /** Whether a stored row is in a view, by its conversation as the page sees it (a merged one under the main id). */
@@ -159,6 +161,7 @@ export class MailSearch {
       categoryName: categories?.name,
       accountNames: (accountId: string) => names.get(accountId) ?? "",
       inView: this.inView,
+      isSnoozed: this.isSnoozed,
       textOf: (message: MessageSummary) => this.texts.get(textKey(message.accountId, message.folder, parseMessageId(message.id)?.nativeId ?? ""))?.text ?? "",
     };
     let stored = await this.rows.all(ids, folders);
@@ -201,6 +204,7 @@ export class MailSearch {
       accountNames: (accountId: string) => names.get(accountId) ?? "",
       isPriority: priority,
       inView: this.inView,
+      isSnoozed: this.isSnoozed,
       textOf: (message: MessageSummary) => {
         const held = this.texts.get(textKey(message.accountId, message.folder, parseMessageId(message.id)?.nativeId ?? ""));
         return held && (showCodes === true || !held.code) ? held.text : "";

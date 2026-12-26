@@ -21,8 +21,9 @@ import { OWN_SCOPE, type BodyView, type StoredBody } from "./providers/types";
  * version 5 adds the conversations the person merged by hand (`thread_links`; see `thread-link-table.ts`).
  * Version 6 adds encrypted AI answers for sidebar tabs (`tab_answers`).
  * Version 7 adds encrypted attachment text extracted for sidebar tabs (`tab_attachments`).
+ * Version 8 adds the snoozed conversations (`snoozes`; see `snooze-table.ts`).
  */
-const VERSION = 7;
+const VERSION = 8;
 type Step = (db: DatabaseSync) => void;
 
 function createRowTables(db: DatabaseSync): void {
@@ -78,6 +79,16 @@ export function createThreadLinkTable(db: DatabaseSync): void {
   );
 }
 
+/** A snoozed conversation: only the hash of its thread id is a column, the rest is encrypted. */
+export function createSnoozeTable(db: DatabaseSync): void {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS snoozes (
+       account TEXT NOT NULL, thread TEXT NOT NULL, data BLOB NOT NULL,
+       PRIMARY KEY (account, thread)
+     ) WITHOUT ROWID`,
+  );
+}
+
 function createTabAnswers(db: DatabaseSync): void {
   db.exec(`CREATE TABLE IF NOT EXISTS tab_answers (
     tab TEXT NOT NULL, account TEXT NOT NULL, digest TEXT NOT NULL, data BLOB NOT NULL,
@@ -99,6 +110,7 @@ const STEPS: Readonly<Record<number, Step>> = {
   4: createThreadLinkTable,
   5: createTabAnswers,
   6: createTabAttachments,
+  7: createSnoozeTable,
 };
 
 /** The most the file holds unless the person set another limit; the text read longest ago goes first. */
@@ -460,6 +472,7 @@ export class BodyStore {
         createThreadLinkTable(db);
         createTabAnswers(db);
         createTabAttachments(db);
+        createSnoozeTable(db);
         db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('version', ?)").run(String(VERSION));
       } else {
         if (!Number.isInteger(version) || version < 1) throw new Error(`The saved messages file has an invalid version (${found?.value})`);

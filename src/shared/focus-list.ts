@@ -9,6 +9,12 @@ export const PINNED_SECTION = "section:pinned";
 /** Key of the collapsible "Minimized" heading that follows the category rows (horizontal layout). */
 export const MINIMIZED_SECTION = "section:minimized";
 
+/** Key of the "Back from snooze" heading, at the very top of the Inbox list. It does not fold. */
+export const BACK_SECTION = "section:back-from-snooze";
+
+/** Key of the collapsible "Snoozed" heading, after Pinned and before the date sections. */
+export const SNOOZED_SECTION = "section:snoozed";
+
 /** Buckets shown as one row that opens its own list: one per user category (a category id). */
 export type GroupKind = string;
 
@@ -68,8 +74,13 @@ export type ListItem =
       collapsible?: { collapsed: boolean; count: number };
       /** On the Minimized heading: the minimized categories, drawn as icons on the heading while it is folded. */
       docked?: readonly GroupListItem[];
+      /** "highlight" is a heading that asks for attention (Back from snooze). */
+      tone?: "highlight";
+      /** How many conversations are under a heading that does not fold. */
+      count?: number;
     }
-  | { type: "thread"; key: string; thread: Thread }
+  /** `at` is the date the row shows when the list does not go by its latest message's (a reminder's). */
+  | { type: "thread"; key: string; thread: Thread; at?: string }
   | GroupListItem;
 
 /** What a group row shows about its bucket. */
@@ -102,7 +113,11 @@ export interface FocusedListOptions {
   collapsedSections?: ReadonlySet<string>;
   /** Older mail is still to be read: conversations before this date wait for it (see `older-mail.ts`). */
   since?: number;
+  /** The date a conversation is listed by, when that is not its latest message's (see `listedAt` in `snooze.ts`). */
+  dateOf?: (thread: Thread) => string;
 }
+
+const latestDate = (thread: Thread): string => thread.latest.date;
 
 interface Section {
   key: string;
@@ -177,18 +192,20 @@ function pushDateSections(
   now: Date,
   since: number | undefined,
   collapsed: ReadonlySet<string> | undefined,
+  dateOf: (thread: Thread) => string = latestDate,
 ): void {
   const lookup = sectionLookup(now);
   const sections = new Map<string, { section: Section; items: ListItem[] }>();
   for (const thread of threads) {
-    if (isBefore(thread, since)) continue;
-    const section = lookup(thread.latest.date);
+    const date = dateOf(thread);
+    if (since !== undefined && Date.parse(date) < since) continue;
+    const section = lookup(date);
     let bucket = sections.get(section.key);
     if (!bucket) {
       bucket = { section, items: [] };
       sections.set(section.key, bucket);
     }
-    bucket.items.push({ type: "thread", key: thread.id, thread });
+    bucket.items.push({ type: "thread", key: thread.id, thread, ...(date === thread.latest.date ? {} : { at: date }) });
   }
   const ordered = [...sections.values()].sort((a, b) => a.section.order - b.section.order);
   for (const { section, items } of ordered) {
@@ -202,10 +219,6 @@ function pushDateSections(
     });
     if (!folded) result.push(...items);
   }
-}
-
-function isBefore(thread: Thread, since: number | undefined): boolean {
-  return since !== undefined && Date.parse(thread.latest.date) < since;
 }
 
 /** One chip per distinct sender, most recent sender first. */
@@ -246,9 +259,9 @@ export function buildFlatList(
   threads: readonly Thread[],
   now: Date,
   /** Set to put pinned conversations under a collapsible "Pinned" heading before the date sections. */
-  options: { pinnedSection?: { collapsed: boolean }; collapsedSections?: ReadonlySet<string>; since?: number } = {},
+  options: { pinnedSection?: { collapsed: boolean }; collapsedSections?: ReadonlySet<string>; since?: number; dateOf?: (thread: Thread) => string } = {},
 ): ListItem[] {
-  const { pinnedSection, collapsedSections, since } = options;
+  const { pinnedSection, collapsedSections, since, dateOf } = options;
   const pinned = pinnedSection ? threads.filter((thread) => thread.pinned) : [];
   const result: ListItem[] = [];
   if (pinnedSection && pinned.length > 0) {
@@ -262,7 +275,7 @@ export function buildFlatList(
       for (const thread of pinned) result.push({ type: "thread", key: thread.id, thread });
     }
   }
-  pushDateSections(result, pinnedSection ? threads.filter((thread) => !thread.pinned) : threads, now, since, collapsedSections);
+  pushDateSections(result, pinnedSection ? threads.filter((thread) => !thread.pinned) : threads, now, since, collapsedSections, dateOf);
   return result;
 }
 
@@ -281,7 +294,7 @@ export function buildFocusedList(
   threads: readonly Thread[],
   options: FocusedListOptions,
 ): ListItem[] {
-  const { now, categories, pinnedCollapsed = false, collapsedSections, since } = options;
+  const { now, categories, pinnedCollapsed = false, collapsedSections, since, dateOf } = options;
   const known = new Set(categories.map((category) => category.id));
 
   const groups = new Map<GroupKind, Thread[]>();
@@ -332,7 +345,7 @@ export function buildFocusedList(
     }
   }
 
-  pushDateSections(result, people, now, since, collapsedSections);
+  pushDateSections(result, people, now, since, collapsedSections, dateOf);
   return result;
 }
 

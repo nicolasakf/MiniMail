@@ -119,6 +119,8 @@ export interface Shaping {
   /** The person allowed sign-in codes through: nothing is withheld for carrying one. */
   showCodes?: boolean;
   categoryName: (categoryId: string) => string | undefined;
+  /** When the row's conversation comes back from a snooze (ms), or null. Left out where rows do not say it. */
+  snoozedUntil?: (row: MessageSummary) => number | null;
 }
 
 export interface CliRow {
@@ -136,11 +138,14 @@ export interface CliRow {
   answered: boolean;
   attachments: boolean;
   category: string | null;
+  /** When the conversation comes back, while it is snoozed. */
+  snoozedUntil?: string | null;
 }
 
 const hide = (text: string, hideLinks: boolean): string => (hideLinks ? maskLinks(text) : text);
 
 function rowOf(row: MessageSummary, shaping: Shaping): CliRow {
+  const until = shaping.snoozedUntil?.(row);
   return {
     id: row.id,
     threadId: row.threadId,
@@ -156,11 +161,12 @@ function rowOf(row: MessageSummary, shaping: Shaping): CliRow {
     answered: row.answered,
     attachments: row.hasAttachments,
     category: row.categoryId === null ? null : (shaping.categoryName(row.categoryId) ?? null),
+    ...(until === undefined ? {} : { snoozedUntil: until === null ? null : new Date(until).toISOString() }),
   };
 }
 
 /** The columns of a row, as `--fields` names them. */
-export const ROW_FIELDS = ["id", "threadId", "account", "folder", "from", "to", "subject", "snippet", "date", "unread", "pinned", "answered", "attachments", "category"] as const satisfies readonly (keyof CliRow)[];
+export const ROW_FIELDS = ["id", "threadId", "account", "folder", "from", "to", "subject", "snippet", "date", "unread", "pinned", "answered", "attachments", "category", "snoozedUntil"] as const satisfies readonly (keyof CliRow)[];
 
 /** The columns in `--fields from,date`, or what is wrong with it. The id is always kept: every later command needs it. */
 export function fieldsOf(text: string): { fields: string[] } | { error: string } {

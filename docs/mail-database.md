@@ -60,6 +60,11 @@ erDiagram
         TEXT thread PK "hash"
         BLOB data "encrypted"
     }
+    snoozes {
+        TEXT account PK
+        TEXT thread PK "hash"
+        BLOB data "encrypted"
+    }
     preview_failures {
         TEXT account PK
         TEXT folder PK
@@ -74,7 +79,7 @@ erDiagram
 ```
 
 The lines are how the tables relate. SQLite does not enforce them: there are no foreign keys, and the code removes
-rows from each table itself. `meta`, `classifications`, `thread_links` and `logos` stand alone: a conversation is known only inside the
+rows from each table itself. `meta`, `classifications`, `thread_links`, `snoozes` and `logos` stand alone: a conversation is known only inside the
 encrypted `data` of its rows.
 
 All tables are `WITHOUT ROWID`. Times are milliseconds since 1970.
@@ -182,6 +187,17 @@ three has two rows. The main conversation has no row. The rows are read once at 
 their number. A category chosen by hand for a joined conversation is copied to the main one when it has none, in
 `classifications`; the joined conversation's own answer stays there, so a split gives it back.
 
+## `snoozes`: conversations put away until a time
+
+| Column | Meaning |
+| --- | --- |
+| `account`, `thread` | Primary key. `thread` is the SHA-256 of the conversation's thread id. |
+| `data` | Encrypted JSON of `threadId`, `at` (when it was snoozed), `until` (when it comes back), `newest` (the date of its latest message then: anything later from someone else is an answer), `awaiting` (the latest message was the person's own, so the reminder is about a missing reply), `firedAt` (when it came back; null: still waiting) and `seenAt` (when the person looked at it; null: not yet). |
+
+One row per snoozed conversation, no limit on their number, read once at start and kept in memory. A row is removed when
+somebody answers, when the person stops or dismisses it, when the conversation is archived or deleted, and with its account.
+It exists only here: the server is never told.
+
 ## `preview_failures`: previews a sort could not download
 
 | Column | Meaning |
@@ -204,7 +220,7 @@ At most 500 rows, oldest dropped first.
 
 ## `meta`
 
-One row: `version`, the format of the file, now `5`.
+One row: `version`, the format of the file, now `8`.
 
 | Version | Tables |
 | --- | --- |
@@ -213,6 +229,9 @@ One row: `version`, the format of the file, now `5`.
 | 3 | adds `classifications` and `logos`; they move here from `categories.json` (whose `classifications` is then written empty) and `logos.json`, which is then removed |
 | 4 | adds `preview_failures` |
 | 5 | adds `thread_links` |
+| 6 | adds `tab_answers` (the AI answers of sidebar tabs) |
+| 7 | adds `tab_attachments` (the text of attachments sidebar tabs read) |
+| 8 | adds `snoozes` |
 
 A change to any table, or to what `data` holds, needs a step in `STEPS` (`body-store.ts`) and a test that opens the old
 format. A file from a newer version of MiniMail is left alone.

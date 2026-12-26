@@ -76,6 +76,7 @@ interface Setup {
   shortcuts?: Record<string, { key: string; mod?: boolean; shift?: boolean; twice?: boolean } | null>;
   /** Which messages are priority mail. */
   priority?: (row: MessageSummary) => boolean;
+  snoozedUntil?: (row: MessageSummary) => number | null;
   /** Whether older mail is downloaded, and whether it is downloading now. */
   olderMail?: { enabled: boolean; downloading: boolean };
 }
@@ -109,6 +110,7 @@ function setup(options: Setup = {}) {
         accountNames: (id: string) => (id === "a" ? "me@example.com" : ""),
         categoryName: (id: string) => CATEGORIES.find((category) => category.id === id)?.name ?? "",
         isPriority: (row: MessageSummary) => options.priority?.(row) ?? false,
+        isSnoozed: (row: MessageSummary) => (options.snoozedUntil?.(row) ?? null) !== null,
         textOf: (row: MessageSummary) => `${row.subject} ${row.snippet}`.toLowerCase(),
       };
       const messages = everything.filter((row) => matchesSearch(row, query, lookups)).sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
@@ -145,6 +147,7 @@ function setup(options: Setup = {}) {
     openConversation: vi.fn(),
     openView: vi.fn((title: string, _conversations: string[]) => title),
     rows: vi.fn(async (ids: string[]) => ids.flatMap((id) => (options.known ?? []).filter((candidate) => candidate.id === id))),
+    snoozedUntil: (row: MessageSummary) => options.snoozedUntil?.(row) ?? null,
     conversation: vi.fn(async (id: string) => options.conversations?.[id] ?? []),
     page: vi.fn(async (_request: PageRequest) => options.pageResult ?? { outcome: "applied" as const, count: 1, ref: "undo-test-1" }),
     savedDrafts: () => [...saved],
@@ -1450,6 +1453,56 @@ describe("organize: block, priority and mute", () => {
     const { run, backend } = setup();
     await run("priority", ["anna@example.com"]);
     expect(vi.mocked(backend.page).mock.calls[0]![0]).toMatchObject({ list: "priority", entry: "senders", values: ["anna@example.com"], on: true });
+  });
+});
+
+describe("organize: snooze", () => {
+  type SnoozeRequest = Extract<PageRequest, { kind: "snooze" }>;
+  const one = row("1");
+  const earlier = row("5", { threadId: "t1" });
+
+  it("hands the page the whole conversations and the time", async () => {
+    const { run, backend } = setup({ known: [one], conversations: { [one.id]: [one, earlier] } });
+    const answer = data(await run("snooze", [one.id], { until: "2099-01-02T09:00" }));
+    const request = vi.mocked(backend.page).mock.calls[0]![0] as SnoozeRequest;
+    expect(request).toMatchObject({ kind: "snooze", until: Date.parse("2099-01-02T09:00") });
+    expect(request.rows.map((item) => item.id).sort()).toEqual([earlier.id, one.id].sort());
+    expect(answer).toMatchObject({ done: "snooze", conversations: 1, until: new Date("2099-01-02T09:00").toISOString(), ref: "undo-test-1" });
+  });
+
+  it("ends a snooze with --remove", async () => {
+    const { run, backend } = setup({ known: [one] });
+    await run("snooze", [one.id], { remove: true });
+    expect(vi.mocked(backend.page).mock.calls[0]![0]).toMatchObject({ kind: "snooze", until: null });
+  });
+
+  it("takes mail of Sent, and refuses drafts, Trash and Spam", async () => {
+    const at = (folder: MailFolder) => row("7", { folder, id: `a|${folder}|7` });
+    const { run, backend } = setup({ known: [at("sent"), at("drafts"), at("trash"), at("spam")] });
+    for (const folder of ["drafts", "trash", "spam"]) {
+      expect(await run("snooze", [`a|${folder}|7`], { until: "1d" })).toMatchObject({ ok: false, error: { code: "usage" } });
+    }
+    expect(backend.page).not.toHaveBeenCalled();
+    expect(await run("snooze", ["a|sent|7"], { until: "3d" })).toMatchObject({ ok: true });
+  });
+
+  it("needs one time that is still ahead, or --remove", async () => {
+    const { run, backend } = setup({ known: [one] });
+    const flags: Record<string, string | true>[] = [{}, { until: "someday" }, { until: "1969-01-01T09:00" }, { until: "0m" }, { until: "1d", remove: true }];
+    for (const given of flags) {
+      expect(await run("snooze", [one.id], given)).toMatchObject({ ok: false, error: { code: "usage" } });
+    }
+    expect(backend.page).not.toHaveBeenCalled();
+  });
+
+  it("says when a snoozed conversation comes back, and finds it with is:snoozed", async () => {
+    const until = Date.parse("2099-01-02T09:00:00.000Z");
+    const { run } = setup({ folders: { inbox: [one, row("2")] }, snoozedUntil: (item) => (item.threadId === one.threadId ? until : null) });
+    const listed = data(await run("list", ["inbox"])) as { messages: { id: string; snoozedUntil: string | null }[] };
+    expect(listed.messages.find((item) => item.id === one.id)?.snoozedUntil).toBe(new Date(until).toISOString());
+    expect(listed.messages.find((item) => item.id !== one.id)?.snoozedUntil).toBeNull();
+    const found = data(await run("search", ["is:snoozed"])) as { messages: { id: string }[] };
+    expect(found.messages.map((item) => item.id)).toEqual([one.id]);
   });
 });
 

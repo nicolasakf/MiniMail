@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { Archive, ArrowUpRight, Ban, BellOff, FolderInput, Inbox, ListX, Mail, MailOpen, Merge, PanelRightClose, PanelRightOpen, Pencil, Pin, PinOff, ShieldAlert, ShieldBan, Split, Trash2, User, Zap, type LucideIcon } from "lucide-react";
+import { AlarmClock, Archive, ArrowUpRight, Ban, BellOff, FolderInput, Inbox, ListX, Mail, MailOpen, Merge, PanelRightClose, PanelRightOpen, Pencil, Pin, PinOff, ShieldAlert, ShieldBan, Split, Trash2, User, Zap, type LucideIcon } from "lucide-react";
 import { toast } from "@/lib/toast";
 
 import { iconFor, senderDomain as domainOf } from "@shared/categories";
@@ -10,6 +10,7 @@ import {
   buildFocusedList,
   groupDefs,
   MINIMIZED_SECTION,
+  SNOOZED_SECTION,
   PINNED_SECTION,
   threadsInGroup,
   type GroupKind,
@@ -24,6 +25,7 @@ import { filterText, isEmptySearch, parseSearch, searchPredicate } from "@shared
 import { commandForPress, DEFAULT_SHORTCUTS, matchesShortcut, shortcutHint, shortcutOfPress, type ShortcutId } from "@shared/shortcuts";
 import { topThreads } from "@shared/search-rank";
 import { buildSenders, threadsFromDomain, threadsFromSender } from "@shared/sender-list";
+import { canSnooze, listedAt, snoozeKey, snoozeState } from "@shared/snooze";
 import { conversationFolder, groupThreads, MOVE_DESTINATION, withRelatedMessages, type Thread } from "@shared/threads";
 import type { OpenConversationRequest } from "@shared/notifications";
 import { canMerge, isMerged, MAX_MERGE_AT_ONCE, mergeLabel, originalConversations, SPLIT_LABEL } from "@shared/thread-links";
@@ -35,7 +37,7 @@ import { Dashboard, type DashboardSelection, type VolumeGrouping } from "@/compo
 import { FocusedList } from "@/components/mail/focused-list";
 import type { DragFiling } from "@/hooks/use-drag-select";
 import { draggedConversations } from "@/lib/category-drag";
-import { ScheduledMail } from "@/components/mail/scheduled-mail";
+import { ScheduledMail, useScheduledMail } from "@/components/mail/scheduled-mail";
 import { categoryMenuIcon } from "@/components/mail/category-icon";
 import { ItemMenu, type MenuEntry } from "@/components/mail/item-menu";
 import { MentionButton, mentionEntry } from "@/components/mail/mention-button";
@@ -45,6 +47,7 @@ import { PriorityChip } from "@/components/mail/priority-card";
 import { DrillHeader, FOCUS_SEARCH_EVENT, GroupHeader, ListHeader, VIEWS, type MailView } from "@/components/mail/list-header";
 import type { SelectModifiers } from "@/components/mail/thread-row";
 import { Rail } from "@/components/mail/rail";
+import { SNOOZE_ANCHOR, SnoozeMenuButton, SnoozePicker, type SnoozeActions } from "@/components/mail/snooze-controls";
 import { SplitHandle } from "@/components/mail/split-handle";
 import {
   SenderHeading,
@@ -105,6 +108,10 @@ import { actionsForThread, DELETE_DRAFT } from "@/lib/row-actions";
 import { cn } from "@/lib/utils";
 import { countedTargets, recordAction, reportError } from "@/lib/events";
 import { mergeConversations, splitConversations, type LinkDeps } from "@/lib/thread-links";
+import { markSnoozeSeen, snoozeConversations, stopSnoozing, useSnoozes, useSnoozeSync } from "@/lib/snooze";
+import { layOutSnoozed, withSnoozeSections } from "@/lib/snooze-list";
+import { SNOOZE_LABEL, snoozeChoices, snoozeTimeLabel } from "@/lib/snooze-times";
+import { useSnoozedThreads } from "@/hooks/use-snoozed-mail";
 import { newUndoRef, undoStack } from "@/lib/undo-stack";
 
 /** The sidebar's tabs and the command of each; the Dashboard comes first. */
@@ -161,6 +168,7 @@ function idsForAction(action: MailAction, thread: Thread): string[] {
 const PINNED_COLLAPSED_KEY = "minimail.pinnedCollapsed";
 const MINIMIZED_EXPANDED_KEY = "minimail.minimizedExpanded";
 const COLLAPSED_DATES_KEY = "minimail.collapsedDateSections";
+const SNOOZED_EXPANDED_KEY = "minimail.snoozedExpanded";
 
 /** The date headings (Today, This Week, October, ...) the user folded last time; never throws. */
 function readCollapsedDates(): Set<string> {
@@ -170,6 +178,16 @@ function readCollapsedDates(): Set<string> {
   } catch (error) {
     reportError("storage", "Could not read the folded sections", error);
     return new Set();
+  }
+}
+
+/** Whether the user unfolded the Snoozed heading last time (it starts folded); never throws. */
+function readSnoozedExpanded(): boolean {
+  try {
+    return window.localStorage.getItem(SNOOZED_EXPANDED_KEY) === "1";
+  } catch (error) {
+    reportError("storage", "Could not read the folded sections", error);
+    return false;
   }
 }
 
@@ -264,13 +282,20 @@ export function MailApp() {
   );
   const { categories, ai, setState: setCategoryState } = useCategories();
   const priority = usePriority();
-  /** What the search box's `category:` and `is:priority` filters look at. */
+  useSnoozeSync();
+  const snoozes = useSnoozes();
+  /** What the search box's `category:`, `is:priority` and `is:snoozed` filters look at. */
   const searchLookups = useMemo(
     () => ({
       categoryName: (id: string) => categories.find((category) => category.id === id)?.name ?? "",
       isPriority: (message: MessageSummary) => isPriorityMessage(priority, message),
+      // As in the main process: put away, or back and not looked at yet.
+      isSnoozed: (message: MessageSummary) => {
+        const snooze = snoozes.get(snoozeKey(message));
+        return snooze !== undefined && snoozeState(snooze) !== "seen";
+      },
     }),
-    [categories, priority],
+    [categories, priority, snoozes],
   );
   const {
     accounts,
@@ -458,8 +483,22 @@ export function MailApp() {
     return draftThreads(messages);
   }, [accounts, folder, inDrill, query, savedDrafts, scope, searchLookups]);
   const pinnedDrafts = usePinnedDrafts();
+  /** The stored mail of the snoozed conversations, for the Inbox list's two sections. */
+  const snoozedMail = useSnoozedThreads(actions, actionVersion, scope);
+  /** The Inbox list without a search: what is snoozed leaves it, what came back goes on top. */
+  const snoozeLayout = useMemo(
+    () =>
+      inDrill || folder !== "inbox" || query.trim() !== "" || snoozes.size === 0
+        ? null
+        : layOutSnoozed(allThreads, snoozedMail, snoozes, {
+            shown: (name) => shownFolders.includes(name as ShownFolder),
+            keep: (thread) => !unreadOnly || thread.unread,
+          }),
+    [allThreads, folder, inDrill, query, shownFolders, snoozedMail, snoozes, unreadOnly],
+  );
   const threads = useMemo(() => {
     if (inDrill) return drillListThreads;
+    if (snoozeLayout) return snoozeLayout.listed;
     const shown = unreadOnly ? allThreads.filter((thread) => thread.unread) : allThreads;
     if (folder !== "drafts") return shown;
     const server =
@@ -473,7 +512,9 @@ export function MailApp() {
         : [...local, ...server].sort((a, b) => Date.parse(b.latest.date) - Date.parse(a.latest.date));
     // Pins on drafts are this app's own: the server's flag is ignored, so a draft pinned or starred elsewhere is not.
     return all.map((thread) => (thread.pinned === pinnedDrafts.has(thread.latest.id) ? thread : { ...thread, pinned: pinnedDrafts.has(thread.latest.id) }));
-  }, [allThreads, drillListThreads, folder, inDrill, keptServerDrafts, localDraftThreads, pinnedDrafts, unreadOnly]);
+  }, [allThreads, drillListThreads, folder, inDrill, keptServerDrafts, localDraftThreads, pinnedDrafts, snoozeLayout, unreadOnly]);
+  /** Everything on the list that can be selected: `threads` and the snoozed ones in their own sections. */
+  const selectable = useMemo(() => (snoozeLayout ? [...threads, ...snoozeLayout.back, ...snoozeLayout.waiting] : threads), [snoozeLayout, threads]);
 
   /**
    * Every action goes through here. A draft written here is on this computer only: deleting it
@@ -516,11 +557,12 @@ export function MailApp() {
       folder === "inbox" && !onDashboard
         ? priorityInbox(
             priority,
-            allThreads,
+            // The ones put away or on top as reminders are not in the priority list, so they are not counted either.
+            snoozeLayout ? allThreads.filter((thread) => !snoozes.has(thread.id) || snoozeState(snoozes.get(thread.id)!) === "seen") : allThreads,
             accounts.map((account) => account.email),
           )
         : [],
-    [priority, allThreads, accounts, folder, onDashboard],
+    [priority, allThreads, accounts, folder, onDashboard, snoozeLayout, snoozes],
   );
   const [view, setView] = useState<MailView>("category");
   /** Drafts and Sent are always a plain list: the Smart and Sender views make no sense there. */
@@ -595,7 +637,8 @@ export function MailApp() {
   const closeCompose = useCallback((id: number) => {
     setComposes((previous) => previous.filter((item) => item.id !== id));
   }, []);
-  const [scheduledCount, setScheduledCount] = useState(0);
+  const scheduled = useScheduledMail();
+  const scopedScheduled = scheduled.filter((item) => scope === "all" || item.accountId === scope);
   const [itemMenu, setItemMenu] = useState<ItemMenuState | null>(null);
   /** The menu of a sender or domain in the Sender view's panel, opened by a right-click on its row. */
   const [senderMenu, setSenderMenu] = useState<{ x: number; y: number; target: SenderTarget } | null>(null);
@@ -659,6 +702,7 @@ export function MailApp() {
 
   const [pinnedCollapsed, setPinnedCollapsed] = useState(readPinnedCollapsed);
   const [minimizedExpanded, setMinimizedExpanded] = useState(readMinimizedExpanded);
+  const [snoozedExpanded, setSnoozedExpanded] = useState(readSnoozedExpanded);
   const [collapsedDates, setCollapsedDates] = useState(readCollapsedDates);
   const isMac = useIsMac();
   const shortcuts = useShortcuts();
@@ -745,7 +789,9 @@ export function MailApp() {
         : NO_THREADS,
     [searchWords, openGroup, senderView, inDrill, folder, listThreads, priority],
   );
-  const { items, dockGroups } = useMemo(() => {
+  const { items: mailItems, dockGroups } = useMemo(() => {
+    // One that came back and was looked at is listed where its reminder is, in every list of the Inbox.
+    const dateOf = snoozeLayout ? (thread: Thread) => listedAt(thread, snoozes.get(thread.id)) : undefined;
     const top = new Set(best.map((thread) => thread.id));
     const others = (list: Thread[]) => (top.size === 0 ? list : list.filter((thread) => !top.has(thread.id)));
     const withTop = (rest: ListItem[]): ListItem[] =>
@@ -761,9 +807,9 @@ export function MailApp() {
     if (!focused || openGroup) {
       // Drafts keep their pinned ones at the top, under a heading, as the Inbox does.
       const pinnedSection = folder === "drafts" && !inDrill ? { collapsed: pinnedCollapsed } : undefined;
-      return { items: withTop(buildFlatList(others(listThreads), now, { pinnedSection, collapsedSections: collapsedDates, since: olderSince })), dockGroups: [] };
+      return { items: withTop(buildFlatList(others(listThreads), now, { pinnedSection, collapsedSections: collapsedDates, since: olderSince, dateOf })), dockGroups: [] };
     }
-    const all = buildFocusedList(others(threads), { now, categories, pinnedCollapsed, collapsedSections: collapsedDates, since: olderSince });
+    const all = buildFocusedList(others(threads), { now, categories, pinnedCollapsed, collapsedSections: collapsedDates, since: olderSince, dateOf });
     // Minimized categories leave the category rows (and their place in the keyboard navigation).
     const isDocked = (item: ListItem): item is GroupListItem => item.type === "group" && !searching && minimized.has(item.kind);
     const rest: ListItem[] = all.filter((item) => !isDocked(item));
@@ -782,7 +828,17 @@ export function MailApp() {
     const slim = minimizedExpanded ? docked.map((group): ListItem => ({ ...group, slim: true })) : [];
     rest.splice(at < 0 ? rest.length : at, 0, heading, ...slim);
     return { items: withTop(rest), dockGroups: docked };
-  }, [best, focused, openGroup, folder, inDrill, threads, listThreads, now, categories, pinnedCollapsed, collapsedDates, searching, minimized, categoryLayout, minimizedExpanded, olderSince]);
+  }, [best, focused, openGroup, folder, inDrill, threads, listThreads, now, categories, pinnedCollapsed, collapsedDates, searching, minimized, categoryLayout, minimizedExpanded, olderSince, snoozeLayout, snoozes]);
+  // Not inside a category, whose list is only its own. The Sender view shows one sender's mail, so there only the reminders.
+  const items = useMemo(
+    () =>
+      snoozeLayout && !openGroup
+        ? withSnoozeSections(mailItems, { back: snoozeLayout.back, waiting: senderView ? NO_THREADS : snoozeLayout.waiting }, snoozes, snoozedExpanded)
+        : mailItems,
+    [mailItems, openGroup, senderView, snoozeLayout, snoozes, snoozedExpanded],
+  );
+  /** Rows to show although the list has no mail of its own. */
+  const hasSnoozed = items.length > 0 && snoozeLayout !== null && snoozeLayout.back.length + snoozeLayout.waiting.length > 0;
   const navigable = useMemo(() => items.filter((item) => item.type !== "section"), [items]);
   /**
    * Split view: the selected conversation is read beside the list instead of replacing it. The Drafts
@@ -800,11 +856,13 @@ export function MailApp() {
         ? // A conversation the server no longer has stays as it was while it is open, to say what happened.
           ((held?.gone && held.thread.id === id ? held.thread : undefined) ??
           (inDrill ? drillThreads : allThreads).find((thread) => thread.id === id) ??
+          // A snoozed one can be from Sent, from a folder that is not shown, or older than what was read.
+          (inDrill || folder !== "inbox" ? undefined : snoozedMail.find((thread) => thread.id === id)) ??
           // A draft written here is not in the server's list: it is found among the Drafts rows.
           localDraftThreads.find((thread) => thread.id === id) ??
           (held?.thread.id === id ? held.thread : undefined))
         : undefined,
-    [inDrill, drillThreads, allThreads, localDraftThreads, held],
+    [inDrill, drillThreads, allThreads, folder, snoozedMail, localDraftThreads, held],
   );
   const openThread = useMemo(() => threadFor(openThreadId), [threadFor, openThreadId]);
   useEffect(() => {
@@ -1000,7 +1058,8 @@ export function MailApp() {
   useEffect(() => {
     if (!pendingOpen) return;
     const id = `${pendingOpen.accountId}:${pendingOpen.threadId}`;
-    if (folder === pendingOpen.folder && !inDrill && allThreads.some((thread) => thread.id === id)) {
+    const listed = allThreads.some((thread) => thread.id === id) || (folder === "inbox" && snoozedMail.some((thread) => thread.id === id));
+    if (folder === pendingOpen.folder && !inDrill && listed) {
       const row = navigable.find((item) => item.type === "thread" && item.thread.id === id);
       if (row) setSelectedKey(row.key);
       showInPane(id);
@@ -1040,7 +1099,7 @@ export function MailApp() {
       cancelled = true;
       clearTimeout(giveUp);
     };
-  }, [pendingOpen, folder, inDrill, allThreads, navigable, showInPane]);
+  }, [pendingOpen, folder, inDrill, allThreads, snoozedMail, navigable, showInPane]);
   // Once the conversation on screen is another one (or none), Back is the list's again.
   useEffect(() => {
     if (fromTab?.thread && openThreadId !== fromTab.thread) setFromTab(null);
@@ -1091,6 +1150,16 @@ export function MailApp() {
     return () => clearTimeout(giveUp);
   }, [pendingPopIn, inlineSlot, shownMessageIds]);
   const selectedThread = selectedItem?.type === "thread" ? selectedItem.thread : undefined;
+  /** Snoozing takes a row out of the list on screen: in the Inbox list, not in a search, in Sent or in a Dashboard list. */
+  const snoozesLeave = !inDrill && folder === "inbox" && query.trim() === "";
+  // A reminder counts as looked at when the person leaves its conversation, so the row does not move while they read.
+  const readingId = openThreadId && !paneSelection && !onExtension ? openThreadId : null;
+  const wasReading = useRef<string | null>(null);
+  useEffect(() => {
+    const left = wasReading.current;
+    wasReading.current = readingId;
+    if (left && left !== readingId) markSnoozeSeen(left);
+  }, [readingId]);
 
   /** Moves the selection to the nearest row that is not part of `thread`, before it disappears. */
   const selectNeighbor = useCallback(
@@ -1154,14 +1223,14 @@ export function MailApp() {
 
   const actOnChecked = useCallback(
     (action: MailAction) => {
-      const targets = threads.filter((thread) => checked.has(thread.id));
+      const targets = selectable.filter((thread) => checked.has(thread.id));
       const ids = targets.flatMap((thread) =>
         listFolder === "inbox" ? idsForAction(action, thread) : thread.messages.map((message) => message.id),
       );
       act(action, ids, targets.flatMap((thread) => thread.messages));
       setChecked(new Set());
     },
-    [act, checked, listFolder, threads],
+    [act, checked, listFolder, selectable],
   );
 
   const blocklist = useBlockList();
@@ -1498,6 +1567,19 @@ export function MailApp() {
         const next = !previous;
         try {
           window.localStorage.setItem(MINIMIZED_EXPANDED_KEY, next ? "1" : "0");
+        } catch (error) {
+          reportError("storage", "Could not remember the folded sections", error);
+          // Storage is a convenience; the fold still works for this session.
+        }
+        return next;
+      });
+      return;
+    }
+    if (key === SNOOZED_SECTION) {
+      setSnoozedExpanded((previous) => {
+        const next = !previous;
+        try {
+          window.localStorage.setItem(SNOOZED_EXPANDED_KEY, next ? "1" : "0");
         } catch (error) {
           reportError("storage", "Could not remember the folded sections", error);
           // Storage is a convenience; the fold still works for this session.
@@ -1913,11 +1995,83 @@ export function MailApp() {
   /** The hover button of a row: asks first, beside the button. A row inside a multi-selection acts on the whole selection. */
   const askUnsubscribe = useCallback(
     (thread: Thread, point: { x: number; y: number }) => {
-      const targets = checked.has(thread.id) && checked.size > 1 ? threads.filter((t) => checked.has(t.id)) : [thread];
+      const targets = checked.has(thread.id) && checked.size > 1 ? selectable.filter((t) => checked.has(t.id)) : [thread];
       setUnsubscribeAsk({ ...point, threads: targets });
     },
-    [checked, threads],
+    [checked, selectable],
   );
+
+  /** Conversations that can be snoozed: not drafts, and not what is in the Trash or Spam. */
+  const snoozableOf = useCallback(
+    (targets: readonly Thread[]) => targets.filter((thread) => canSnooze(threadFolder(thread)) && !isLocalDraftThread(thread)),
+    [threadFolder],
+  );
+  const isPutAway = useCallback(
+    (thread: Thread) => {
+      const snooze = snoozes.get(thread.id);
+      return snooze !== undefined && snoozeState(snooze) === "waiting";
+    },
+    [snoozes],
+  );
+  /** The snooze choices beside a row or the toolbar, and the calendar behind "Pick date & time…". */
+  const [snoozeMenu, setSnoozeMenu] = useState<{ x: number; y: number; threads: Thread[] } | null>(null);
+  const [snoozePick, setSnoozePick] = useState<{ x: number; y: number; threads: Thread[] } | null>(null);
+  const snoozeThreads = useCallback(
+    async (given: readonly Thread[], until: number) => {
+      const targets = snoozableOf(given);
+      if (targets.length === 0) return;
+      setChecked(new Set());
+      // The conversation being read stays open, like one being archived; its row leaves the list.
+      if (snoozesLeave && targets.length === 1) selectNeighbor(targets[0]!, openThreadId === targets[0]!.id);
+      try {
+        const { ref } = await snoozeConversations(targets, until);
+        const what = targets.length === 1 ? "Snoozed" : `${targets.length} conversations snoozed`;
+        toast(`${what} until ${snoozeTimeLabel(until)}`, ref ? { action: { label: "Undo", onClick: () => undoStack.undo(ref) } } : {});
+      } catch (error) {
+        toast.error(`Could not snooze: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+    [openThreadId, selectNeighbor, snoozableOf, snoozesLeave],
+  );
+  const stopSnooze = useCallback(async (targets: readonly Thread[]) => {
+    setChecked(new Set());
+    try {
+      await stopSnoozing(targets);
+    } catch (error) {
+      toast.error(`Could not stop snoozing: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }, []);
+  /** The snooze choices as menu entries, for the context menu and for the menu of the shortcut and the hover button. */
+  const snoozeEntries = useCallback(
+    (targets: Thread[], at: { x: number; y: number }): MenuEntry[] =>
+      snoozeChoices({
+        onSnooze: (until) => void snoozeThreads(targets, until),
+        onPick: () => setSnoozePick({ x: at.x, y: at.y, threads: targets }),
+        onStop: targets.some(isPutAway) ? () => void stopSnooze(targets) : undefined,
+      }),
+    [isPutAway, snoozeThreads, stopSnooze],
+  );
+  /**
+   * Opens the choices for a conversation, or for the selection it is part of. Without a point (the shortcut) they open under
+   * its toolbar button, or under its row.
+   */
+  const askSnooze = useCallback(
+    (thread: Thread, point: { x: number; y: number } | null) => {
+      const targets = snoozableOf(checked.has(thread.id) && checked.size > 0 ? selectable.filter((t) => checked.has(t.id)) : [thread]);
+      if (targets.length === 0) return;
+      const button = fullOpen ? document.querySelector<HTMLElement>(`[${SNOOZE_ANCHOR}]`) : null;
+      const row = document.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(thread.id)}"]`);
+      const box = (button ?? row)?.getBoundingClientRect();
+      setSnoozeMenu({ ...(point ?? { x: (box?.left ?? 0) + (button ? 0 : 56), y: box?.bottom ?? 120 }), threads: targets });
+    },
+    [checked, fullOpen, selectable, snoozableOf],
+  );
+  /** What the email view's snooze button and bar do. */
+  const snoozingFor = (thread: Thread): SnoozeActions => ({
+    onSnooze: (until) => void snoozeThreads([thread], until),
+    onPick: (at) => setSnoozePick({ ...at, threads: [thread] }),
+    onStop: () => void stopSnooze([thread]),
+  });
 
   /** The commands of the menu on screen, built from the current state of its item. */
   const menuEntries = useMemo((): MenuEntry[] => {
@@ -1957,6 +2111,20 @@ export function MailApp() {
       });
       const actions = actionsForThread(threadFolder(thread), thread, shortcuts);
       for (const entry of actions.filter((a) => !isDanger(a.action))) entries.push(actionEntry(entry));
+      {
+        // A menu opened on a row inside a multi-selection acts on the whole selection.
+        const targets = snoozableOf(checked.has(thread.id) && checked.size > 1 ? selectable.filter((t) => checked.has(t.id)) : [thread]);
+        if (targets.length > 0) {
+          entries.push({
+            id: "snooze",
+            label: SNOOZE_LABEL,
+            icon: AlarmClock,
+            hint: shortcutHint(shortcuts.snooze),
+            run: () => undefined,
+            children: snoozeEntries(targets, itemMenu),
+          });
+        }
+      }
       if (categories.length > 0 && listFolder !== "sent" && listFolder !== "drafts") {
         // A menu opened on a row inside a multi-selection acts on the whole selection.
         const targets = checked.has(thread.id) && checked.size > 1 ? [...checked] : [thread.id];
@@ -1994,7 +2162,7 @@ export function MailApp() {
       // Priority is offered in Sent too (the people it was sent to), unlike Mute and Block.
       if (listFolder !== "drafts") {
         // A menu opened on a row inside a multi-selection acts on the whole selection, like the bulk bar's Priority.
-        const selection = checked.has(thread.id) && checked.size > 1 ? threads.filter((t) => checked.has(t.id)) : null;
+        const selection = checked.has(thread.id) && checked.size > 1 ? selectable.filter((t) => checked.has(t.id)) : null;
         entries.push({
           id: "priority",
           label: "Priority",
@@ -2033,7 +2201,7 @@ export function MailApp() {
       if (listFolder !== "sent" && listFolder !== "drafts") {
         // A menu opened on a row inside a multi-selection acts on the whole selection.
         const targets =
-          checked.has(thread.id) && checked.size > 1 ? threads.filter((t) => checked.has(t.id)) : [thread];
+          checked.has(thread.id) && checked.size > 1 ? selectable.filter((t) => checked.has(t.id)) : [thread];
         const sections = muteSections(
           mutedCheck(notifySettings, [...new Set(targets.map((t) => t.accountId))]),
           targets,
@@ -2070,7 +2238,7 @@ export function MailApp() {
         // A menu opened on a row inside a multi-selection acts on the whole selection. The command stays
         // when only some of them can be unsubscribed from; the others are simply skipped.
         const targets =
-          checked.has(thread.id) && checked.size > 1 ? threads.filter((t) => checked.has(t.id)) : [thread];
+          checked.has(thread.id) && checked.size > 1 ? selectable.filter((t) => checked.has(t.id)) : [thread];
         const command = unsubscribeCommand(targets, unsubscribedLists);
         if (command.shown) {
           const { label, disabled } = unsubscribeButton(command, targets.length > 1);
@@ -2088,7 +2256,7 @@ export function MailApp() {
       if (listFolder !== "sent" && listFolder !== "drafts") {
         // A menu opened on a row inside a multi-selection acts on the whole selection: two or more merge, a merged one splits.
         const targets =
-          checked.has(thread.id) && checked.size > 1 ? threads.filter((t) => checked.has(t.id)) : [thread];
+          checked.has(thread.id) && checked.size > 1 ? selectable.filter((t) => checked.has(t.id)) : [thread];
         if (canMerge(targets)) {
           entries.push({ id: "merge", label: mergeLabel(targets.length), icon: Merge, run: () => void mergeThreads(targets) });
         } else if (targets.some(isMerged)) {
@@ -2118,14 +2286,14 @@ export function MailApp() {
       }
       // Mention to AI follows Merge and Split, in Sent too but not in Drafts. A menu opened on a row inside a multi-selection acts on the whole selection.
       if (listFolder !== "drafts") {
-        entries.push(mentionEntry(mentionState, checked.has(thread.id) && checked.size > 1 ? threads.filter((t) => checked.has(t.id)) : [thread], shortcutHint(shortcuts.openInApp)));
+        entries.push(mentionEntry(mentionState, checked.has(thread.id) && checked.size > 1 ? selectable.filter((t) => checked.has(t.id)) : [thread], shortcutHint(shortcuts.openInApp)));
       }
       // Spam, trash and delete go last, set apart from the everyday commands; Block follows Spam.
       const danger = actions.filter((a) => isDanger(a.action)).map(actionEntry);
       if (listFolder !== "sent" && listFolder !== "drafts") {
         // A menu opened on a row inside a multi-selection acts on the whole selection.
         const targets =
-          checked.has(thread.id) && checked.size > 1 ? threads.filter((t) => checked.has(t.id)) : [thread];
+          checked.has(thread.id) && checked.size > 1 ? selectable.filter((t) => checked.has(t.id)) : [thread];
         const sections = blockSections(blocklist, targets, ownAddresses);
         if (sections.length > 0) {
           const block: MenuEntry = {
@@ -2232,7 +2400,9 @@ export function MailApp() {
     unsubscribedLists,
     notifySettings,
     ownAddresses,
-    threads,
+    selectable,
+    snoozableOf,
+    snoozeEntries,
     openFromList,
     shortcuts,
     mentionState,
@@ -2607,13 +2777,13 @@ export function MailApp() {
         case "pin":
           if (bulk) {
             // Same toggle as the bar's button: unpin only when everything selected is already pinned.
-            const allPinned = threads.filter((thread) => checked.has(thread.id)).every((thread) => thread.pinned);
+            const allPinned = selectable.filter((thread) => checked.has(thread.id)).every((thread) => thread.pinned);
             act_(allPinned ? "unpin" : "pin");
           } else if (target) act_(target.pinned ? "unpin" : "pin");
           break;
         case "toggleRead":
           if (bulk) {
-            const anyUnread = threads.some((thread) => checked.has(thread.id) && thread.unread);
+            const anyUnread = selectable.some((thread) => checked.has(thread.id) && thread.unread);
             act_(anyUnread ? "markRead" : "markUnread");
           } else if (target) act_(target.unread ? "markRead" : "markUnread");
           else if (!fullOpen && selectedItem?.type === "group") {
@@ -2621,6 +2791,12 @@ export function MailApp() {
             toggleGroupRead(selectedItem.kind, selectedItem.hasUnread);
           }
           break;
+        case "snooze": {
+          if (event.repeat) break;
+          const [first] = snoozableOf(bulk ? selectable.filter((thread) => checked.has(thread.id)) : target ? [target] : []);
+          if (first) askSnooze(first, null);
+          break;
+        }
         case "compose":
           startCompose();
           break;
@@ -2631,7 +2807,7 @@ export function MailApp() {
           // The same command as the Mention button's face: the app used last, on the selection or the open
           // conversation. Greyed out there means nothing here (and not in Drafts).
           if (event.repeat || !mentionState.ready || !mentionState.face || targetFolder === "drafts") break;
-          const mentioned = bulk ? threads.filter((thread) => checked.has(thread.id)) : target ? [target] : [];
+          const mentioned = bulk ? selectable.filter((thread) => checked.has(thread.id)) : target ? [target] : [];
           if (mentioned.length > 0) void mentionThreads(mentioned, mentionState.face);
           break;
         }
@@ -2681,7 +2857,9 @@ export function MailApp() {
     checked,
     actOnChecked,
     extendSelection,
-    threads,
+    selectable,
+    snoozableOf,
+    askSnooze,
     selectedItem,
     categoryLayout,
     selectedThread,
@@ -2699,8 +2877,8 @@ export function MailApp() {
   ]);
 
   const selectedThreads = useMemo(
-    () => checked.size ? threads.filter((thread) => checked.has(thread.id)) : NO_THREADS,
-    [checked, threads],
+    () => checked.size ? selectable.filter((thread) => checked.has(thread.id)) : NO_THREADS,
+    [checked, selectable],
   );
   /**
    * The buttons of the multi-selection bar: Pin, read/unread, then a move to each folder. The
@@ -2754,6 +2932,15 @@ export function MailApp() {
         <span className="mr-2 whitespace-nowrap text-sm text-muted-foreground">{checked.size} selected</span>
         <span className="mr-1 groove-v h-5" />
         {bulkActions.filter(({ action }) => !MOVE_ACTIONS.has(action)).map(bulkButton)}
+        {snoozableOf(selectedThreads).length > 0 && (
+          <SnoozeMenuButton
+            placement="bar"
+            snoozed={selectedThreads.some(isPutAway)}
+            onSnooze={(until) => void snoozeThreads(selectedThreads, until)}
+            onPick={(at) => setSnoozePick({ ...at, threads: selectedThreads })}
+            onStop={() => void stopSnooze(selectedThreads)}
+          />
+        )}
         {categories.length > 0 && listFolder !== "sent" && listFolder !== "drafts" && (
           <CategoryMenuButton
             placement="bar"
@@ -3017,6 +3204,7 @@ export function MailApp() {
           onMute={(kind, values) => muteThreads(kind, [paneThread], values)}
           onUnsubscribe={() => void unsubscribeThreads([paneThread])}
           onSplit={(which) => void splitThreads([viewedThread ?? paneThread], which)}
+          snoozing={snoozingFor(paneThread)}
           onSearch={searchFrom}
           onGone={(ids) => forgetGone(viewedThread ?? paneThread, ids)}
           shortcutsDisabled={activeComposer || dialogOpen}
@@ -3045,6 +3233,7 @@ export function MailApp() {
         accounts={accounts}
         onNavigate={navigateFolder}
         drafts={savedDrafts.length}
+        scheduled={scheduled.length}
         onOpenSettings={() => setSettingsDialog({ open: true, tab: "appearance", adding: false })}
         aiOff={ai !== null && !ai.configured}
         sorting={ai?.pending ?? 0}
@@ -3116,6 +3305,7 @@ export function MailApp() {
             onMute={(kind, values) => muteThreads(kind, [openThread], values)}
             onUnsubscribe={() => void unsubscribeThreads([openThread])}
             onSplit={(which) => void splitThreads([viewedThread ?? openThread], which)}
+            snoozing={snoozingFor(openThread)}
             onSearch={searchFrom}
             onGone={(ids) => forgetGone(viewedThread ?? openThread, ids)}
             shortcutsDisabled={activeComposer || dialogOpen}
@@ -3173,6 +3363,7 @@ export function MailApp() {
                       onToggleGroupRead={toggleGroupRead}
                       onThreadAction={actOnThread}
                       onThreadUnsubscribe={askUnsubscribe}
+                      onThreadSnooze={askSnooze}
                       onItemMenu={openItemMenu}
                       onToggleSection={toggleSection}
                       minimized={categoryLayout === "vertical" ? dockGroups : undefined}
@@ -3228,12 +3419,12 @@ export function MailApp() {
               onManage={() => openAccounts(false)}
             />
 
-            {folder === "sent" && <ScheduledMail scope={scope} onVisible={setScheduledCount} />}
+            {folder === "sent" && <ScheduledMail entries={scopedScheduled} />}
             {showNoAccounts ? (
               <NoAccounts demo={api.system.demo} onAdd={() => openAccounts(true)} />
             ) : loading && allThreads.length === 0 ? (
               <ListSkeleton />
-            ) : listThreads.length === 0 && !(folder === "sent" && scheduledCount) ? (
+            ) : listThreads.length === 0 && !hasSnoozed && !(folder === "sent" && scopedScheduled.length > 0) ? (
               <EmptyList
                 folder={folder}
                 query={query}
@@ -3273,6 +3464,7 @@ export function MailApp() {
                   onToggleGroupRead={toggleGroupRead}
                   onThreadAction={actOnThread}
                       onThreadUnsubscribe={askUnsubscribe}
+                      onThreadSnooze={askSnooze}
                   onItemMenu={openItemMenu}
                   onToggleSection={toggleSection}
                   minimized={categoryLayout === "vertical" ? dockGroups : undefined}
@@ -3320,6 +3512,21 @@ export function MailApp() {
         >
           <span aria-hidden className="pointer-events-none fixed size-0" style={{ left: deleteConfirm.x, top: deleteConfirm.y }} />
         </ConfirmPopover>
+      )}
+
+      {snoozeMenu && (
+        <ItemMenu x={snoozeMenu.x} y={snoozeMenu.y} entries={snoozeEntries(snoozeMenu.threads, snoozeMenu)} onClose={() => setSnoozeMenu(null)} />
+      )}
+      {snoozePick && (
+        <SnoozePicker
+          at={snoozePick}
+          value={snoozes.get(snoozePick.threads[0]?.id ?? "")?.until}
+          onSet={(until) => {
+            void snoozeThreads(snoozePick.threads, until);
+            setSnoozePick(null);
+          }}
+          onClose={() => setSnoozePick(null)}
+        />
       )}
 
       <TargetsDialog ask={targetsAskState} onClose={() => setTargetsAsk(null)} />

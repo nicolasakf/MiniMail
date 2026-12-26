@@ -63,9 +63,11 @@ interface RailButtonProps {
   showHint?: boolean;
   /** A count shown on the corner of the icon; nothing shows at 0. */
   badge?: number;
+  /** What the count is of, said after it in the tooltip when the label does not tell. */
+  badgeNote?: string;
 }
 
-function RailButton({ icon: Icon, label, active = false, onClick, shortcut, showHint = false, badge = 0 }: RailButtonProps) {
+function RailButton({ icon: Icon, label, active = false, onClick, shortcut, showHint = false, badge = 0, badgeNote }: RailButtonProps) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -106,7 +108,7 @@ function RailButton({ icon: Icon, label, active = false, onClick, shortcut, show
       </TooltipTrigger>
       <TooltipContent side="right">
         {label}
-        {badge > 0 && ` (${badge})`}
+        {badge > 0 && ` (${badge}${badgeNote ? ` ${badgeNote}` : ""})`}
         {shortcut && <ShortcutHint hint={shortcut} />}
       </TooltipContent>
     </Tooltip>
@@ -129,6 +131,8 @@ interface RailProps {
   onNavigate: (folder: MailFolder) => void;
   /** Drafts saved on this computer, across every account; shown as a badge on the Drafts button. */
   drafts?: number;
+  /** Messages waiting to be sent later, across every account; shown as a badge on the Sent button. */
+  scheduled?: number;
   /** The settings dialog opens from the button at the bottom. */
   onOpenSettings: () => void;
   /** AI sorting is off (no key); flagged on the settings button. */
@@ -222,6 +226,7 @@ export function Rail({
   onOpenDashboard,
   onNavigate,
   drafts = 0,
+  scheduled = 0,
   onOpenSettings,
   aiOff,
   sorting = 0,
@@ -273,7 +278,8 @@ export function Rail({
               label={FOLDER_TITLES[target]}
               active={!activeExtension && !dashboard && folder === target}
               onClick={() => onNavigate(target)}
-              badge={target === "drafts" ? drafts : 0}
+              badge={target === "drafts" ? drafts : scheduled}
+              badgeNote={target === "sent" ? "scheduled" : undefined}
               {...shortcut(target === "drafts" ? "draftsFolder" : "sentFolder")}
             />
           ))}

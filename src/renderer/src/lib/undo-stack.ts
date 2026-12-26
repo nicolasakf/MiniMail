@@ -112,6 +112,14 @@ export const undoStack = {
     return execute(folded);
   },
 
+  /** Forgets one action that can no longer be taken back. */
+  drop(ref: string): void {
+    const kept = stack.filter((entry) => entry.ref !== ref);
+    if (kept.length === stack.length) return;
+    stack = kept;
+    changed();
+  },
+
   has(ref: string): boolean {
     return stack.some((entry) => entry.ref === ref);
   },

@@ -10,9 +10,9 @@ import { api } from "@/lib/api";
 
 import { composeTimeLabel } from "@/lib/send-later";
 
-export function ScheduledMail({ scope, onVisible }: { scope: string; onVisible: (count: number) => void }) {
+/** The messages waiting to be sent, of every account, kept current. */
+export function useScheduledMail(): ScheduledMessage[] {
   const [entries, setEntries] = useState<ScheduledMessage[]>([]);
-  const [canceling, setCanceling] = useState<string>();
   useEffect(() => {
     let active = true;
     const refresh = () => {
@@ -24,14 +24,17 @@ export function ScheduledMail({ scope, onVisible }: { scope: string; onVisible: 
     const stop = api.drafts.onChanged(refresh);
     return () => { active = false; stop(); };
   }, []);
-  const visible = entries.filter((item) => scope === "all" || item.accountId === scope);
-  useEffect(() => { onVisible(visible.length); }, [onVisible, visible.length]);
-  if (!visible.length) return null;
+  return entries;
+}
+
+export function ScheduledMail({ entries }: { entries: readonly ScheduledMessage[] }) {
+  const [canceling, setCanceling] = useState<string>();
+  if (!entries.length) return null;
 
   return (
     <section className="shrink-0 edge-b px-4 py-3" aria-label="Scheduled messages">
       <h2 className="mb-2 text-sm font-medium">Scheduled</h2>
-      {visible.map((item) => (
+      {entries.map((item) => (
         <div key={item.id} className="corner-squircle flex items-center gap-3 rounded-xl px-2 py-1.5 text-sm transition-shadow hover:plate-2">
           <Clock3 className="size-4 shrink-0 text-muted-foreground" />
           <div className="min-w-0 flex-1">

@@ -71,6 +71,7 @@ export const SEARCH_FIELDS: readonly SearchFieldDef[] = [
       { value: "pinned", hint: "Pinned" },
       { value: "replied", hint: "You replied to it" },
       { value: "priority", hint: "From a priority sender or conversation" },
+      { value: "snoozed", hint: "Snoozed, or back and not opened yet" },
     ],
   },
   { name: "in", hint: "Which folder", values: FOLDERS.map(([value, hint]) => ({ value, hint })) },
@@ -195,6 +196,8 @@ export interface SearchLookups {
   categoryName?: (categoryId: string) => string;
   /** Whether the message counts as priority, for `is:priority`. */
   isPriority?: (message: MessageSummary) => boolean;
+  /** Whether the message's conversation is snoozed, for `is:snoozed`. */
+  isSnoozed?: (message: MessageSummary) => boolean;
   /** More text of a message that plain words may match, lower case: its saved text. */
   textOf?: (message: MessageSummary) => string;
   /** Whether a message is in a view the CLI opened, for `view:`. The name is lower case. Without it `view:` matches nothing. */
@@ -267,6 +270,8 @@ function valueTest(field: SearchField, value: string, lookups: SearchLookups): M
           return (message) => message.answered;
         case "priority":
           return (message) => lookups.isPriority?.(message) ?? false;
+        case "snoozed":
+          return (message) => lookups.isSnoozed?.(message) ?? false;
         default:
           return () => false;
       }

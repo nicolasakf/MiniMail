@@ -95,6 +95,19 @@ const api: MiniMailApi = {
     split: (request) => invoke(IPC.threadsSplit, request),
     revert: (change) => invoke(IPC.threadsRevert, change),
   },
+  snooze: {
+    list: () => invoke(IPC.snoozeList),
+    rows: () => invoke(IPC.snoozeRows),
+    set: (targets, until) => invoke(IPC.snoozeSet, targets, until),
+    clear: (targets) => invoke(IPC.snoozeClear, targets),
+    seen: (targets) => invoke(IPC.snoozeSeen, targets),
+    revert: (change) => invoke(IPC.snoozeRevert, change),
+    onChanged: (listener) => {
+      const handler = (_event: unknown, snoozes: Parameters<typeof listener>[0]) => listener(snoozes);
+      ipcRenderer.on(IPC.snoozeChanged, handler);
+      return () => ipcRenderer.removeListener(IPC.snoozeChanged, handler);
+    },
+  },
   completion: {
     suggest: (request) => invoke(IPC.completionSuggest, request),
   },
@@ -229,6 +242,11 @@ const api: MiniMailApi = {
   },
   system: {
     openExternal: (url) => invoke(IPC.openExternal, url),
+    onScrollGesture: (listener) => {
+      const handler = (_event: unknown, phase: "begin" | "end", at: number) => listener(phase, at);
+      ipcRenderer.on(IPC.scrollGesture, handler);
+      return () => ipcRenderer.removeListener(IPC.scrollGesture, handler);
+    },
     platform: process.platform,
     demo: false,
   },

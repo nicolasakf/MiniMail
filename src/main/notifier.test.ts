@@ -46,11 +46,14 @@ function setup(initial: Partial<NotificationSettings> = {}) {
   let focused = false;
   let awake = true;
   const priority = new Set<string>();
+  const snoozed = new Set<string>();
   const codes = new Map<string, string>();
   const codeLookup = vi.fn(async (item: MessageSummary) => codes.get(item.id) ?? null);
   const notifier = new Notifier({
     settings: () => settings,
     isPriority: (item) => priority.has(item.from.email),
+    snoozed: (item) => snoozed.has(item.threadId),
+    own: () => new Set(["me@acme.com"]),
     list: async (folder): Promise<ListResult> => ({ messages: [...folders[folder]], errors: [] }),
     accountIds: () => ["a1"],
     focused: () => focused,
@@ -73,6 +76,7 @@ function setup(initial: Partial<NotificationSettings> = {}) {
     toasts,
     badge,
     codeLookup,
+    snoozed,
     /** Marks these sender addresses as priority. */
     priority: (...emails: string[]) => emails.forEach((email) => priority.add(email)),
     /** Registers a verification code for a message id. */
@@ -506,5 +510,59 @@ describe("NotificationSettingsStore", () => {
     t.folders.inbox = [message("1")];
     await t.check();
     expect(t.shown).toEqual([{ title: "New mail", body: "", silent: true, open: expect.objectContaining({ accountId: "a1" }) }]);
+  });
+});
+
+describe("reminders of snoozed conversations", () => {
+  it("names who the conversation is with, despite mutes and folders, and opens it", () => {
+    const t = setup({ mutedSenders: ["@acme.com"], mutedThreads: ["a1:t1"], folders: [] });
+    t.notifier.remind([{ message: message("1", { folder: "archive" }), awaiting: false }]);
+    expect(t.shown).toEqual([
+      { title: "Back from snooze: Sender 1", body: "Subject 1", silent: false, open: { accountId: "a1", threadId: "t1", folder: "archive", messageId: "a1|inbox|1" } },
+    ]);
+  });
+
+  it("says nobody replied, naming who the message went to", () => {
+    const t = setup();
+    const mine = message("1", { folder: "sent", from: { name: "Me", email: "me@acme.com" }, to: [{ name: "Anna", email: "anna@x.com" }] });
+    t.notifier.remind([{ message: mine, awaiting: true }]);
+    expect(t.shown[0]).toMatchObject({ title: "No reply yet: Anna", open: { folder: "sent" } });
+  });
+
+  it("shows one notification for several due at once", () => {
+    const t = setup();
+    t.notifier.remind(["1", "2", "3"].map((id) => ({ message: message(id), awaiting: false })));
+    expect(t.shown).toEqual([{ title: "3 conversations are back from snooze", body: "Sender 1, Sender 2 and 1 other", silent: false }]);
+  });
+
+  it("keeps to the account's detail, sound and switch", () => {
+    const hidden = setup({ content: "hidden", sound: false });
+    hidden.notifier.remind([{ message: message("1"), awaiting: false }]);
+    expect(hidden.shown[0]).toMatchObject({ title: "Back from snooze", body: "", silent: true });
+    const sender = setup({ content: "sender" });
+    sender.notifier.remind([{ message: message("1"), awaiting: false }]);
+    expect(sender.shown[0]).toMatchObject({ title: "Back from snooze: Sender 1", body: "" });
+    const off = setup({ enabled: false });
+    off.notifier.remind([{ message: message("1"), awaiting: false }]);
+    expect(off.shown).toEqual([]);
+  });
+
+  it("is a toast with MiniMail in front, unless system notifications were chosen for that", () => {
+    const quiet = setup({ whenOpen: "quiet" });
+    quiet.focus(true);
+    quiet.notifier.remind([{ message: message("1"), awaiting: false }]);
+    expect([quiet.toasts.length, quiet.shown.length]).toEqual([1, 0]);
+    const system = setup({ whenOpen: "notification" });
+    system.focus(true);
+    system.notifier.remind([{ message: message("1"), awaiting: false }]);
+    expect([system.toasts.length, system.shown.length]).toEqual([0, 1]);
+  });
+
+  it("leaves what is snoozed out of the Dock badge", async () => {
+    const t = setup();
+    t.folders.inbox = [message("1"), message("2")];
+    t.snoozed.add("t1");
+    await t.check();
+    expect(t.badge.at(-1)).toBe(1);
   });
 });

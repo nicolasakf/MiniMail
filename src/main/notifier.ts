@@ -45,7 +45,18 @@ export interface NotifierDeps {
   setBadge: (count: number) => void;
   /** Looks up a one-time sign-in code for an in-app toast when full content is shown. */
   code?: (message: MessageSummary) => Promise<string | null>;
+  /** Whether the message's conversation is snoozed: it is out of the list, so the Dock badge leaves it out too. */
+  snoozed?: (message: MessageSummary) => boolean;
+  /** The person's own addresses, lower case: a reminder about their own message names who it went to. */
+  own?: () => ReadonlySet<string>;
   now?: () => Date;
+}
+
+/** A snoozed conversation whose time came, with its newest message. */
+export interface Reminder {
+  message: MessageSummary;
+  /** Nobody replied to what the person wrote. */
+  awaiting: boolean;
 }
 
 /**
@@ -117,6 +128,56 @@ export class Notifier {
       ...(open ? { open } : {}),
     });
     return (await outcome) ?? { status: "shown" };
+  }
+
+  /**
+   * Announces snoozed conversations that came back. The person asked for each one, so mutes, categories and folders do not
+   * hold them back; an account with notifications off stays silent, and its mail is on top of the list all the same. With
+   * MiniMail in front, the choice to stay quiet about new mail turns into a toast: a reminder nobody sees is none.
+   */
+  remind(reminders: readonly Reminder[]): void {
+    const settings = this.deps.settings();
+    const wanted = reminders.filter(({ message }) => settingsForAccount(settings, message.accountId).enabled);
+    if (wanted.length === 0) return;
+    const inFront = this.deps.focused();
+    const asToast = (message: MessageSummary) => inFront && settingsForAccount(settings, message.accountId).whenOpen !== "notification";
+    for (const toast of [true, false]) {
+      const batch = wanted.filter(({ message }) => asToast(message) === toast);
+      if (batch.length === 0) continue;
+      const notification = this.describeReminders(batch, settings);
+      if (!toast || !this.deps.toast(notification)) void this.deps.show(notification);
+    }
+  }
+
+  private describeReminders(batch: readonly Reminder[], settings: NotificationSettings): ShownNotification {
+    const own = this.deps.own?.() ?? new Set<string>();
+    const contentOf = ({ message }: Reminder) => settingsForAccount(settings, message.accountId).content;
+    const silent = !batch.some(({ message }) => settingsForAccount(settings, message.accountId).sound);
+    /** Who the conversation is with: the sender, or for the person's own message who it went to. */
+    const nameOf = ({ message }: Reminder): string => {
+      const mine = own.has(message.from.email.trim().toLowerCase());
+      const other = mine ? message.to.find((contact) => !own.has(contact.email.trim().toLowerCase())) : undefined;
+      return other ? other.name.trim() || other.email : senderName(message);
+    };
+    const hidden = batch.some((reminder) => contentOf(reminder) === "hidden");
+    if (batch.length > 1) {
+      const names = [...new Set(batch.map(nameOf))];
+      const more = names.length - 2;
+      const named = `${names.slice(0, 2).join(", ")}${more > 0 ? ` and ${more} other${more === 1 ? "" : "s"}` : ""}`;
+      return { title: `${batch.length} conversations are back from snooze`, body: hidden ? "" : named, silent };
+    }
+    const reminder = batch[0]!;
+    const { message, awaiting } = reminder;
+    const open: OpenConversationRequest = {
+      accountId: message.accountId,
+      threadId: message.threadId,
+      folder: message.folder as NotifyFolder | "sent",
+      messageId: message.id,
+    };
+    const what = awaiting ? "No reply yet" : "Back from snooze";
+    if (hidden) return { title: what, body: "", silent, open };
+    const body = contentOf(reminder) === "sender" ? "" : message.subject.trim() || "(no subject)";
+    return { title: `${what}: ${nameOf(reminder)}`, body, silent, open };
   }
 
   /** Looks for new mail and notifies. Safe to call as often as you like. */
@@ -203,7 +264,7 @@ export class Notifier {
       }
       if (folder === "inbox" && settings.dockBadge) {
         unread = result.messages.filter(
-          (message) => message.unread && own.get(message.accountId)?.enabled === true,
+          (message) => message.unread && own.get(message.accountId)?.enabled === true && this.deps.snoozed?.(message) !== true,
         ).length;
       }
     }

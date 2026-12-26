@@ -7,6 +7,7 @@ import type { ComposeLibrary } from "./compose-library";
 import type { SortEstimate } from "./sort-estimate";
 import type { MergeThreadsRequest, SplitThreadsRequest, ThreadLinkChange } from "./thread-links";
 import type { SortRange } from "./sort-range";
+import type { Snooze, SnoozeChange, SnoozeTarget } from "./snooze";
 import type { CompletionRequest, CompletionSettings } from "./completion";
 import type { ImapSettings } from "./imap-settings";
 import type { MentionApp, MentionAppId } from "./mention";
@@ -176,6 +177,22 @@ export interface MiniMailApi {
     /** Puts the links as they were before `change` (the Undo of a merge or a split). */
     revert(change: ThreadLinkChange): Promise<void>;
   };
+  snooze: {
+    /** Every snoozed conversation, those that came back and are still marked included. */
+    list(): Promise<Snooze[]>;
+    /** The stored messages of those conversations, since the lists may not hold them. No network. */
+    rows(): Promise<MessageSummary[]>;
+    /** Puts conversations away until a moment (ms). One already snoozed gets the new time. Answers what changed. */
+    set(targets: SnoozeTarget[], until: number): Promise<SnoozeChange>;
+    /** Forgets the snoozes of these conversations. Answers what changed. */
+    clear(targets: SnoozeTarget[]): Promise<SnoozeChange>;
+    /** The person looked at conversations that came back. */
+    seen(targets: SnoozeTarget[]): Promise<void>;
+    /** Puts the snoozes as they were before `change` (its Undo). */
+    revert(change: SnoozeChange): Promise<void>;
+    /** Fires with every record when one changed: snoozed, answered, back. */
+    onChanged(listener: (snoozes: Snooze[]) => void): () => void;
+  };
   aiRequest: {
     /** Changes the extra fields of the AI requests (`settings.json`) and answers with the change that takes it back. */
     apply(patch: AiRequestPatch): Promise<AiRequestPatch>;
@@ -321,6 +338,8 @@ export interface MiniMailApi {
   };
   system: {
     openExternal(url: string): Promise<void>;
+    /** Fingers began a scroll on the trackpad, or it ended, momentum included. `at` is `Date.now()` when it happened. */
+    onScrollGesture(listener: (phase: "begin" | "end", at: number) => void): () => void;
     platform: string;
     /** True when running the demo backend instead of real accounts. */
     demo: boolean;

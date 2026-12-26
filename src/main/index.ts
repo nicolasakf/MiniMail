@@ -13,6 +13,7 @@ import { IPC } from "@shared/ipc";
 import type { NotificationTestResult, OpenConversationRequest } from "@shared/notifications";
 import { storeLimitBytes } from "@shared/offline";
 import { isPriorityMessage } from "@shared/priority";
+import { SNOOZE_MAIL, snoozeState } from "@shared/snooze";
 import type { MessageSummary } from "@shared/types";
 
 import { AiRequestStore } from "./ai-request";
@@ -49,6 +50,8 @@ import { AiKeyStore, CategoryStore } from "./category-store";
 import { ClassificationTable } from "./classification-table";
 import { ThreadLinkTable } from "./thread-link-table";
 import { ThreadLinks } from "./thread-links";
+import { SnoozeTable } from "./snooze-table";
+import { Snoozes } from "./snoozes";
 import { removeLeftoverFiles } from "./leftover-files";
 import { mailDatabasePath } from "./mail-database-file";
 import { registerIpc, publishEvents } from "./ipc";
@@ -249,6 +252,11 @@ function createWindow(): void {
   });
   window.webContents.on("unresponsive", () => reportError("app", "The window stopped responding"));
   window.webContents.on("responsive", () => recordInfo("app", "The window responds again"));
+  // A wheel event does not tell the page when fingers start or finish a gesture; the swipe between pages needs both.
+  window.webContents.on("input-event", (_event, input) => {
+    if (input.type === "gestureScrollBegin") window.webContents.send(IPC.scrollGesture, "begin", Date.now());
+    else if (input.type === "gestureScrollEnd") window.webContents.send(IPC.scrollGesture, "end", Date.now());
+  });
   window.on("focus", () => {
     if (polling.focused(net.isOnline())) window.webContents.send(IPC.mailChanged);
   });
@@ -432,6 +440,8 @@ function openView(title: string, conversations: string[]): string {
 }
 
 let extensions: ExtensionHost | undefined;
+let snoozes: Snoozes | undefined;
+let snoozeTable: SnoozeTable | undefined;
 
 function startPolling(): void {
   const refresh = (): void => {
@@ -449,6 +459,7 @@ function startPolling(): void {
   pollTimer = setInterval(() => {
     if (polling.tick(net.isOnline(), service?.allPushing() ?? false)) refresh();
     extensions?.resume();
+    void snoozes?.check();
   }, POLL_INTERVAL_MS);
 }
 
@@ -492,6 +503,26 @@ if (!app.requestSingleInstanceLock()) {
     classificationTable = new ClassificationTable(savedText.database(), safeStorage);
     threadLinkTable = new ThreadLinkTable(savedText.database(), safeStorage);
     const threadLinks = new ThreadLinks(threadLinkTable);
+    snoozeTable = new SnoozeTable(savedText.database(), safeStorage);
+    const ownAddresses = () => new Set(store.list().map((account) => account.email.trim().toLowerCase()));
+    const snoozed = (snoozes = new Snoozes(snoozeTable, {
+      resolve: (accountId, threadId) => threadLinks.resolve(accountId, threadId),
+      messages: (target) => service!.conversations([target], SNOOZE_MAIL),
+      own: ownAddresses,
+      refresh: (accountIds) => service!.list({ folder: "inbox", accountIds }),
+      awake: () => polling.awake,
+      ready: () => polling.ready(net.isOnline()),
+      remind: (due) => {
+        recordInfo("mail", due.length === 1 ? "A conversation came back from snooze" : `${due.length} conversations came back from snooze`, "", {
+          context: due.map(({ message }) => message.subject).join("\n"),
+        });
+        notifier?.remind(due.map(({ snooze, message }) => ({ message, awaiting: snooze.awaiting })));
+      },
+      changed: () => {
+        mainWindow?.webContents.send(IPC.snoozeChanged, snoozed.list());
+        void notifier?.check(); // The Dock badge leaves out what is snoozed.
+      },
+    }));
     const categoryStore = new CategoryStore(join(userData, "categories.json"), classificationTable);
     const aiSettings = new AiSettingsStore(settings.section("ai"), { keyAlreadySet: keys.any() });
     const uiPrefs = new UiPrefsStore(settings.section("ui"));
@@ -536,7 +567,7 @@ if (!app.requestSingleInstanceLock()) {
     const rows = new RowStore(savedText.database(), safeStorage);
     rowStore = rows;
     importMailCache(join(userData, "mail-cache.json"), safeStorage, rows);
-    const searcher = new MailSearch(rows, savedText, threadLinks, searchViews);
+    const searcher = new MailSearch(rows, savedText, threadLinks, searchViews, (row) => snoozed.isSnoozed(row));
     const prefetcher = new BodyPrefetcher(() => offlineSettings.get(), isNetworkOnline, Date.now, (date) => savedText.hasRoomFor(date));
     perfLog("stores loaded", `${store.list().length} accounts`);
     service = new MailService(
@@ -558,6 +589,7 @@ if (!app.requestSingleInstanceLock()) {
       () => offlineSettings.get().downloadOlder,
     );
     service.onAccountAdded = () => history?.accountAdded();
+    service.onAccountRemoved = (accountId) => snoozed.dropAccount(accountId);
     service.downloads = {
       online: isNetworkOnline,
       limited: (accountId) => history!.limited(accountId),
@@ -618,6 +650,8 @@ if (!app.requestSingleInstanceLock()) {
       list: (folder) => service!.list({ folder, limit: 40 }),
       accountIds: () => service!.listAccounts().map((account) => account.id),
       isPriority: isPriorityRow,
+      snoozed: (row) => snoozed.isWaiting(row),
+      own: ownAddresses,
       focused: () => BrowserWindow.getFocusedWindow() !== null,
       awake: () => polling.awake,
       setBadge: setDockBadge,
@@ -710,6 +744,10 @@ if (!app.requestSingleInstanceLock()) {
       openConversation,
       openView,
       rows: (ids) => resolveRows((query) => service!.list(query), ids, (missing) => service!.stored(missing)),
+      snoozedUntil: (row) => {
+        const snooze = snoozed.of(row);
+        return snooze && snoozeState(snooze) !== "seen" ? snooze.until : null;
+      },
       conversation: (id) => service!.conversation(id),
       // Downloading a forwarded message's files can take longer than any other request.
       page: (request, answerTimeoutMs) => {
@@ -789,7 +827,10 @@ if (!app.requestSingleInstanceLock()) {
       ready: tabsReady,
       changed: () => mainWindow?.webContents.send(IPC.extensionsChanged),
     });
-    rows.onChange = () => extensions?.refresh();
+    rows.onChange = () => {
+      extensions?.refresh();
+      void snoozed.check(); // An answer that arrived brings its conversation back.
+    };
     savedText.onSaved = () => extensions?.textSaved();
     savedText.onDropAccount = (accountId) => extensions?.dropAccount(accountId);
     cliServer = new CliServer({
@@ -865,6 +906,7 @@ if (!app.requestSingleInstanceLock()) {
       pageBridge: bridge,
       updater,
       history,
+      snoozes: snoozed,
       mention,
       extensions,
     });
@@ -914,6 +956,7 @@ if (!app.requestSingleInstanceLock()) {
     rowStore?.close();
     classificationTable?.close();
     threadLinkTable?.close();
+    snoozeTable?.close();
     logoCache?.close();
     bodyStore?.close();
     void attachmentFiles?.cleanup();

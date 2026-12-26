@@ -5,7 +5,6 @@ import { AlertCircle, CalendarClock, ChevronDown, Clock3, Loader2, Paperclip, Se
 import type { DraftAttachment, ForwardedMessage } from "@shared/types";
 
 import { Button } from "@/components/ui/button";
-import { Calendar } from "@/components/ui/calendar";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -16,12 +15,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { FileIcon } from "@/components/ui/file-icon";
 import { attachmentBytes, formatBytes } from "@/lib/composer-state";
-import { composeTimeLabel, joinMoment, sendLaterOptions, sendTimeHint, splitMoment } from "@/lib/send-later";
+import { composeTimeLabel, sendLaterOptions, sendTimeHint } from "@/lib/send-later";
 import { cn } from "@/lib/utils";
 import { CHIP_KEY, FLAT_KEY_IN, PRIMARY_SPLIT_HALF, PRIMARY_SPLIT_KEY } from "@/components/ui/keys";
 
 import { Tip, ToolButton } from "./composer-ui";
 import { MessageBody } from "./message-body";
+import { MomentPicker } from "./moment-picker";
 import { QuoteToggle } from "./quote-toggle";
 
 /** The times Send Later offers, worked out when the menu opens so "in one hour" is never stale. */
@@ -112,55 +112,6 @@ export function SendButton({ sendAt, sending, disabled, canSchedule, onSend, onS
 
 const STRIP = "plate-2 mx-3 mb-2 flex items-center gap-2 rounded-2xl px-3 py-2 text-[13px]";
 
-function SchedulePicker({ sendAt, onSet, onCancel }: { sendAt: number | undefined; onSet: (time: number) => void; onCancel: () => void }) {
-  const initial = splitMoment(sendAt ?? Date.now() + 60 * 60_000);
-  const [day, setDay] = useState(initial.day);
-  const [clock, setClock] = useState(initial.clock);
-  const time = joinMoment(day, clock);
-  const valid = time !== undefined && time > Date.now();
-  const today = splitMoment(Date.now()).day;
-  return (
-    <div
-      className={`${STRIP} w-fit max-w-[calc(100%-1.5rem)] flex-col items-stretch gap-3 rounded-[20px] p-4`}
-      onKeyDown={(event) => {
-        // Escape inside the month or year list only closes that list.
-        if (event.key === "Escape" && !(event.target as HTMLElement).closest('[role="listbox"]')) {
-          event.preventDefault();
-          event.stopPropagation();
-          onCancel();
-        }
-      }}
-    >
-      <Calendar value={day} onChange={setDay} min={today} />
-      <span aria-hidden className="groove-h" />
-      <div className="flex items-center gap-2">
-        <label className="flex shrink-0 items-center gap-2 text-xs font-medium text-muted-foreground" htmlFor="send-later-time">
-          <CalendarClock className="size-4 shrink-0" />
-          Send at
-        </label>
-        <input
-          id="send-later-time"
-          type="time"
-          value={clock}
-          onChange={(event) => setClock(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" || event.metaKey || event.ctrlKey) return;
-            event.preventDefault();
-            if (valid) onSet(time);
-          }}
-          className="h-9 min-w-0 flex-1 rounded-xl bg-transparent px-3 text-sm shadow-raise-3 outline-none"
-        />
-        <Button type="button" disabled={!valid} onClick={() => time !== undefined && onSet(time)}
-          className="h-9 rounded-xl bg-sidebar-primary px-4 text-sm text-sidebar-primary-foreground hover:bg-sidebar-primary/90">
-          Set
-        </Button>
-        <Button type="button" variant="ghost" className="h-9 rounded-xl px-3 text-sm" onClick={onCancel}>Cancel</Button>
-      </div>
-      {!valid && <p className="text-xs text-muted-foreground">Pick a time in the future.</p>}
-    </div>
-  );
-}
-
 /** Where a message waits when it is set to go later, and the way to change or drop that. */
 export function ScheduleNotice({ sendAt, picking, onChange, onSet, onCancelPick, onClear }: {
   sendAt: number | undefined;
@@ -170,7 +121,13 @@ export function ScheduleNotice({ sendAt, picking, onChange, onSet, onCancelPick,
   onCancelPick: () => void;
   onClear: () => void;
 }) {
-  if (picking) return <SchedulePicker sendAt={sendAt} onSet={onSet} onCancel={onCancelPick} />;
+  if (picking) {
+    return (
+      <div className={`${STRIP} w-fit max-w-[calc(100%-1.5rem)] rounded-[20px] p-4`}>
+        <MomentPicker value={sendAt} label="Send at" className="w-full" onSet={onSet} onCancel={onCancelPick} />
+      </div>
+    );
+  }
   if (sendAt === undefined) return null;
   return (
     <div className={STRIP}>

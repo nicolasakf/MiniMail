@@ -2,10 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { createPortal } from "react-dom";
-import { ChevronDown } from "lucide-react";
+import { AlarmClock, ChevronDown } from "lucide-react";
 
 import type { GroupKind, ListItem } from "@shared/focus-list";
-import type { Thread } from "@shared/threads";
+import { conversationFolder, type Thread } from "@shared/threads";
 import type { Account, MailAction, MailFolder } from "@shared/types";
 
 import { effectiveCategoryLayout, useAppearance } from "@/lib/appearance";
@@ -50,6 +50,8 @@ interface FocusedListProps {
   onThreadAction: (action: MailAction, thread: Thread) => void;
   /** Asks to unsubscribe from a conversation's list (the hover button); see `ThreadRow`. */
   onThreadUnsubscribe?: (thread: Thread, point: { x: number; y: number }) => void;
+  /** Opens the snooze choices of a conversation (the hover button); see `ThreadRow`. */
+  onThreadSnooze?: (thread: Thread, point: { x: number; y: number }) => void;
   /** Right-click on a row: selects it and opens its menu at the pointer. */
   onItemMenu: (key: string, x: number, y: number) => void;
   /** Click on a collapsible heading (Pinned): hides or shows what is under it. */
@@ -102,6 +104,7 @@ export function FocusedList({
   onToggleGroupRead,
   onThreadAction,
   onThreadUnsubscribe,
+  onThreadSnooze,
   onItemMenu,
   onToggleSection,
   minimized = [],
@@ -245,6 +248,16 @@ export function FocusedList({
         const { collapsible, docked } = item;
         const heading =
           "px-6 pb-1 pt-3 text-xs font-medium text-muted-foreground";
+        // Back from snooze: in the highlight color, since it waits to be looked at.
+        if (item.tone === "highlight") {
+          return (
+            <div className="flex items-center gap-1.5 px-6 pb-1 pt-3 text-xs font-semibold text-sidebar-primary">
+              <AlarmClock aria-hidden className="size-3.5" />
+              {item.label}
+              {item.count !== undefined && <span className="font-normal">{item.count}</span>}
+            </div>
+          );
+        }
         if (!collapsible) return <div className={heading}>{item.label}</div>;
         // The Minimized heading, folded: the minimized categories sit as icons right on the heading line.
         if (docked && collapsible.collapsed) {
@@ -313,7 +326,9 @@ export function FocusedList({
           <ThreadRow
             rowKey={item.key}
             thread={item.thread}
-            folder={folder}
+            at={item.at}
+            // A sent conversation in the Inbox list (its reminder came) names the people it was sent to.
+            folder={folder === "inbox" && !showFolder && conversationFolder(item.thread) === "sent" ? "sent" : folder}
             accounts={accounts}
             selected={selectedKey === item.key}
             checked={checked.has(item.thread.id)}
@@ -326,6 +341,7 @@ export function FocusedList({
             onOpen={onOpenThread}
             onAction={onThreadAction}
             onUnsubscribe={onThreadUnsubscribe}
+            onSnooze={onThreadSnooze}
             onMenu={onItemMenu}
           />
         );
