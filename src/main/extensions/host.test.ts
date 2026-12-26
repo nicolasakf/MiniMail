@@ -31,10 +31,13 @@ const noGrants: ExtensionGrants = {
   ai: [], readBody: false, downloadBody: false, readAttachments: false,
   background: false, schedule: false, notifications: false, actions: [], backgroundActions: [],
 };
+/** After any tab's install, and the same for every message, so lists keep the order they were made in. */
+const RECEIVED = new Date(Date.now() + 60 * 60_000).toISOString();
+
 function message(id: string, patch: Partial<MessageSummary> = {}): MessageSummary {
   return {
     id, accountId: "test", threadId: "t", folder: "inbox", subject: "Personal invoice", snippet: "https://example.com/private",
-    date: new Date(Date.now() + 1000).toISOString(), from: { name: "Alice", email: "alice@example.com" }, to: [],
+    date: RECEIVED, from: { name: "Alice", email: "alice@example.com" }, to: [],
     unread: true, pinned: false, answered: false, hasAttachments: false, categoryId: null, signal: "person", ...patch,
   };
 }
