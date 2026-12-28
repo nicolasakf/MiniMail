@@ -624,6 +624,10 @@ pane), open the composer as one more card at the end of that conversation instea
   stored mail when the lists no longer hold it), and the composer moves in once it shows (`pendingPopIn`).
 - **An inline composer counts as `activeComposer`** (it is not minimized), so the list's shortcuts and `ThreadView`'s
   own (`shortcutsDisabled`: reply, find) stay off while it is open. Esc and ⌘↵ in it work as in the floating one.
+- **Opened from the Drafts list**, the draft is what shows open, not the newest message (`openedDraftId`,
+  `initiallyExpanded`): a draft written here shows its whole text in its card, a server draft is the expanded message. When
+  it belongs to a thread, **Open thread** (beside Delete draft, and in the open conversation's context menu) goes to that
+  thread in its own folder (`threadBehindDraft`). It is navigation, so it has no bulk button and no new CLI command.
 - **No duplicate:** a saved draft that is the open inline composer is left out of the "Draft" cards (`inlineDraftIds`).
   Sending or closing it ends the card; a closed draft shows as its card again. The inline card takes the room its text
   needs (the conversation scrolls, `scrollToCenter` puts it in the middle of the screen when it appears, or its top when it is taller than the screen, and measures again 250 and 600 ms later until the reader scrolls or types; the editor's autofocus never scrolls to the caret, which had moved the view to the bottom edge of the card) and never shows the resize

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 
-import { ArrowLeft, Ban, BellOff, Check, ChevronDown, Forward, FolderInput, ListX, Loader2, Pencil, Reply, ReplyAll, ShieldBan, Split, User, Zap } from "lucide-react";
+import { ArrowLeft, Ban, BellOff, Check, ChevronDown, Forward, FolderInput, ListX, Loader2, MessagesSquare, Pencil, Reply, ReplyAll, ShieldBan, Split, User, Zap } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { toast } from "@/lib/toast";
 
@@ -74,8 +74,8 @@ import { MessageAttachmentList, MessageAttachments, ThreadCard } from "./thread-
 import { AccountMark } from "./account-mark";
 import { SenderAvatar } from "./sender-avatar";
 import { noteShownError } from "@/lib/events";
-import { seedFromDraft, useDrafts } from "@/lib/drafts";
-import { draftIdOf, draftsForThread, isLocalDraftId } from "@/lib/local-drafts";
+import { seedFromDraft, useDrafts, type SavedDraft } from "@/lib/drafts";
+import { draftIdOf, draftsForThread, initiallyExpanded, isLocalDraftId } from "@/lib/local-drafts";
 import { scrollToCenter, type ComposeOptions } from "@/lib/composer-host";
 
 interface ThreadViewProps {
@@ -100,6 +100,13 @@ interface ThreadViewProps {
   inlineComposeId?: number | null;
   /** Saved drafts that are open as the inline composer, so they are not also listed as a draft card. */
   inlineDraftIds?: ReadonlySet<string>;
+  /**
+   * Set when the conversation is opened from the Drafts list: the message id of that row's draft, which is
+   * then the one shown open, not the newest message.
+   */
+  openedDraftId?: string;
+  /** From the Drafts list, when the open draft belongs to a thread: goes to that thread in its own folder. */
+  onOpenThread?: () => void;
   /** The categories the conversation can be moved to; without them (or in Sent and Drafts) there is no category menu. */
   categories?: readonly Category[];
   /** Files the conversation under a category, or under none (`null`). */
@@ -606,6 +613,59 @@ function foldedCountFor(total: number, showEarlier: boolean): number {
   return showEarlier ? 0 : Math.max(0, total - FOLD_KEEP);
 }
 
+/**
+ * A draft written for the conversation, as one of its cards: one line of it, or all of it when it is
+ * what was opened from the Drafts list. A click continues it in the composer either way.
+ */
+function DraftCard({ draft, open, embedded, onContinue }: {
+  draft: SavedDraft;
+  open: boolean;
+  embedded: boolean;
+  onContinue: () => void;
+}) {
+  const text = (draft.body.trim() || draft.forwarded?.text || "").trim();
+  const recipients = [...draft.to, ...draft.cc, ...(draft.bcc ?? [])].map(contactLabel).join(", ");
+  const files = draft.attachments?.map((file) => file.filename).join(", ");
+  const label = (
+    <>
+      <Pencil className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="shrink-0 font-semibold">Draft</span>
+    </>
+  );
+  const saved = <span className="shrink-0 text-xs text-muted-foreground">{formatFullDate(draft.savedAt)}</span>;
+  return (
+    <button
+      type="button"
+      onClick={onContinue}
+      data-opened-draft={open || undefined}
+      className={cn(
+        "corner-squircle flex w-full cursor-pointer rounded-2xl p-4 text-left",
+        open
+          ? cn("flex-col gap-3", embedded ? "plate-2" : "plate-1")
+          : "items-center gap-3 shadow-raise-3 hover:plate-1 hover:shadow-raise-1",
+      )}
+    >
+      {open ? (
+        <>
+          <span className="flex w-full items-center gap-3">
+            {label}
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{recipients && `to ${recipients}`}</span>
+            {saved}
+          </span>
+          <span className="whitespace-pre-wrap break-words text-sm">{text || "Empty"}</span>
+          {files && <span className="break-words text-xs text-muted-foreground">Attached: {files}</span>}
+        </>
+      ) : (
+        <>
+          {label}
+          <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{text.replace(/\s+/g, " ") || "Empty"}</span>
+          {saved}
+        </>
+      )}
+    </button>
+  );
+}
+
 /** Full conversation: toolbar, subject, and each message (older ones collapsed). */
 export function ThreadView({
   mailActions,
@@ -618,6 +678,8 @@ export function ThreadView({
   onInlineSlot,
   inlineComposeId = null,
   inlineDraftIds,
+  openedDraftId,
+  onOpenThread,
   categories,
   onMoveToCategory,
   onEditCategories,
@@ -690,12 +752,11 @@ export function ThreadView({
     setError(null);
     setGone(new Set());
     setQuotesShown(new Set());
-    // Open the newest message and anything unread; keep the rest collapsed.
-    setExpanded(
-      new Set(mailMessages.filter((message, index, all) => index === all.length - 1 || message.unread).map((message) => message.id)),
-    );
-    // Older messages stay folded, unless one of them is unread: that one must not be hidden.
-    setShowEarlier(mailMessages.slice(0, -FOLD_KEEP).some((message) => message.unread));
+    // Open the newest message (from Drafts, the draft) and anything unread; keep the rest collapsed.
+    const opened = initiallyExpanded(mailMessages, openedDraftId);
+    setExpanded(opened);
+    // Older messages stay folded, unless one of them is to be open: that one must not be hidden.
+    setShowEarlier(mailMessages.slice(0, -FOLD_KEEP).some((message) => opened.has(message.id)));
     // The "slow" notice counts from the last arrival, so it only shows while the server is stuck.
     let slowTimer: ReturnType<typeof setTimeout> | undefined;
     const waitForServer = () => {
@@ -750,7 +811,7 @@ export function ThreadView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idsKey, attempt]);
 
-  // Opening a conversation puts the newest message in the middle of the screen. Older messages arrive
+  // Opening a conversation puts the newest message (from Drafts, the draft) in the middle of the screen. Older messages arrive
   // above it and images load, which pushes it around, so the view is re-centered on every size change
   // until the reader scrolls or clicks.
   useEffect(() => {
@@ -760,7 +821,9 @@ export function ThreadView({
     userMoved.current = false;
     const center = () => {
       // A composer written in the conversation is the last card; before it, the newest message.
-      const last = slotRef.current?.firstElementChild ? slotRef.current : list.lastElementChild;
+      const last = slotRef.current?.firstElementChild
+        ? slotRef.current
+        : (list.querySelector("[data-opened-draft]") ?? list.lastElementChild);
       if (userMoved.current || !last) return;
       const box = scroller.getBoundingClientRect();
       const rect = last.getBoundingClientRect();
@@ -1123,6 +1186,11 @@ export function ThreadView({
               </ToolbarButton>
             </Fragment>
           ))}
+          {onOpenThread && (
+            <ToolbarButton label="Open thread" onClick={onOpenThread}>
+              <MessagesSquare className="size-[18px]" />
+            </ToolbarButton>
+          )}
           {categoryMenuBefore === null && snoozeMenu}
           {categories && onMoveToCategory && categoryMenuBefore === null && (
             <CategoryMenuButton
@@ -1232,6 +1300,7 @@ export function ThreadView({
                 return (
                   <article
                     key={summary.id}
+                    data-opened-draft={summary.id === openedDraftId || undefined}
                     className={cn(
                       "corner-squircle rounded-2xl",
                       // In the split view the pane is itself a plate, so the messages sit one level higher.
@@ -1306,19 +1375,13 @@ export function ThreadView({
               })}
               {/* A draft written for this conversation closes it, as the next thing to say. */}
               {draftsHere.filter((draft) => !inlineDraftIds?.has(draft.id)).map((draft) => (
-                <button
+                <DraftCard
                   key={draft.id}
-                  type="button"
-                  onClick={() => onCompose(seedFromDraft(draft), { inline: true })}
-                  className="corner-squircle flex w-full cursor-pointer items-center gap-3 rounded-2xl p-4 text-left shadow-raise-3 hover:plate-1 hover:shadow-raise-1"
-                >
-                  <Pencil className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                  <span className="shrink-0 font-semibold">Draft</span>
-                  <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
-                    {(draft.body.trim() || draft.forwarded?.text || "").replace(/\s+/g, " ").trim() || "Empty"}
-                  </span>
-                  <span className="shrink-0 text-xs text-muted-foreground">{formatFullDate(draft.savedAt)}</span>
-                </button>
+                  draft={draft}
+                  open={openedDraftId !== undefined && draft.id === draftIdOf(openedDraftId)}
+                  embedded={embedded}
+                  onContinue={() => onCompose(seedFromDraft(draft), { inline: true })}
+                />
               ))}
             </div>
             {/* Where a reply is written: the composer's own panel is moved in here, as one more card of the conversation. */}
