@@ -70,7 +70,7 @@ import { FindBar } from "./find-bar";
 import { ForwardCard } from "./forward-card";
 import { FolderBadge } from "./folder-badge";
 import { SnoozeBar, SnoozeMenuButton, type SnoozeActions } from "./snooze-controls";
-import { MessageAttachments, ThreadCard } from "./thread-card";
+import { MessageAttachmentList, MessageAttachments, ThreadCard } from "./thread-card";
 import { AccountMark } from "./account-mark";
 import { SenderAvatar } from "./sender-avatar";
 import { noteShownError } from "@/lib/events";
@@ -1228,6 +1228,7 @@ export function ThreadView({
                 const header = message ?? summary;
                 const copied = message?.cc ?? [];
                 const open = expanded.has(summary.id);
+                const files = message?.attachments.map((attachment) => ({ ...attachment, messageId: message.id, from: message.from, date: message.date }));
                 return (
                   <article
                     key={summary.id}
@@ -1278,16 +1279,9 @@ export function ThreadView({
                           {recipients(copied)}
                         </div>
                       </div>
-                      {(message ? message.attachments.length > 0 : summary.hasAttachments) && (
-                        <MessageAttachments
-                          attachments={
-                            message
-                              ? message.attachments.map((attachment) => ({ ...attachment, messageId: message.id, from: message.from, date: message.date }))
-                              : null
-                          }
-                          onOpenAttachment={openAttachment}
-                          onSaveAttachment={saveAttachment}
-                        />
+                      {/* Open, the message lists its files under its text; the dropdown is for a folded one. */}
+                      {!open && (files ? files.length > 0 : summary.hasAttachments) && (
+                        <MessageAttachments attachments={files ?? null} onOpenAttachment={openAttachment} onSaveAttachment={saveAttachment} />
                       )}
                       <span className="shrink-0 text-xs text-muted-foreground">
                         {formatFullDate(header.date)}
@@ -1302,6 +1296,7 @@ export function ThreadView({
                       (message ? (
                         <div className="space-y-4 px-4 pb-4">
                           <MessageBody message={message} quotes={{ shown: quotesShown.has(message.id), onToggle: () => toggleQuotes(message.id) }} />
+                          <MessageAttachmentList attachments={files ?? []} onOpenAttachment={openAttachment} onSaveAttachment={saveAttachment} />
                         </div>
                       ) : (
                         !finished && !error && <BodySkeleton />
