@@ -20,7 +20,7 @@ import {
 import type { InvitationResponse } from "@shared/types";
 
 import { FileIcon } from "@/components/ui/file-icon";
-import { FLAT_KEY, FLAT_KEY_IN } from "@/components/ui/keys";
+import { CHIP_KEY, FLAT_KEY, FLAT_KEY_IN } from "@/components/ui/keys";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -46,6 +46,21 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/** Opening and saving one file, one at a time, saying which is under way. */
+function useAttachmentActions() {
+  const [busy, setBusy] = useState<"open" | "save" | null>(null);
+  const run = async (kind: "open" | "save", action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(kind);
+    try {
+      await action();
+    } finally {
+      setBusy(null);
+    }
+  };
+  return { busy, run };
+}
+
 function AttachmentRow({
   attachment,
   showSender,
@@ -57,16 +72,7 @@ function AttachmentRow({
   onOpen: () => Promise<void>;
   onSave: () => Promise<void>;
 }) {
-  const [busy, setBusy] = useState<"open" | "save" | null>(null);
-  const run = async (kind: "open" | "save", action: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(kind);
-    try {
-      await action();
-    } finally {
-      setBusy(null);
-    }
-  };
+  const { busy, run } = useAttachmentActions();
   return (
     <div className={cn("group flex items-center rounded-xl", FLAT_KEY_IN)}>
       <button
@@ -107,9 +113,74 @@ function AttachmentRow({
   );
 }
 
+function AttachmentChip({ attachment, onOpen, onSave }: { attachment: ThreadAttachment; onOpen: () => Promise<void>; onSave: () => Promise<void> }) {
+  const { busy, run } = useAttachmentActions();
+  return (
+    <li className="corner-squircle flex max-w-full items-center rounded-xl plate-3 pr-1.5 text-xs">
+      <button
+        type="button"
+        className="corner-squircle press-sink flex min-w-0 items-center gap-2 rounded-xl py-1.5 pl-2 pr-1.5 text-left outline-none focus-visible:shadow-glow"
+        onClick={() => void run("open", onOpen)}
+        aria-label={`Open ${attachment.filename}`}
+        title={attachment.filename}
+      >
+        {busy === "open" ? (
+          <Loader2 className="size-5 shrink-0 animate-spin text-muted-foreground" />
+        ) : (
+          <FileIcon filename={attachment.filename} className="size-5" />
+        )}
+        <span className="min-w-0 truncate font-medium">{attachment.filename}</span>
+        <span className="shrink-0 text-muted-foreground">{formatSize(attachment.size)}</span>
+      </button>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            className={cn("shrink-0 p-0.5 text-muted-foreground hover:text-foreground", CHIP_KEY)}
+            onClick={() => void run("save", onSave)}
+            aria-label={`Save ${attachment.filename}`}
+          >
+            {busy === "save" ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>Save as…</TooltipContent>
+      </Tooltip>
+    </li>
+  );
+}
+
 /**
- * The files of one message, as a dropdown on its header: the same rows as the toolbar's card, so it is clear who sent
- * which file (and which version of a document came with which message). `attachments` is null until the message has downloaded.
+ * The files of one open message, listed under its text the way the composer lists what is being sent: a click opens
+ * a file, the arrow beside it saves a copy.
+ */
+export function MessageAttachmentList({
+  attachments,
+  onOpenAttachment,
+  onSaveAttachment,
+}: {
+  attachments: ThreadAttachment[];
+  onOpenAttachment: (attachment: ThreadAttachment) => Promise<void>;
+  onSaveAttachment: (attachment: ThreadAttachment) => Promise<void>;
+}) {
+  if (attachments.length === 0) return null;
+  return (
+    <ul aria-label="Attachments" className="flex flex-wrap gap-2">
+      {attachments.map((attachment) => (
+        <AttachmentChip
+          key={attachment.id}
+          attachment={attachment}
+          onOpen={() => onOpenAttachment(attachment)}
+          onSave={() => onSaveAttachment(attachment)}
+        />
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * The files of one folded message, as a dropdown on its header: the same rows as the toolbar's card, so it is clear who sent
+ * which file (and which version of a document came with which message). An open message lists them under its text
+ * instead. `attachments` is null until the message has downloaded.
  */
 export function MessageAttachments({
   attachments,
