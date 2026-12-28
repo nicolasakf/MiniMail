@@ -113,8 +113,9 @@ function syntheticMailbox() {
     unsubscribe: unexpected,
     accounts: () => [account],
     signedBody: async () => null,
+    draftText: { normalize: unexpected, plain: unexpected },
     attachmentContent: unexpected,
-    drafts: { list: () => [], save: unexpected, remove: unexpected, trashServer: unexpected, newId: unexpected },
+    drafts: { list: () => [], save: unexpected, restore: unexpected, remove: unexpected, trashServer: unexpected, newId: unexpected },
   };
   const bridge = new PageBridge({
     ensurePage: unexpected,
@@ -176,6 +177,7 @@ function syntheticMailbox() {
       saveFile: unexpected,
       conversation: unexpected,
       savedDrafts: unexpected,
+      draftVersions: unexpected,
       send: unexpected,
       changeSettings: unexpected,
       respond: unexpected,

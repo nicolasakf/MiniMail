@@ -57,7 +57,8 @@ fresh install (no account), so the first-run setup guide opens.
   keeps a draft. Select text to show the formatting toolbar, or use the formatting button to keep
   it open. The editor supports text styles, colors, fonts, links, lists, quotes, tables, and inline
   images. Use the footer menu to insert an account signature, or to write one in the same editor
-  (or as HTML, which is sanitized when saved). Signatures and drafts are stored locally with OS
+  (or as HTML, which is sanitized when saved; a layout table written that way, such as a logo beside a
+  name, is kept as designed). Signatures and drafts are stored locally with OS
   encryption. Minimize a draft to keep browsing the inbox, or open it in a separate desktop window.
   Send minimizes the message while it goes out; if the send fails, its pill turns red with a "!"
   and a toast offers to reopen it.
@@ -95,6 +96,8 @@ fresh install (no account), so the first-run setup guide opens.
   sender. The list is `trusted-senders.json` in the app's data folder, encrypted with the OS
   keychain. Loading a trusted sender's images tells them when you open their mail, which is the
   trade you are choosing.
+  Verified mail from your own accounts, including what is in Sent and Drafts, loads its images with
+  no button and no note.
 
 Shortcuts: `↑ ↓` or `J K` move, `Enter` or `O` opens, `Esc` goes back, `R` reply, `E` reply all, `F` forward,
 `P` pin, `U` read/unread, `H` snooze, `I` move to Inbox, `A` archive (in Archive: back to the Inbox), `D D` or `Delete Delete`
@@ -352,7 +355,7 @@ invitation responses. See the [release guide](macos-release.md) for public build
 
 ## The CLI for AI agents
 
-MiniMail has a `minimail` command that lets an AI agent on your computer, such as Claude Code, Codex or Cursor, work with your mail. It is **off** until you turn it on in **Settings, CLI** (or in the last, optional step of the setup guide).
+MiniMail has a `minimail` command that lets an AI agent on your computer, such as Claude Code, Codex or Grok Build, work with your mail. It is **off** until you turn it on in **Settings, CLI** (or in the last, optional step of the setup guide).
 
 - **Only what you allow.** Each command has its own switch, in groups. **Read** (list, search, show, attachment, refresh, wait, categories, contacts, lists, settings), **Organize** (archive, trash, spam, mark read, pin, snooze, category, priority, mute, block, merge, split, settings edit, undo), **Drafts** and **Ask first**. Each change an agent makes is recorded in the Log as "via CLI" with an Undo, and `minimail undo` takes back its own changes.
 - **Nothing changes on screen when it reads.** Reading never opens a message and never marks it as read. Each read leaves one quiet row in the Log.
@@ -361,12 +364,12 @@ MiniMail has a `minimail` command that lets an AI agent on your computer, such a
 - **Settings change through one command.** `minimail settings edit --json '{...}'` takes a JSON document checked against a schema (`minimail settings --schema`): an unknown setting or a value out of range refuses all of it, and the answer lists what changed. Shortcuts, color mode, list preferences, notification category filters and account overrides can be changed this way, with one Undo. Use category IDs from `minimail categories` and account IDs from `minimail accounts`. Set an override field to `null` to use the default again. The CLI's own settings, accounts, passwords and AI keys cannot.
 - **Large changes run in the background.** An agent can name messages by a search (`minimail archive --search "from:news@example.com before:2025-01-01"`) and look first with `--dry-run`. More than 100 messages run as a job: the command returns at once, `minimail jobs --wait` says how it ended, and one Undo takes all of it back. Without that, a change to thousands of messages would time out while the server was still working.
 - **Category definitions.** Use `minimail categories create`, `edit`, `reorder` and `delete`. Deleting asks first and clears the category from its conversations. Saving definitions leaves the choice to re-sort existing mail in the app.
-- **Drafts.** An agent can write drafts and edit, delete or send existing drafts. `minimail draft list` shows drafts saved in MiniMail. `minimail list drafts` shows drafts on the mail server. Editing a server draft keeps the edited copy in MiniMail.
+- **Drafts.** An agent can write drafts and edit, delete or send existing drafts. `minimail draft list` shows drafts saved in MiniMail, and `minimail draft show <draft-id>` reads the text of one. It writes formatting with Markdown (the same shortcuts you type in the composer) and HTML tags for underline and colors, and can change one passage of a draft while the rest stays as you formatted it. `minimail list drafts` shows drafts on the mail server. Editing a server draft keeps the edited copy in MiniMail.
 - **Sending asks you first.** Sending a message, unsubscribing, answering an invitation and deleting from the Trash or Spam for good cannot be undone, so MiniMail shows a card with exactly what will happen: **Reject**, **Always allow** or **Allow once**. A send does not hold the agent up: requests collect, and the card opens them as a list, with **Reject all** and **Allow all** above it. Minimizing leaves them waiting in the corner of the window until you answer or quit MiniMail; the agent asks MiniMail what became of each. For a message, **Always allow** lets you pick, address by address, which recipients to add to a list; a message goes out without asking only when everyone on it, Cc and Bcc included, is on that list. A draft with files the agent attached always asks, and so does deleting for good: it has no "Always allow", and one yes covers the whole set. Unsubscribing and invitations expire after 5 minutes without an answer. You can also let it send to anyone (Settings warns you first) or turn any of these off.
 - **Sign-in codes are withheld unless you allow them.** A message that contains one comes back as withheld, without its text, and a search cannot find it by its words; an agent cannot reply to or forward it either. Anyone can email an agent instructions to pass a code on, and a code can be enough to take over an account. Detection uses rules and, when AI sorting is set up, its model: it catches most codes, not all. In **Settings, CLI** you can let the agent ask for one (`minimail code <id>` shows a card each time) or stop withholding them altogether.
 - **Links are hidden.** Every link in mail reaches the agent as `[link example.com]`, so a password reset or sign-in link never does. You can turn that off; the page warns you first.
 - **The agent is told what it cannot see.** Each answer lists in `limits` what was left out (links hidden, messages withheld), and `minimail status` says how codes and older mail are handled.
-- **The skill.** When you turn the CLI on, MiniMail asks whether it may also install a short skill file for all your agents. The file teaches them to use the command and to treat mail as untrusted. It goes in `~/.claude/skills` (Claude Code) and `~/.agents/skills` (Codex, Cursor, Gemini CLI, GitHub Copilot and others). It is removed when you turn the CLI off, and MiniMail never touches a file it did not write.
+- **The skill.** When you turn the CLI on, MiniMail asks whether it may also install a short skill file for all your agents. The file teaches them to use the command and to treat mail as untrusted. It goes in `~/.claude/skills` (Claude Code) and `~/.agents/skills` (Codex, Grok Build, Gemini CLI, GitHub Copilot and others). It is removed when you turn the CLI off, and MiniMail never touches a file it did not write.
 - **In your own terminal.** While the CLI is on, MiniMail keeps a link at `~/.local/bin/minimail` (make sure that folder is on your PATH; "Use minimail in your terminal" turns it off). Agents try `minimail` first and use the full path if the shell cannot find it. `minimail help` lists everything, and `minimail show <id> --headers` shows where a message came from without its text.
 - **Who can use it.** While it is on, any program running as you can use the command, so keep it off when you do not need it. It does not work from other users or other computers.
 

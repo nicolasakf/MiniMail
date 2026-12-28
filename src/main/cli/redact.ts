@@ -1,4 +1,5 @@
 import { WITHHELD_REASON } from "@shared/cli";
+import { hostOf, maskLinks } from "@shared/mask-links";
 import type { MailFolder, MessageDetail, MessageSummary } from "@shared/types";
 import { extractVerificationCode, htmlToText, VERIFICATION_CATEGORY_ID } from "@shared/verification-code";
 
@@ -14,26 +15,7 @@ export const UNTRUSTED_NOTE =
 
 const SHORT_BODY_CHARS = 4000;
 
-const LINK = /(?:https?:\/\/|www\.)[^\s<>"']+/gi;
-const TRAILING = /[.,;:!?)\]}]+$/;
-
-function hostOf(link: string): string {
-  try {
-    return new URL(/^www\./i.test(link) ? `https://${link}` : link).hostname.toLowerCase() || "unknown";
-  } catch {
-    // expected: a link that is not a valid address still has to be hidden, so it is named by what it is.
-    return "unknown";
-  }
-}
-
-/** Every web address becomes `[link host]`: the path and query carry reset and sign-in tokens. */
-export function maskLinks(text: string): string {
-  return text.replace(LINK, (match) => {
-    const trailing = TRAILING.exec(match)?.[0] ?? "";
-    const link = trailing ? match.slice(0, match.length - trailing.length) : match;
-    return `[link ${hostOf(link)}]${trailing}`;
-  });
-}
+export { maskLinks };
 
 /** Plain text from HTML that keeps where each link goes (`label (https://…)`), which `htmlToText` throws away. */
 export function htmlToCliText(html: string): string {

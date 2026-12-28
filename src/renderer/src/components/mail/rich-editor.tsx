@@ -1,14 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-import { Extension, type Editor } from "@tiptap/core";
-import Highlight from "@tiptap/extension-highlight";
-import Image from "@tiptap/extension-image";
-import { TableKit } from "@tiptap/extension-table";
-import { TextStyleKit } from "@tiptap/extension-text-style";
+import type { Editor } from "@tiptap/core";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
-import StarterKit from "@tiptap/starter-kit";
 import {
   Check, ChevronDown, Droplet, Heading1, Highlighter, ImagePlus, IndentDecrease, IndentIncrease, Link2, Table2, X,
 } from "lucide-react";
@@ -18,7 +13,8 @@ import { MAX_ATTACHMENT_BYTES, MAX_DRAFT_ATTACHMENTS, MAX_INLINE_IMAGE_BYTES } f
 import { ColorPickerBody } from "@/components/ui/color-picker";
 import { useGhostCompletion, type GhostCompletion } from "@/hooks/use-ghost-completion";
 import { cssColorToHex, inkOn } from "@/lib/color";
-import { HIGHLIGHT_COLORS, highlightStyle, TEXT_COLORS } from "@/lib/format-colors";
+import { schemaExtensions } from "@/lib/editor-schema";
+import { HIGHLIGHT_COLORS, TEXT_COLORS } from "@/lib/format-colors";
 import { acceptSuggestion, dismissSuggestion, GhostText } from "@/lib/ghost-text";
 import { base64Bytes, cleanEditorHtml, imageData, INLINE_IMAGE_TYPES, plainEditorHtml, webUrl } from "@/lib/rich-compose";
 import { formatLabel, type FormatId } from "@/lib/slash-menu";
@@ -29,57 +25,7 @@ import { reportError } from "@/lib/events";
 import { applySlashFormat, FORMAT_ICONS, formatChain } from "./format-commands";
 import { SlashMenu } from "./slash-menu";
 
-const Indent = Extension.create({
-  name: "mailIndent",
-  addGlobalAttributes() {
-    return [{
-      types: ["paragraph", "heading"],
-      attributes: {
-        indent: {
-          default: 0,
-          parseHTML: (element) => Math.min(6, Math.max(0, Math.round((parseInt(element.style.marginLeft, 10) || 0) / 24))),
-          renderHTML: ({ indent }) => indent ? { style: `margin-left: ${indent * 24}px` } : {},
-        },
-      },
-    }];
-  },
-});
-
-/**
- * A highlight that writes its own ink (see `lib/format-colors.ts`): the message is read on a white or a dark page
- * and the plain `color: inherit` of the stock mark would put the reader's text color on the sender's background.
- */
-const MailHighlight = Highlight.extend({
-  addAttributes() {
-    return {
-      color: {
-        default: null,
-        parseHTML: (element: HTMLElement) => {
-          const color = element.getAttribute("data-color") || element.style.backgroundColor;
-          return color ? cssColorToHex(color) ?? color : null;
-        },
-        renderHTML: (attributes: { color?: string | null }) =>
-          attributes.color ? { "data-color": attributes.color, style: highlightStyle(attributes.color) } : {},
-      },
-    };
-  },
-});
-
-const extensions = [
-  StarterKit.configure({
-    heading: { levels: [1, 2] },
-    code: false,
-    codeBlock: false,
-    link: { openOnClick: false, enableClickSelection: true, defaultProtocol: "https" },
-  }),
-  TextStyleKit,
-  MailHighlight.configure({ multicolor: true }),
-  TableKit,
-  Image.configure({ allowBase64: true }),
-  Indent,
-  GhostText,
-  SlashMenuExtension,
-];
+const extensions = [...schemaExtensions, GhostText, SlashMenuExtension];
 
 /**
  * Whether the placeholder shows: only for a document that is one empty paragraph. An empty list, heading or
@@ -436,7 +382,8 @@ export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, init
     onUpdate: ({ editor }) => { updatePlaceholder(editor); onChange(editor.getHTML()); },
     editorProps: {
       attributes: { class: cn("mail-editor", compact && "mail-editor-compact"), role: "textbox", "aria-label": label, "aria-multiline": "true", "data-placeholder": placeholder },
-      transformPastedHTML: (html) => cleanEditorHtml(html, false),
+      // A designed table moved within the editor stays one; one copied from a page is text to edit.
+      transformPastedHTML: (html) => cleanEditorHtml(html, false, html.includes("data-pm-slice") ? "marked" : "none"),
       handlePaste: (_view, event) => {
         const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith("image/"));
         if (!files.length || !editorRef.current) return false;

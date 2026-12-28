@@ -146,8 +146,10 @@ const api: MiniMailApi = {
       return () => ipcRenderer.removeListener(IPC.draftsChanged, handler);
     },
     list: () => invoke(IPC.draftsList),
-    save: (draft, expected) => invoke(IPC.draftsSave, draft, expected),
+    save: (draft, expected, by) => invoke(IPC.draftsSave, draft, expected, by),
     remove: (id, expected) => invoke(IPC.draftsDelete, id, expected),
+    versions: () => invoke(IPC.draftsVersions),
+    restore: (id, versionId, expected) => invoke(IPC.draftsRestore, id, versionId, expected),
   },
   prefs: {
     get: () => invoke(IPC.prefsGet),

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeMessageId } from "@shared/ids";
-import type { MessageDetail, MessageSummary } from "@shared/types";
+import type { Account, MessageDetail, MessageSummary } from "@shared/types";
 
 vi.mock("electron", () => ({
   safeStorage: {
@@ -17,7 +17,7 @@ vi.mock("electron", () => ({
 
 import type { Categorizer } from "./categorizer";
 import { MailService } from "./service";
-import { AccountStore } from "./store";
+import { AccountStore, type AccountSecret } from "./store";
 
 let dir: string;
 beforeEach(() => {
@@ -72,5 +72,17 @@ describe("MailService.get", () => {
     vi.spyOn(service as unknown as { providerForId: () => unknown }, "providerForId").mockReturnValue({ get: async () => [found] });
     const [opened] = await service.get([id]);
     expect(opened).toMatchObject({ id, categoryId: "verification-codes" });
+  });
+
+  it("counts an opened message the account sent as verified", async () => {
+    const accounts = new AccountStore(join(dir, "accounts.json"));
+    accounts.add({ id: "a", email: "me@work.com" } as Account, {} as AccountSecret);
+    const sentId = makeMessageId({ accountId: "a", folder: "sent", nativeId: "7" });
+    const found = { id: sentId, accountId: "a", folder: "sent", threadId: "t", from: { name: "", email: "me@work.com" }, authenticated: false };
+    const categorizer = { label: (rows: MessageSummary[]) => rows } as unknown as Categorizer;
+    const service = new MailService(accounts, {}, async () => undefined, categorizer);
+    vi.spyOn(service as unknown as { providerForId: () => unknown }, "providerForId").mockReturnValue({ get: async () => [found] });
+    const [opened] = await service.get([sentId]);
+    expect(opened?.authenticated).toBe(true);
   });
 });

@@ -6,7 +6,7 @@ import {
   type ExtensionReply, type ExtensionRequest, type ExtensionView, type ExtractField, type ExtractLeafField,
 } from "@shared/extensions";
 import { PROVIDER_LABELS } from "@shared/ai-providers";
-import type { MentionApp } from "@shared/mention";
+import { MENTION_APP_CHOICES, type MentionApp } from "@shared/mention";
 import { formatCount } from "@shared/sort-estimate";
 import { useMention } from "@/hooks/use-mention";
 import { api } from "@/lib/api";
@@ -72,7 +72,7 @@ function AgentChoices({ tabs, id }: { tabs: ExtensionTabs; id?: string }) {
   return (
     <>
       <DropdownMenuLabel>{id ? "Edit with" : "Create an extension with"}</DropdownMenuLabel>
-      {!apps.length && <DropdownMenuItem disabled>Install Claude, ChatGPT or Cursor</DropdownMenuItem>}
+      {!apps.length && <DropdownMenuItem disabled>Install {MENTION_APP_CHOICES}</DropdownMenuItem>}
       {apps.map((app) => (
         <DropdownMenuItem key={app.id} onSelect={() => void tabs.start(app, id)}>
           <AgentLogo app={app.id} className="size-4" />

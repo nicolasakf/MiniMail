@@ -78,6 +78,8 @@ export const IPC = {
   draftsList: "drafts:list",
   draftsSave: "drafts:save",
   draftsDelete: "drafts:delete",
+  draftsVersions: "drafts:versions",
+  draftsRestore: "drafts:restore",
   prefsGet: "prefs:get",
   prefsSet: "prefs:set",
   prefsImportLegacy: "prefs:import-legacy",

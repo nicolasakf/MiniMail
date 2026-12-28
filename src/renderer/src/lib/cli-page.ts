@@ -1,5 +1,7 @@
 import { aiRequestTouched, type AiRequestPatch } from "@shared/ai-request";
 import { isBlockedEntry, type BlockKind } from "@shared/blocklist";
+import { formattedHtml, htmlToMarkup, plainTextOf, replaceInHtml } from "@shared/draft-markup";
+import { DraftRefusal, FORWARD_MARKER, imageSources, maskDraft, plainEditorHtml, restoreHidden } from "@shared/draft-passage";
 import { draftInfo, type ConfirmCard, type ConfirmDecision, type DraftChanges, type DraftCompose, type PageRequest, type PageResult, type UnsubscribeOutcome } from "@shared/cli-page";
 import type { NotificationSettings } from "@shared/notifications";
 import type { PriorityKind } from "@shared/priority";
@@ -20,7 +22,9 @@ import { savedPref, savePref } from "@/lib/saved-prefs";
 import { snoozeConversations, stopSnoozing } from "@/lib/snooze";
 import { mergeConversations, splitConversations, type LinkDeps } from "@/lib/thread-links";
 import { newUndoRef, undoStack } from "@/lib/undo-stack";
+import { restoreDraftVersion } from "@/lib/draft-versions";
 import { seedFromServerDraft } from "@/lib/drafts";
+import type { DraftText } from "@/lib/editor-html";
 import { prepareRichBody } from "@/lib/rich-compose";
 
 /** How long to wait for the server to take a command before saying it is still waiting. */
@@ -57,14 +61,17 @@ export interface PageDeps {
     accountId: string,
     mode: ComposeMode,
     written: string,
-    options?: { below?: string; keepFrom?: string },
+    options?: { below?: string; keepFrom?: string; html?: boolean },
   ) => Promise<{ body: string; bodyHtml: string } | null>;
+  /** The formatted editor's side of a draft, which needs a page to read HTML. */
+  draftText: DraftText;
   /** Downloads one file of a message, for a forward that includes them. */
   attachmentContent: (messageId: string, attachmentId: string) => Promise<DraftAttachment>;
   /** The drafts kept on this computer. `save` and `remove` reject when the file could not be written. */
   drafts: {
     list: () => Promise<SavedDraft[]> | SavedDraft[];
-    save: (draft: SavedDraft, expected?: string | null) => Promise<void>;
+    save: (draft: SavedDraft, expected?: string | null, by?: "cli") => Promise<void>;
+    restore: (id: string, versionId: string, expected?: string) => Promise<{ previous: SavedDraft; draft: SavedDraft }>;
     remove: (id: string, expected?: string | null) => Promise<void>;
     trashServer: (id: string) => Promise<void>;
     newId: () => string;
@@ -230,7 +237,11 @@ async function draftFromCompose(compose: DraftCompose, deps: PageDeps): Promise<
   const written = compose.body ?? "";
   // The default signature goes in as in the composer; a plain-text forward keeps its original under it.
   const plainForward = seed.mode === "forward" && !seed.forwarded;
-  const signed = await deps.signedBody(seed.accountId, seed.mode, written, { below: plainForward ? seed.body : "" });
+  const below = plainForward ? seed.body : "";
+  const html = compose.literal ? null : formattedHtml(written);
+  const signed = html !== null
+    ? await htmlBody(seed.accountId, seed.mode, html, new Set(), { below }, deps)
+    : await deps.signedBody(seed.accountId, seed.mode, written, { below });
   return {
     id: deps.drafts.newId(),
     savedAt: new Date().toISOString(),
@@ -252,19 +263,60 @@ async function draftFromCompose(compose: DraftCompose, deps: PageDeps): Promise<
   };
 }
 
-const FORWARD_MARKER = "---------- Forwarded message ----------";
-
-/**
- * The body after `draft edit --body`. A plain-text forward carries the original inside its body, below the
- * marker line, so what the agent wrote replaces only what is above it.
- */
-function editedBody(previous: SavedDraft, written: string): string {
-  if (previous.mode !== "forward" || previous.forwarded) return written;
+/** The original that a plain-text forward carries inside its body, from the marker line on. */
+function forwardedBelow(previous: SavedDraft): string {
+  if (previous.mode !== "forward" || previous.forwarded) return "";
   const at = previous.body.indexOf(FORWARD_MARKER);
-  return at < 0 ? written : `${written}\n\n${previous.body.slice(at)}`;
+  return at < 0 ? "" : previous.body.slice(at);
 }
 
-function changedDraft(previous: SavedDraft, changes: DraftChanges): SavedDraft {
+type DraftBody = Pick<SavedDraft, "body" | "bodyHtml">;
+
+/** A body with formatting: as the composer would hold it, with the signature and a plain-text forward's original under it. */
+async function htmlBody(
+  accountId: string,
+  mode: ComposeMode,
+  written: string,
+  images: ReadonlySet<string>,
+  options: { below: string; keepFrom?: string },
+  deps: PageDeps,
+): Promise<DraftBody> {
+  const above = deps.draftText.normalize(written, images);
+  const signed = await deps.signedBody(accountId, mode, above, { ...options, html: true });
+  if (signed) return signed;
+  const original = options.below.replace(/^\n+/, "");
+  const bodyHtml = original ? `${above}<p></p>${plainEditorHtml(original)}` : above;
+  return { bodyHtml, body: deps.draftText.plain(bodyHtml) };
+}
+
+/** The draft's text with only the one passage changed. A plain draft stays plain unless formatting went into it. */
+function changedPassage(previous: SavedDraft, changes: DraftChanges, hideLinks: boolean, deps: PageDeps): DraftBody {
+  const { find, replace } = changes.passage!;
+  const source = previous.bodyHtml ?? plainEditorHtml(previous.body);
+  const next = replaceInHtml(source, find, replace, hideLinks, changes.literal);
+  const text = previous.bodyHtml === undefined ? plainTextOf(next) : null;
+  if (text !== null) return { body: text, bodyHtml: undefined };
+  const bodyHtml = deps.draftText.normalize(next, imageSources(source));
+  return { bodyHtml, body: deps.draftText.plain(bodyHtml) };
+}
+
+/** The draft's text after `draft edit`, or nothing when the text is not changed. */
+async function editedBody(previous: SavedDraft, changes: DraftChanges, hideLinks: boolean, deps: PageDeps): Promise<DraftBody | undefined> {
+  if (changes.passage) return changedPassage(previous, changes, hideLinks, deps);
+  if (changes.body === undefined) return undefined;
+  // What the agent read with placeholders comes back with them, numbered as `draft show` numbers them.
+  const shown = previous.bodyHtml === undefined ? previous.body : htmlToMarkup(previous.bodyHtml);
+  const written = restoreHidden(changes.body, maskDraft(shown, hideLinks).hidden, hideLinks);
+  // A plain-text forward carries the original inside its body, so what was written replaces only what is above it.
+  const below = forwardedBelow(previous);
+  const html = changes.literal ? null : formattedHtml(written);
+  // A signature the draft held stays under the new text.
+  if (html !== null) return htmlBody(previous.accountId, previous.mode, html, imageSources(previous.bodyHtml ?? ""), { below, keepFrom: previous.body }, deps);
+  const signed = await deps.signedBody(previous.accountId, previous.mode, written, { below, keepFrom: previous.body });
+  return signed ?? { body: below ? `${written}\n\n${below}` : written, bodyHtml: undefined };
+}
+
+function changedDraft(previous: SavedDraft, changes: DraftChanges, body: DraftBody | undefined): SavedDraft {
   return {
     ...previous,
     savedAt: new Date(Math.max(Date.now(), (Date.parse(previous.savedAt) || 0) + 1)).toISOString(),
@@ -277,7 +329,7 @@ function changedDraft(previous: SavedDraft, changes: DraftChanges): SavedDraft {
       bcc: changes.bcc ? "" : previous.pendingText.bcc,
     },
     ...(changes.subject !== undefined ? { subject: changes.subject } : {}),
-    ...(changes.body !== undefined ? { body: editedBody(previous, changes.body), bodyHtml: undefined } : {}),
+    ...body,
     ...(changes.attachments && changes.attachments.length > 0 ? { attachments: [...(previous.attachments ?? []), ...changes.attachments] } : {}),
   };
 }
@@ -308,6 +360,10 @@ async function draft(request: Extract<PageRequest, { kind: "draft" }>, deps: Pag
     } });
     return { outcome: "applied", count: 1, ref, draft: draftInfo(created) };
   }
+  if (request.op === "restore") {
+    const restored = await restoreDraftVersion(deps.drafts, request.id, request.versionId, { expected: request.expected, via: VIA });
+    return { outcome: "applied", count: 1, ref: restored.ref, draft: draftInfo(restored.draft) };
+  }
   const previous = (await deps.drafts.list()).find((candidate) => candidate.id === request.id);
   if (previous?.savedAt !== request.expected) throw new Error("The draft changed meanwhile. Run minimail draft list again.");
   if (request.op === "delete") {
@@ -327,14 +383,9 @@ async function draft(request: Extract<PageRequest, { kind: "draft" }>, deps: Pag
     } });
     return { outcome: "applied", count: 1, ref, draft: draftInfo(previous) };
   }
-  let next = changedDraft(previous, request.changes);
-  if (request.changes.body !== undefined) {
-    // A signature the draft held stays under the new text.
-    const at = previous.body.indexOf(FORWARD_MARKER);
-    const below = previous.mode === "forward" && !previous.forwarded && at >= 0 ? previous.body.slice(at) : "";
-    next = { ...next, ...(await deps.signedBody(previous.accountId, previous.mode, request.changes.body, { below, keepFrom: previous.body })) };
-  }
-  await deps.drafts.save(next, request.expected);
+  const next = changedDraft(previous, request.changes, await editedBody(previous, request.changes, request.hideLinks, deps));
+  if (request.check) return NOTHING;
+  await deps.drafts.save(next, request.expected, "cli");
   const context = draftCarriesCode(next) ? undefined : next.subject || "(no subject)";
   recordAction("drafts", "Changed a draft via CLI", "", { context, ref, accountId: next.accountId });
   undoStack.push({ ref, label: "Changed a draft", context, run: () => {
@@ -401,7 +452,13 @@ export async function handlePageRequest(request: PageRequest, deps: PageDeps): P
     case "split":
       return split(request, deps);
     case "draft":
-      return draft(request, deps);
+      try {
+        return await draft(request, deps);
+      } catch (error) {
+        // expected: the caller asked for something that cannot be written; it is told why, and nothing was saved.
+        if (error instanceof DraftRefusal) return { outcome: "nothing", count: 0, refused: error.message };
+        throw error;
+      }
     case "draft-body":
       return { outcome: "applied", count: 0, draftBody: prepareRichBody(request.html, request.quoted) };
     case "confirm":

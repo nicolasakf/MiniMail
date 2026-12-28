@@ -1,6 +1,9 @@
 import DOMPurify from "dompurify";
 
+import { escapeHtml, plainEditorHtml } from "@shared/draft-passage";
 import { MAX_INLINE_IMAGE_BYTES, type DraftAttachment } from "@shared/types";
+
+import { DESIGN_ATTRIBUTES, DESIGN_TABLE, designStyle, markDesignTables, type DesignTables } from "@/lib/mail-design";
 
 const TAGS = [
   "p", "div", "br", "span", "b", "strong", "i", "em", "u", "s", "strike", "del", "a",
@@ -19,6 +22,8 @@ const CSS = new Map<string, RegExp>([
   ["font-weight", /^(?:bold|[1-9]00)$/],
   ["font-style", /^italic$/],
 ]);
+
+export { plainEditorHtml };
 
 export const INLINE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 const IMAGE_DATA = /^data:(image\/(?:png|jpeg|gif|webp));base64,([a-z\d+/]+={0,2})$/i;
@@ -49,20 +54,23 @@ export function webUrl(value: string, allowMail = true): string | null {
 }
 
 /** Clipboard and saved drafts are parsed as inert HTML before any node enters the live editor. */
-export function cleanEditorHtml(html: string, allowRemoteImages: boolean): string {
+export function cleanEditorHtml(html: string, allowRemoteImages: boolean, designs: DesignTables = "marked"): string {
   const template = document.createElement("template");
   template.content.append(DOMPurify.sanitize(html, {
     ALLOWED_TAGS: TAGS,
-    ALLOWED_ATTR: ["href", "src", "alt", "title", "style", "colspan", "rowspan", "start", "width", "height"],
+    ALLOWED_ATTR: ["href", "src", "alt", "title", "style", "colspan", "rowspan", "start", "width", "height", ...DESIGN_ATTRIBUTES],
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   }));
+  markDesignTables(template.content, designs);
   for (const element of template.content.querySelectorAll<HTMLElement>("[style]")) {
     const declarations = Array.from(CSS).flatMap(([name, pattern]) => {
       const value = element.style.getPropertyValue(name).trim();
       return pattern.test(value) ? [`${name}: ${value}`] : [];
     });
+    // Last, so that a link's own `text-decoration: none` is kept too.
+    if (element.closest(DESIGN_TABLE)) declarations.push(...designStyle((name) => element.style.getPropertyValue(name)));
     if (declarations.length) element.setAttribute("style", declarations.join("; "));
     else element.removeAttribute("style");
   }
@@ -72,19 +80,6 @@ export function cleanEditorHtml(html: string, allowRemoteImages: boolean): strin
     image.replaceWith(document.createTextNode(image.alt));
   }
   return template.innerHTML;
-}
-
-/**
- * Plain text as paragraphs, one per line. A blank line is an empty paragraph, not one holding a
- * line break: with a break in it the editor never counts a blank message as empty, so its
- * placeholder stays hidden.
- */
-export function plainEditorHtml(text: string): string {
-  return text.split(/\r?\n/).map((line) => `<p>${escapeHtml(line)}</p>`).join("");
-}
-
-function escapeHtml(text: string): string {
-  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
 /** Keep useful structure for mail clients showing the plain-text alternative. */
@@ -125,11 +120,16 @@ export function prepareRichBody(html: string, quoted: string) {
   const template = document.createElement("template");
   template.innerHTML = cleanEditorHtml(html, true);
   const inline: DraftAttachment[] = [];
+  // A designed table is sent as written; only its images are attached like any other.
+  const outsideDesigns = <T extends Element>(selector: string) =>
+    Array.from(template.content.querySelectorAll<T>(selector)).filter((element) => !element.closest(DESIGN_TABLE));
+  for (const image of outsideDesigns<HTMLImageElement>("img")) {
+    image.style.maxWidth = "100%";
+    image.style.height = "auto";
+  }
   for (const image of template.content.querySelectorAll("img")) {
     const src = image.getAttribute("src") ?? "";
     const data = imageData(src);
-    image.style.maxWidth = "100%";
-    image.style.height = "auto";
     if (!data) continue;
     const contentId = `${crypto.randomUUID()}@minimail.local`;
     const ext = data.contentType.split("/")[1];
@@ -137,16 +137,16 @@ export function prepareRichBody(html: string, quoted: string) {
     image.setAttribute("src", `cid:${contentId}`);
   }
   // Basic table and paragraph styling travels with the message.
-  template.content.querySelectorAll<HTMLElement>("p").forEach((p) => {
+  outsideDesigns<HTMLElement>("p").forEach((p) => {
     p.style.marginTop = "0";
     p.style.marginBottom = "0";
     if (!p.hasChildNodes()) p.append(document.createElement("br"));
   });
-  template.content.querySelectorAll("table").forEach((table) => {
+  outsideDesigns<HTMLElement>("table").forEach((table) => {
     table.style.borderCollapse = "collapse";
     table.style.maxWidth = "100%";
   });
-  template.content.querySelectorAll<HTMLElement>("td, th").forEach((cell) => {
+  outsideDesigns<HTMLElement>("td, th").forEach((cell) => {
     cell.style.border = "1px solid #9ca3af";
     cell.style.padding = "6px 10px";
     cell.style.minWidth = "32px";

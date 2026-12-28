@@ -62,6 +62,7 @@ import { useUnsubscribed } from "@/lib/unsubscribed";
 import { withTimeout } from "@/lib/timeout";
 import { cn } from "@/lib/utils";
 
+import { DraftVersionsButton, restoreFromMenu } from "./draft-versions";
 import { categoryMenuIcon } from "./category-icon";
 import { ContactCard } from "./contact-card";
 import { MentionButton } from "./mention-button";
@@ -74,7 +75,7 @@ import { MessageAttachmentList, MessageAttachments, ThreadCard } from "./thread-
 import { AccountMark } from "./account-mark";
 import { SenderAvatar } from "./sender-avatar";
 import { noteShownError } from "@/lib/events";
-import { seedFromDraft, useDrafts, type SavedDraft } from "@/lib/drafts";
+import { seedFromDraft, useDraftVersions, useDrafts, type SavedDraft } from "@/lib/drafts";
 import { draftIdOf, draftsForThread, initiallyExpanded, isLocalDraftId } from "@/lib/local-drafts";
 import { scrollToCenter, type ComposeOptions } from "@/lib/composer-host";
 
@@ -983,6 +984,9 @@ export function ThreadView({
     });
     return [...replies, ...own].sort((a, b) => a.savedAt.localeCompare(b.savedAt));
   }, [savedDrafts, thread]);
+  /** The draft this view is about, when it is one written here: its earlier versions are in the toolbar. */
+  const ownDraftId = folder === "drafts" ? (thread.messages.map((message) => draftIdOf(message.id)).find((id) => id !== null) ?? null) : null;
+  const versions = useDraftVersions()[ownDraftId ?? ""];
   // Priority is offered in Sent too (the people it was sent to); Mute, Block and Unsubscribe are not.
   const priorityShown = folder !== "drafts";
   const filterShown = folder !== "sent" && folder !== "drafts";
@@ -1017,6 +1021,9 @@ export function ThreadView({
     <>
       {filterMenus}
       {folder !== "drafts" && <MentionButton threads={threadList} />}
+      {ownDraftId !== null && versions && (
+        <DraftVersionsButton versions={versions} placement="toolbar" onRestore={(versionId) => restoreFromMenu(ownDraftId, versionId)} />
+      )}
     </>
   );
 

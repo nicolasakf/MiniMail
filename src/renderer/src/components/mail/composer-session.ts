@@ -9,6 +9,7 @@ import {
   type Contact,
   type Draft,
   type DraftAttachment,
+  type SavedDraft,
 } from "@shared/types";
 
 import { api } from "@/lib/api";
@@ -27,7 +28,9 @@ import {
   toSavedDraft,
   type ComposerFields,
 } from "@/lib/composer-state";
-import { deleteDraft, newDraftId, removeServerDraft, saveDraft, showDraftSavedToast } from "@/lib/drafts";
+import { deleteDraft, newDraftId, removeServerDraft, saveDraft, showDraftSavedToast, useDrafts } from "@/lib/drafts";
+
+import { restoreChosenVersion } from "./draft-versions";
 import { plainBody, prepareRichBody } from "@/lib/rich-compose";
 import { withTimeout } from "@/lib/timeout";
 import { noteShownError } from "@/lib/events";
@@ -108,6 +111,9 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     hooks.current = { onSending, onSendFailed, isBlankBody };
   });
 
+  /** What the editor was last filled with; `revision` goes up to fill it again, when the draft was replaced. */
+  const [loaded, setLoaded] = useState({ body: seed.body, bodyHtml: seed.bodyHtml, revision: 0 });
+  const loadedBody = useRef(seed.body);
   /** The body lives in the editor; it is read here only when something needs it, never per keystroke. */
   const bodyHtml = useRef<string | undefined>(seed.bodyHtml);
   /** Identifies the draft: stays the same across saves of one opening, so each replaces the last. */
@@ -122,8 +128,8 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
   });
   const readFields = useCallback((): ComposerFields => ({ ...latest.current, bodyHtml: bodyHtml.current }), []);
   const readBodyText = useCallback(
-    () => (bodyHtml.current === undefined ? seed.body : plainBody(bodyHtml.current)),
-    [seed.body],
+    () => (bodyHtml.current === undefined ? loadedBody.current : plainBody(bodyHtml.current)),
+    [],
   );
 
   /** The body as it now stands is what the form opened with: the composer put something in it by itself. */
@@ -195,6 +201,62 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
       leave();
     }, CLOSE_TIMEOUT_MS);
   }, [leave, onClose]);
+
+  /** Shows another state of this same draft: a version brought back, or what was just saved elsewhere. */
+  const load = useCallback((draft: SavedDraft) => {
+    setAccountId(draft.accountId);
+    setTo(draft.to);
+    setCc(draft.cc);
+    setBcc(draft.bcc);
+    setToText(draft.pendingText.to);
+    setCcText(draft.pendingText.cc);
+    setBccText(draft.pendingText.bcc);
+    setShowCc(draft.cc.length > 0 || Boolean(draft.pendingText.cc));
+    setShowBcc(Boolean(draft.bcc.length || draft.pendingText.bcc));
+    setSubject(draft.subject);
+    setSendAt(draft.sendAt);
+    setQuoted(draft.quoted ?? "");
+    setForwarded(draft.forwarded);
+    setAttachments(draft.attachments ?? []);
+    setError(null);
+    bodyHtml.current = draft.bodyHtml;
+    loadedBody.current = draft.body;
+    opened.current = {
+      accountId: draft.accountId, to: draft.to, cc: draft.cc, bcc: draft.bcc,
+      toText: draft.pendingText.to, ccText: draft.pendingText.cc, bccText: draft.pendingText.bcc,
+      subject: draft.subject, quoted: draft.quoted ?? "", forwarded: draft.forwarded,
+      sendAt: draft.sendAt, attachments: draft.attachments ?? [], bodyHtml: draft.bodyHtml,
+    };
+    saveFailed.current = false;
+    setLoaded((previous) => ({ body: draft.body, bodyHtml: draft.bodyHtml, revision: previous.revision + 1 }));
+  }, []);
+
+  // A draft changed elsewhere (by the CLI, or a restore from its menu) is shown, unless something was
+  // typed here since it was opened or saved.
+  const stored = useDrafts().find((draft) => draft.id === draftId.current);
+  const seenAt = useRef(stored?.savedAt);
+  useEffect(() => {
+    if (!stored || stored.savedAt === seenAt.current) return;
+    const first = seenAt.current === undefined;
+    seenAt.current = stored.savedAt;
+    // The first sight of it is what this composer opened with, or saved itself.
+    if (!first && phaseRef.current === "idle" && !isChanged()) load(stored);
+  }, [isChanged, load, stored]);
+
+  /** Brings an earlier version of this draft back. What is on screen is kept as a version first. */
+  const restoreVersion = useCallback(async (versionId: string) => {
+    if (!enter("saving")) return;
+    try {
+      if (isChanged() && worthKeeping()) await withTimeout(saveDraft(record()), SAVE_TIMEOUT_MS, "Saving took too long.");
+      const draft = await restoreChosenVersion(draftId.current, versionId);
+      seenAt.current = draft.savedAt;
+      load(draft);
+    } catch (reason) {
+      setError(`Could not restore the version: ${messageOf(reason)}`);
+      noteShownError("Could not restore a version of a draft", messageOf(reason));
+    }
+    leave();
+  }, [enter, isChanged, leave, load, record, worthKeeping]);
 
   /** Closes, keeping what was written as a draft (or removing the draft if it was emptied out). */
   const requestClose = useCallback(async () => {
@@ -346,6 +408,9 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     set: { setAccountId, setTo, setCc, setBcc, setToText, setCcText, setBccText, setShowCc, setShowBcc, setSubject, setSendAt, setQuoted, setForwarded },
     bodyHtml,
     acceptBody,
+    loaded,
+    draftId: draftId.current,
+    restoreVersion,
     error,
     setError,
     phase,

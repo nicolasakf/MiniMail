@@ -574,10 +574,13 @@ export class TabAI {
         .run(cipher.encryptString(JSON.stringify(ready)), tab, account, digest);
       if (info.changes > 0) this.cache.set(entryKey, ready);
       this.clearBackoff(tab);
-    }).catch(() => {
-      // Provider errors can quote the request, its headers and the email.
+    }).catch((error: unknown) => {
+      // Provider errors can quote the request, its headers and the email, so only the kind of failure is read.
       if (controller.signal.aborted) return;
-      reportError("extensions", "A sidebar AI task failed", "Check the model, key and provider credits.", { context });
+      const unreadable = error instanceof Error && error.name === "AI_NoObjectGeneratedError";
+      reportError("extensions", "A sidebar AI task failed",
+        unreadable ? "The model's answer was not in the format the tab asks for." : "Check the model, key and provider credits.",
+        { context });
       if (!manual) this.recordAutoFailure(tab);
     }).finally(() => {
       if (controller.signal.aborted) return;

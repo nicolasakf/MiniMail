@@ -31,10 +31,15 @@ export function useCliPage(deps: PageDeps): void {
       unsubscribe: (rows) => latest.current.unsubscribe(rows),
       accounts: () => latest.current.accounts(),
       signedBody: (...args) => latest.current.signedBody(...args),
+      draftText: {
+        normalize: (...args) => latest.current.draftText.normalize(...args),
+        plain: (...args) => latest.current.draftText.plain(...args),
+      },
       attachmentContent: (messageId, attachmentId) => latest.current.attachmentContent(messageId, attachmentId),
       drafts: {
         list: () => latest.current.drafts.list(),
         save: (...args) => latest.current.drafts.save(...args),
+        restore: (...args) => latest.current.drafts.restore(...args),
         remove: (...args) => latest.current.drafts.remove(...args),
         trashServer: (id) => latest.current.drafts.trashServer(id),
         newId: () => latest.current.drafts.newId(),

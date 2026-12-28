@@ -1,3 +1,4 @@
+import { draftVersionInfo, sameDraftContent, type DraftVersion } from "@shared/draft-versions";
 import { normalizeAlias, providerForEmailDomain } from "@shared/accounts";
 import { zohoSettings } from "@shared/imap-settings";
 import { MENTION_APPS } from "@shared/mention";
@@ -1259,6 +1260,19 @@ export function createDemoApi(): MiniMailApi {
   // Like everything else in the demo, drafts and the saved view and filters last until the page is reloaded.
   let demoLibrary: Awaited<ReturnType<MiniMailApi["composeLibrary"]["get"]>> = { signatures: [], defaults: {}, addTo: { replies: false, forwards: false } };
   let demoDrafts: SavedDraft[] = [];
+  const demoVersions = new Map<string, DraftVersion[]>();
+  const keepDemoVersion = (draft: SavedDraft, reason: DraftVersion["reason"], at: string) => {
+    const known = demoVersions.get(draft.id) ?? [];
+    const same = known.find((version) => sameDraftContent(version.draft, draft));
+    demoVersions.set(draft.id, [{ id: same?.id ?? `v${known.length + 1}`, reason, at, draft }, ...known.filter((version) => version !== same)]);
+  };
+  const demoVersionInfos = () =>
+    Object.fromEntries(
+      demoDrafts.flatMap((draft) => {
+        const versions = (demoVersions.get(draft.id) ?? []).filter((version) => !sameDraftContent(version.draft, draft));
+        return versions.length > 0 ? [[draft.id, versions.map(draftVersionInfo)]] : [];
+      }),
+    );
   let demoNotifications: NotificationSettings = structuredClone(DEFAULT_NOTIFICATION_SETTINGS);
   let demoOffline: OfflineSettings = { ...DEFAULT_OFFLINE_SETTINGS };
   let demoUpdates: UpdateSettings = { ...DEFAULT_UPDATE_SETTINGS };
@@ -1714,9 +1728,23 @@ export function createDemoApi(): MiniMailApi {
       async list() {
         return demoDrafts;
       },
-      async save(draft) {
+      async save(draft, _expected, by) {
+        const current = demoDrafts.find((existing) => existing.id === draft.id);
+        if (current && by === "cli") keepDemoVersion(current, "before-cli", draft.savedAt);
         demoDrafts = [draft, ...demoDrafts.filter((existing) => existing.id !== draft.id)];
         return demoDrafts;
+      },
+      async versions() {
+        return demoVersionInfos();
+      },
+      async restore(id, versionId) {
+        const previous = demoDrafts.find((existing) => existing.id === id);
+        const version = demoVersions.get(id)?.find((candidate) => candidate.id === versionId);
+        if (!previous || !version) throw new Error("That version of the draft is gone.");
+        const draft = { ...version.draft, savedAt: new Date().toISOString() };
+        keepDemoVersion(previous, "before-restore", draft.savedAt);
+        demoDrafts = [draft, ...demoDrafts.filter((existing) => existing.id !== id)];
+        return { drafts: demoDrafts, previous, draft };
       },
       async remove(id) {
         demoDrafts = demoDrafts.filter((existing) => existing.id !== id);

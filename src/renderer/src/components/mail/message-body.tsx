@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ImageOff, ShieldCheck } from "lucide-react";
 import { useTheme } from "next-themes";
 
-import { autoLoadsImages, trustKey } from "@shared/trust";
+import { autoLoadsImages, isOwnMail, trustKey } from "@shared/trust";
 import type { MessageDetail } from "@shared/types";
 
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { useThemePalette, type ThemePalette } from "@/hooks/use-theme-palette";
 import { useAppearance } from "@/lib/appearance";
 import { api } from "@/lib/api";
 import { chooseEmailRender, hasDarkModeRules, pinLightColorScheme, preFlipRgb, sanitizeEmailHtml, type EmailRender } from "@/lib/email-html";
+import { useOwnAddresses } from "@/lib/own-addresses";
 import { foldQuotedHtml, QUOTE_CLASS, splitQuotedText } from "@/lib/quoted-history";
 import { trustSender, untrustSender, useTrustedSenders } from "@/lib/trusted-senders";
 import { cn } from "@/lib/utils";
@@ -93,10 +94,11 @@ function HtmlBody({ html, from, authenticated, quotes }: { html: string; quotes?
   const quotesRef = useRef(quotes);
   quotesRef.current = quotes;
   const trusted = useTrustedSenders();
+  const mine = isOwnMail(useOwnAddresses(), from, authenticated);
 
   const isTrusted = trusted !== null && trusted.has(trustKey(from.email));
-  const autoLoad = trusted !== null && autoLoadsImages(trusted, from, authenticated);
-  const allowRemote = clicked || autoLoad;
+  const autoLoad = !mine && trusted !== null && autoLoadsImages(trusted, from, authenticated);
+  const allowRemote = mine || clicked || autoLoad;
 
   const { resolvedTheme } = useTheme();
   const { emailBackground } = useAppearance();

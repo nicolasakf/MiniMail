@@ -12,10 +12,16 @@ export const MENTION_SEARCH_LABEL = "Search with AI";
 export const MENTION_APPS = [
   { id: "claude", label: "Claude", scheme: "claude" },
   { id: "codex", label: "ChatGPT", scheme: "codex" },
-  { id: "cursor", label: "Cursor", scheme: "cursor" },
+  { id: "cursor", label: "Grok Build", scheme: "cursor" },
+  { id: "antigravity", label: "Antigravity", scheme: "antigravity" },
 ] as const;
 
 export type MentionAppId = (typeof MENTION_APPS)[number]["id"];
+
+/** The apps by name, for the places that say which to install: "A, B or C". */
+export const MENTION_APP_CHOICES = `${MENTION_APPS.slice(0, -1)
+  .map((app) => app.label)
+  .join(", ")} or ${MENTION_APPS[MENTION_APPS.length - 1].label}`;
 
 export const MENTION_APP_IDS = MENTION_APPS.map((app) => app.id) as unknown as readonly [MentionAppId, ...MentionAppId[]];
 
@@ -29,12 +35,12 @@ export function parseMentionApp(value: unknown): MentionAppId | null {
   return MENTION_APP_IDS.find((id) => id === value) ?? null;
 }
 
-/** What the tooltip and the menu items of an app say: "Open in Cursor". */
+/** What the tooltip and the menu items of an app say: "Open in Grok Build". */
 export function openInLabel(appLabel: string): string {
   return `Open in ${appLabel}`;
 }
 
-/** What the search button and its menu items say: "Search with Cursor". */
+/** What the search button and its menu items say: "Search with Grok Build". */
 export function searchInLabel(appLabel: string): string {
   return `Search with ${appLabel}`;
 }
@@ -74,12 +80,14 @@ export function mentionLink(app: MentionAppId, prompt: string): string {
       return `codex://threads/new?prompt=${text}`;
     case "cursor":
       return `cursor://anysphere.cursor-deeplink/prompt?text=${text}`;
+    case "antigravity":
+      return `antigravity://open?prompt=${text}`;
   }
 }
 
 /**
  * The most the encoded prompt may take. The apps read their links up to a limit of their own, and past it the prompt
- * is refused (Cursor: 10,000 characters with its fixed part) or cut (Claude: 14,336), which would leave conversations
+ * is refused (Grok Build: 10,000 characters with its fixed part) or cut (Claude: 14,336), which would leave conversations
  * out without a word. This is under both.
  */
 export const MENTION_LINK_BUDGET = 9000;

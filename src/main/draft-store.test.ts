@@ -237,3 +237,93 @@ describe("UiPrefsStore", () => {
     expect(new UiPrefsStore(sectionAt(path(), "ui")).get().onboarded).toBeNull();
   });
 });
+
+describe("earlier versions", () => {
+  const later = (minute: number) => `2026-11-01T10:${String(minute).padStart(2, "0")}:00.000Z`;
+  const files = [{ filename: "plan.pdf", contentType: "application/pdf", contentBase64: Buffer.from("the plan").toString("base64") }];
+  const open = () => new DraftStore(file, fakeCipher());
+  const bodies = (store: DraftStore) => store.versionsOf("a").map((version) => [version.id, version.reason, version.draft.body]);
+
+  it("keeps the draft as it was before each CLI edit, files included, across a relaunch", () => {
+    const store = open();
+    store.save({ ...draft("a", later(0), "mine"), attachments: files });
+    store.save({ ...draft("a", later(1), "agent one"), attachments: files }, later(0), "cli");
+    store.save({ ...draft("a", later(2), "agent two"), attachments: files }, later(1), "cli");
+    const reopened = open();
+    expect(bodies(reopened)).toEqual([["v2", "before-cli", "agent one"], ["v1", "before-cli", "mine"]]);
+    expect(reopened.versionsOf("a")[1]!.draft.attachments).toEqual(files);
+    // The file is encrypted.
+    expect(readFileSync(join(dir, "draft-versions.json"), "utf8")).not.toContain("agent one");
+  });
+
+  it("lists the state before the latest CLI edit first, even when it was kept before", () => {
+    const store = open();
+    store.save(draft("a", later(0), "mine"));
+    store.save(draft("a", later(1), "agent"), later(0), "cli");
+    store.restore("a", "v1");
+    store.save(draft("a", new Date(Date.parse(store.list()[0]!.savedAt) + 1).toISOString(), "agent two"), undefined, "cli");
+    expect(bodies(store)).toEqual([["v1", "before-cli", "mine"], ["v2", "before-restore", "agent"]]);
+  });
+
+  it("keeps none for what the person saves, until they save over what the CLI wrote", () => {
+    const store = open();
+    store.save(draft("a", later(0), "mine"));
+    store.save(draft("a", later(1), "mine again"));
+    expect(store.versionsOf("a")).toEqual([]);
+    store.save(draft("a", later(2), "agent"), later(1), "cli");
+    // A composer opened before the edit saves its own text over it.
+    store.save(draft("a", later(3), "mine, typed"));
+    expect(bodies(store)).toEqual([["v2", "cli", "agent"], ["v1", "before-cli", "mine again"]]);
+  });
+
+  it("restores a version, keeping what was there, and back again without adding copies", () => {
+    const store = open();
+    store.save(draft("a", later(0), "mine"));
+    store.save(draft("a", later(1), "agent"), later(0), "cli");
+    const restored = store.restore("a", "v1");
+    expect(restored.draft.body).toBe("mine");
+    expect(restored.previous.body).toBe("agent");
+    expect(bodies(store)).toEqual([["v2", "before-restore", "agent"]]);
+    store.restore("a", "v2");
+    expect(store.list()[0]!.body).toBe("agent");
+    expect(bodies(store)).toEqual([["v1", "before-restore", "mine"]]);
+    expect(() => store.restore("a", "v9")).toThrow("gone");
+    expect(() => store.restore("a", "v1", later(0))).toThrow("changed meanwhile");
+  });
+
+  it("does not make a CLI edit when the draft as it was cannot be kept", () => {
+    const store = open();
+    store.save(draft("a", later(0), "mine"));
+    writeFileSync(join(dir, "draft-versions.json"), JSON.stringify({ version: 99, data: "x" }));
+    const newer = open();
+    expect(() => newer.save(draft("a", later(1), "agent"), later(0), "cli")).toThrow();
+    expect(newer.list()[0]!.body).toBe("mine");
+    newer.save(draft("a", later(2), "typed"));
+    expect(newer.list()[0]!.body).toBe("typed");
+  });
+
+  it("drops the versions of a draft that is gone at the next start, not before", () => {
+    const store = open();
+    for (const id of ["a", "b", "c"]) {
+      store.save(draft(id, later(0), "mine"));
+      store.save(draft(id, later(1), "agent"), later(0), "cli");
+    }
+    const [kept] = store.list().filter((item) => item.id === "a");
+    store.remove("a");
+    store.remove("b");
+    // An Undo of the deletion finds them again.
+    store.save(kept!);
+    expect(store.versionsOf("a")).toHaveLength(1);
+    // Not knowing what is scheduled, nothing is dropped.
+    open().pruneVersions(null);
+    open().pruneVersions(["b"]);
+    const after = open();
+    after.save(draft("b", later(1), "agent"));
+    expect(after.versionsOf("b")).toHaveLength(1);
+    after.remove("c");
+    open().pruneVersions([]);
+    const last = open();
+    last.save(draft("c", later(1), "agent"));
+    expect(last.versionsOf("c")).toEqual([]);
+  });
+});

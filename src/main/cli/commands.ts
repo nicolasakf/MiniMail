@@ -19,6 +19,10 @@ import {
 import { commandHelp, draftHelp, topicCommand } from "@shared/cli-docs";
 import { sameCategories } from "@shared/categories";
 import type { ContactEntry } from "@shared/contacts";
+import type { DraftVersion } from "@shared/draft-versions";
+import { forwardText } from "@shared/forward";
+import { htmlToMarkup } from "@shared/draft-markup";
+import { maskDraft, plainEditorHtml, FORWARD_MARKER } from "@shared/draft-passage";
 import { draftInfo, type ConfirmCard, type ConfirmDecision, type DraftInfo, type PageRequest, type PageResult } from "@shared/cli-page";
 import { parseMessageId } from "@shared/ids";
 import { isValidAddress, parseRecipients } from "@shared/recipients";
@@ -129,6 +133,8 @@ export interface CliBackend {
   page(request: PageRequest, answerTimeoutMs?: number): Promise<PageResult>;
   /** The drafts saved on this computer, as they are now. */
   savedDrafts(): SavedDraft[];
+  /** The earlier versions of a saved draft, newest first. */
+  draftVersions(id: string): DraftVersion[];
   /** Sends the draft, or schedules it for `at`, and takes it out of Drafts. Rejects when the server refuses. */
   send(saved: SavedDraft, at: number | null, draft: Draft): Promise<void>;
   /** Asks the person with a card in the app. "no-answer" when nobody answered in time. */
@@ -1408,6 +1414,8 @@ async function draftWrite(ctx: CliContext, command: "draft new" | "draft reply" 
   const bcc = recipientsOf(args, "bcc");
   const attachments = filesOf(args, 0, 0);
   const body = flagText(args, "body");
+  const literal = args.flags["literal"] === true;
+  if (literal && body === undefined) usage("--literal says how --body is read: give --body too");
   const withAttachments = args.flags["with-attachments"] === true;
   let original: MessageDetail | undefined;
   let accountId: string;
@@ -1436,10 +1444,12 @@ async function draftWrite(ctx: CliContext, command: "draft new" | "draft reply" 
       ...(bcc ? { bcc } : {}),
       ...(flagText(args, "subject") !== undefined ? { subject: flagText(args, "subject") } : {}),
       ...(body !== undefined ? { body } : {}),
+      ...(literal ? { literal } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(withAttachments ? { withAttachments } : {}),
     },
   });
+  if (result.refused) usage(result.refused);
   return draftAnswer(ctx, command, result);
 }
 
@@ -1485,6 +1495,50 @@ function listDrafts(ctx: CliContext) {
   return { drafts, ...limitsOf(ctx, drafts, true) };
 }
 
+/**
+ * One saved draft with its text: what was written, and apart from it the original a reply or forward carries. That
+ * original is mail from someone else, so it is left out while `show` is turned off. The text comes with its
+ * formatting written as Markdown and HTML, which is what `draft edit` matches and takes back.
+ */
+function showDraft(ctx: CliContext, args: Args) {
+  const requested = draftId(args);
+  const saved = savedDraft(ctx, requested);
+  if (!saved) {
+    if (isServerDraft(requested)) usage(`That draft is on the server only. Read it with: minimail show '${requested}'`);
+    draftNotFound();
+  }
+  const info = draftInfoForCli(ctx, draftInfo(saved), draftCarriesCode(saved));
+  const limits = limitsOf(ctx, [info], true);
+  if ("withheld" in info) {
+    ctx.record("Read 1 draft via CLI (withheld: sign-in code)", "draft show");
+    return { draft: info, ...limits };
+  }
+  const readable = cliCommandAllowed(ctx.settings(), "show");
+  let text = htmlToMarkup(saved.bodyHtml ?? plainEditorHtml(saved.body));
+  let original = saved.forwarded ? forwardText("", saved.forwarded).trim() : saved.quoted?.trim();
+  // A plain-text forward carries the original inside its own text.
+  const marker = saved.mode === "forward" && !saved.forwarded ? text.indexOf(FORWARD_MARKER) : -1;
+  if (marker >= 0 && !readable) {
+    original = text.slice(marker);
+    text = text.slice(0, marker).trimEnd();
+  }
+  const shown = maskDraft(text, ctx.settings().hideLinks).text;
+  const draft = {
+    ...info,
+    body: shown,
+    ...(original && readable ? { quoted: hideLinksIn(ctx, original) } : {}),
+  };
+  const left = original && !readable ? ["The original this draft quotes is left out, since `show` is turned off."] : [];
+  const said = [...(limits.limits ?? []), ...left];
+  ctx.record("Read 1 draft via CLI", "draft show", info.subject);
+  return { untrusted: UNTRUSTED_NOTE, draft, ...(said.length > 0 ? { limits: said } : {}) };
+}
+
+const REQUEST_TAKEN_BACK = {
+  requestWithdrawn: true,
+  note: "Its send request was taken back, since the draft changed. Nothing has been sent: `send` it again if it should still go.",
+};
+
 async function draftEdit(ctx: CliContext, args: Args) {
   const requested = draftId(args);
   const to = recipientsOf(args, "to");
@@ -1493,29 +1547,76 @@ async function draftEdit(ctx: CliContext, args: Args) {
   const attach = flagText(args, "attach");
   const subject = flagText(args, "subject");
   const body = flagText(args, "body");
-  if (!to && !cc && !bcc && subject === undefined && body === undefined && !attach?.trim()) {
-    usage("Say what to change: --to, --cc, --bcc, --subject, --body or --attach");
+  const find = flagText(args, "replace");
+  const replacement = flagText(args, "with");
+  const literal = args.flags["literal"] === true;
+  if ((find === undefined) !== (replacement === undefined)) usage("--replace and --with go together: --replace is the text there now, --with what goes in its place");
+  if (find === "") usage("--replace needs the text that is there now");
+  if (find !== undefined && body !== undefined) usage("--body replaces the whole text and --replace one passage: give one of them");
+  if (literal && body === undefined && find === undefined) usage("--literal goes with --body, or with --replace and --with");
+  if (!to && !cc && !bcc && subject === undefined && body === undefined && find === undefined && !attach?.trim()) {
+    usage("Say what to change: --to, --cc, --bcc, --subject, --body, --replace or --attach");
   }
   const previous = await getDraft(ctx, requested);
   const { id } = previous;
+  // Whether a passage is found would tell a code one digit at a time.
+  if (find !== undefined && !codesVisible(ctx) && draftCarriesCode(previous)) usage("That draft contains a sign-in code. Open it in MiniMail.");
   const files = previous.attachments ?? [];
   const attachments = filesOf(args, files.length, files.reduce((size, file) => size + Buffer.byteLength(file.contentBase64, "base64"), 0));
-  const takenBack = takeBackRequest(ctx, id);
-  const result = await ctx.backend.page({
+  const request: Extract<PageRequest, { kind: "draft"; op: "edit" }> = {
     kind: "draft",
     op: "edit",
     id,
     expected: previous.savedAt,
+    hideLinks: ctx.settings().hideLinks,
     changes: {
       ...(to ? { to } : {}),
       ...(cc ? { cc } : {}),
       ...(bcc ? { bcc } : {}),
       ...(subject !== undefined ? { subject } : {}),
       ...(body !== undefined ? { body } : {}),
+      ...(find !== undefined && replacement !== undefined ? { passage: { find, replace: replacement } } : {}),
+      ...(literal ? { literal } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
     },
+  };
+  // A send that waits is only taken back for a change that can be made.
+  if (ctx.outbox.statusOf(id) === "waiting" && (body !== undefined || find !== undefined)) {
+    const checked = await ctx.backend.page({ ...request, check: true });
+    if (checked.refused) usage(checked.refused);
+  }
+  const takenBack = takeBackRequest(ctx, id);
+  const result = await ctx.backend.page(request);
+  if (result.refused) usage(result.refused);
+  return draftAnswer(ctx, "draft edit", result, takenBack ? REQUEST_TAKEN_BACK : {
+    note: `The draft is in MiniMail's Drafts for the person to look over. Nothing has been sent. What it was before is kept: see \`draft versions ${id}\`.`,
   });
-  return draftAnswer(ctx, "draft edit", result, takenBack ? { requestWithdrawn: true, note: "Its send request was taken back, since the draft changed. Nothing has been sent: `send` it again if it should still go." } : {});
+}
+
+function draftVersions(ctx: CliContext, args: Args) {
+  const requested = draftId(args);
+  const saved = savedDraft(ctx, requested);
+  // A server draft nobody opened here has no versions yet.
+  if (!saved && !isServerDraft(requested)) draftNotFound();
+  const versions = (saved ? ctx.backend.draftVersions(saved.id) : []).map((version) => {
+    const { id: _draft, accountId: _account, ...shown } = draftInfoForCli(ctx, draftInfo(version.draft), draftCarriesCode(version.draft));
+    return { id: version.id, at: version.at, reason: version.reason, ...shown };
+  });
+  ctx.record(`Read ${plural(versions.length, "version")} of a draft via CLI`, "draft versions");
+  return { draftId: saved?.id ?? requested, versions, ...limitsOf(ctx, versions, true) };
+}
+
+async function draftRestore(ctx: CliContext, args: Args) {
+  const [requested, versionId, ...rest] = args.positional;
+  if (!requested || !versionId || rest.length) usage("Give a draft ID and a version: minimail draft restore <draft-id> <version-id>");
+  const saved = savedDraft(ctx, requested);
+  if (!saved) draftNotFound();
+  if (!ctx.backend.draftVersions(saved.id).some((version) => version.id === versionId)) {
+    throw new CliError("not-found", `No version ${versionId} of that draft. Run minimail draft versions ${saved.id}.`);
+  }
+  const takenBack = takeBackRequest(ctx, saved.id);
+  const result = await ctx.backend.page({ kind: "draft", op: "restore", id: saved.id, versionId, expected: saved.savedAt });
+  return draftAnswer(ctx, "draft restore", result, takenBack ? REQUEST_TAKEN_BACK : {});
 }
 
 async function draftDelete(ctx: CliContext, args: Args) {
@@ -1918,8 +2019,14 @@ export async function handleCliRequest(raw: unknown, ctx: CliContext, signal: Ab
         return { ok: true, data: await draftWrite(ctx, command.id, args) };
       case "draft edit":
         return { ok: true, data: await draftEdit(ctx, args) };
+      case "draft versions":
+        return { ok: true, data: draftVersions(ctx, args) };
+      case "draft restore":
+        return { ok: true, data: await draftRestore(ctx, args) };
       case "draft delete":
         return { ok: true, data: await draftDelete(ctx, args) };
+      case "draft show":
+        return { ok: true, data: showDraft(ctx, args) };
       case "draft list":
         return { ok: true, data: listDrafts(ctx) };
       case "save-attachment":

@@ -382,10 +382,16 @@ export function registerIpc(options: {
     for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IPC.draftsChanged);
   };
   const draftVersion = z.string().nullable().optional();
-  handle(IPC.draftsSave, (draft: unknown, expected: unknown) => {
-    const list = drafts.save(savedDraftSchema.parse(draft), draftVersion.parse(expected));
+  handle(IPC.draftsSave, (draft: unknown, expected: unknown, by: unknown) => {
+    const list = drafts.save(savedDraftSchema.parse(draft), draftVersion.parse(expected), z.literal("cli").optional().parse(by ?? undefined));
     publishDrafts();
     return list;
+  });
+  handle(IPC.draftsVersions, () => drafts.versionInfos());
+  handle(IPC.draftsRestore, (id: unknown, versionId: unknown, expected: unknown) => {
+    const result = drafts.restore(draftIdSchema.parse(id), z.string().max(40).parse(versionId), z.string().optional().parse(expected ?? undefined));
+    publishDrafts();
+    return { drafts: drafts.list(), ...result };
   });
   handle(IPC.draftsDelete, (id: unknown, expected: unknown) => {
     const list = drafts.remove(draftIdSchema.parse(id), draftVersion.parse(expected));

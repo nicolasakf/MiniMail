@@ -16,7 +16,7 @@ describe("Mention.apps", () => {
     const { service } = mention(["cursor", "claude"]);
     expect(await service.apps()).toEqual([
       { id: "claude", label: "Claude" },
-      { id: "cursor", label: "Cursor" },
+      { id: "cursor", label: "Grok Build" },
     ]);
   });
 
@@ -69,7 +69,7 @@ describe("Mention.search", () => {
 
   it("refuses a search that exceeds the link budget", async () => {
     const { service, open } = mention();
-    await expect(service.search("cursor", "x".repeat(9500))).rejects.toThrow("That search is too long to open in Cursor.");
+    await expect(service.search("cursor", "x".repeat(9500))).rejects.toThrow("That search is too long to open in Grok Build.");
     expect(open).not.toHaveBeenCalled();
   });
 });

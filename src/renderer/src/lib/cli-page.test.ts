@@ -115,6 +115,11 @@ function deps(): import("./cli-page").PageDeps {
     unsubscribe: async (rows) => unsubscribed(rows.length),
     accounts: () => [{ id: "a", provider: "imap", email: "me@example.com", displayName: "Me" } as unknown as Account],
     signedBody: async (...args) => signed(...args),
+    // Stands in for the formatted editor, which needs a page to read HTML.
+    draftText: {
+      normalize: (html) => html,
+      plain: (html) => html.replace(/<\/p>/g, "\n").replace(/<[^>]+>/g, "").replace(/\n$/, ""),
+    },
     attachmentContent: async (_messageId, id) => ({ filename: "a.pdf", contentType: "application/pdf", contentBase64: btoa(id) }),
     drafts: {
       list: () => stored,
@@ -123,6 +128,12 @@ function deps(): import("./cli-page").PageDeps {
       },
       remove: async (id) => {
         stored = stored.filter((candidate) => candidate.id !== id);
+      },
+      restore: async (id, versionId) => {
+        const previous = stored.find((candidate) => candidate.id === id)!;
+        const draft = { ...previous, subject: `Version ${versionId}`, savedAt: new Date().toISOString() };
+        stored = [draft, ...stored.filter((candidate) => candidate.id !== id)];
+        return { previous, draft };
       },
       trashServer: vi.fn(async () => undefined),
       newId: () => `draft-${++draftSerial}`,
@@ -575,6 +586,7 @@ describe("drafts", () => {
         op: "edit",
         id: made.draft!.id,
         expected: stored[0]!.savedAt,
+        hideLinks: false,
         changes: { to: [{ name: "", email: "bob@example.com" }], subject: "New", body: "new text", attachments: [{ ...file, filename: "more.pdf" }] },
       },
       deps(),
@@ -587,12 +599,30 @@ describe("drafts", () => {
     expect(stored[0]).toMatchObject({ subject: "Old", body: "old text", to: [{ name: "", email: "anna@example.com" }] });
   });
 
+  it("marks its edits as the CLI's, so the draft as it was is kept", async () => {
+    const made = await page.handlePageRequest({ kind: "draft", op: "create", compose: { mode: "new", accountId: "a", subject: "Old" } }, deps());
+    const own = deps();
+    const save = vi.spyOn(own.drafts, "save");
+    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, hideLinks: false, changes: { subject: "New" } }, own);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ subject: "New" }), expect.any(String), "cli");
+  });
+
+  it("restores a version with a Log row and an Undo", async () => {
+    const made = await page.handlePageRequest({ kind: "draft", op: "create", compose: { mode: "new", accountId: "a", subject: "Now" } }, deps());
+    const result = await page.handlePageRequest({ kind: "draft", op: "restore", id: made.draft!.id, versionId: "v1", expected: stored[0]!.savedAt }, deps());
+    expect(stored[0]!.subject).toBe("Version v1");
+    expect(recorded).toHaveBeenCalledWith("drafts", "Restored an earlier version of a draft via CLI", "", expect.objectContaining({ ref: result.ref }));
+    undo.undoStack.undo(result.ref!);
+    await Promise.resolve();
+    expect(stored[0]!.subject).toBe("Now");
+  });
+
   it("leaves what a change does not mention alone", async () => {
     const made = await page.handlePageRequest(
       { kind: "draft", op: "create", compose: { mode: "new", accountId: "a", to: [{ name: "", email: "anna@example.com" }], subject: "Keep", body: "keep" } },
       deps(),
     );
-    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, changes: { body: "changed" } }, deps());
+    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, hideLinks: false, changes: { body: "changed" } }, deps());
     expect(stored[0]).toMatchObject({ subject: "Keep", body: "changed", to: [{ name: "", email: "anna@example.com" }] });
   });
 
@@ -604,7 +634,7 @@ describe("drafts", () => {
     };
     const made = await page.handlePageRequest({ kind: "draft", op: "create", compose: { mode: "new", accountId: "a", body: "Hi" } }, deps());
     expect(stored[0]).toMatchObject({ body: "Hi\n\nAna", bodyHtml: "<p>Hi</p><p></p><p>Ana</p>" });
-    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, changes: { body: "Hello" } }, deps());
+    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, hideLinks: false, changes: { body: "Hello" } }, deps());
     expect(stored[0]).toMatchObject({ body: "Hello\n\nAna", bodyHtml: "<p>Hello</p><p></p><p>Ana</p>" });
     await page.handlePageRequest({ kind: "draft", op: "create", compose: { mode: "reply", accountId: "a", original: original(), body: "ok" } }, deps());
     expect(stored.find((draft) => draft.mode === "reply")).toMatchObject({ body: "ok\n\nAna", quoted: expect.stringContaining("wrote:") });
@@ -626,7 +656,7 @@ describe("drafts", () => {
       { kind: "draft", op: "create", compose: { mode: "forward", accountId: "a", original: original(), to: [{ name: "", email: "dee@example.com" }], body: "FYI" } },
       deps(),
     );
-    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, changes: { body: "Please read" } }, deps());
+    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, hideLinks: false, changes: { body: "Please read" } }, deps());
     expect(asked).toEqual([["forward", "FYI", true], ["forward", "Please read", false]]);
     signed = async () => null;
   });
@@ -637,10 +667,74 @@ describe("drafts", () => {
       deps(),
     );
     expect(stored[0]!.forwarded).toBeUndefined();
-    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, changes: { body: "Please read" } }, deps());
+    await page.handlePageRequest({ kind: "draft", op: "edit", id: made.draft!.id, expected: stored[0]!.savedAt, hideLinks: false, changes: { body: "Please read" } }, deps());
     expect(stored[0]!.body.startsWith("Please read")).toBe(true);
     expect(stored[0]!.body).not.toContain("FYI");
     expect(stored[0]!.body).toContain("---------- Forwarded message ----------");
+    expect(stored[0]!.body).toContain("Lunch on Friday?");
+  });
+
+  async function written(compose: Partial<import("@shared/cli-page").DraftCompose>): Promise<string> {
+    const made = await page.handlePageRequest({ kind: "draft", op: "create", compose: { mode: "new", accountId: "a", ...compose } }, deps());
+    return made.draft!.id;
+  }
+
+  const edit = (id: string, changes: import("@shared/cli-page").DraftChanges, over: { hideLinks?: boolean; check?: boolean } = {}) =>
+    page.handlePageRequest({ kind: "draft", op: "edit", id, expected: stored[0]!.savedAt, hideLinks: false, changes, ...over }, deps());
+
+  it("writes Markdown and HTML as formatting, with its plain text beside it", async () => {
+    const id = await written({ body: "Hi **Anna**" });
+    expect(stored[0]).toMatchObject({ body: "Hi Anna", bodyHtml: "<p>Hi <strong>Anna</strong></p>" });
+    await edit(id, { body: "<u>Bye</u>" });
+    expect(stored[0]).toMatchObject({ body: "Bye", bodyHtml: "<p><u>Bye</u></p>" });
+  });
+
+  it("takes literal text as typed", async () => {
+    const id = await written({ body: "**Anna**", literal: true });
+    expect(stored[0]).toMatchObject({ body: "**Anna**" });
+    expect(stored[0]!.bodyHtml).toBeUndefined();
+    await edit(id, { passage: { find: "Anna", replace: "_Bo_" }, literal: true });
+    expect(stored[0]!.body).toBe("**_Bo_**");
+    expect(stored[0]!.bodyHtml).toBeUndefined();
+  });
+
+  it("changes one passage and leaves the formatting around it, and Undo puts it back", async () => {
+    const id = await written({ body: "**Rent** is due Friday" });
+    const result = await edit(id, { passage: { find: "Friday", replace: "Monday" } });
+    expect(stored[0]).toMatchObject({ body: "Rent is due Monday", bodyHtml: "<p><strong>Rent</strong> is due Monday</p>" });
+    undo.undoStack.undo(result.ref!);
+    await Promise.resolve();
+    expect(stored[0]!.bodyHtml).toBe("<p><strong>Rent</strong> is due Friday</p>");
+  });
+
+  it("changes a passage around a hidden link, keeping the address", async () => {
+    const id = await written({ body: "See [this](https://x.test/reset?t=abc) today" });
+    await edit(id, { passage: { find: "[this]([link x.test]) today", replace: "[this]([link x.test]) tomorrow" } }, { hideLinks: true });
+    expect(stored[0]!.bodyHtml).toBe('<p>See <a href="https://x.test/reset?t=abc">this</a> tomorrow</p>');
+  });
+
+  it("changes one passage of a plain draft, which stays plain until formatting goes into it", async () => {
+    const id = await written({ body: "Hi\nSee you Friday" });
+    await edit(id, { passage: { find: "Friday", replace: "Monday" } });
+    expect(stored[0]!.body).toBe("Hi\nSee you Monday");
+    expect(stored[0]!.bodyHtml).toBeUndefined();
+    await edit(id, { passage: { find: "Monday", replace: "==Monday==" } });
+    expect(stored[0]).toMatchObject({ body: "Hi\nSee you Monday", bodyHtml: "<p>Hi</p><p>See you <mark>Monday</mark></p>" });
+  });
+
+  it("says why a passage cannot be changed and saves nothing, also when only checking", async () => {
+    const id = await written({ body: "one one" });
+    expect(await edit(id, { passage: { find: "one", replace: "two" } })).toMatchObject({ outcome: "nothing", refused: expect.stringContaining("2 times") });
+    expect(await edit(id, { passage: { find: "three", replace: "two" } }, { check: true })).toMatchObject({ refused: expect.stringContaining("not in the text") });
+    expect(await edit(id, { passage: { find: "one one", replace: "two" } }, { check: true })).toEqual({ outcome: "nothing", count: 0 });
+    expect(stored[0]!.body).toBe("one one");
+  });
+
+  it("changes only what is above the original of a plain-text forward", async () => {
+    const id = await written({ mode: "forward", original: original(), to: [{ name: "", email: "dee@example.com" }], body: "FYI" });
+    expect(await edit(id, { passage: { find: "Lunch on Friday?", replace: "Dinner?" } })).toMatchObject({ refused: expect.stringContaining("not in the text") });
+    await edit(id, { passage: { find: "FYI", replace: "Read this" } });
+    expect(stored[0]!.body.startsWith("Read this")).toBe(true);
     expect(stored[0]!.body).toContain("Lunch on Friday?");
   });
 
@@ -655,7 +749,7 @@ describe("drafts", () => {
   });
 
   it("says so when the draft is gone", async () => {
-    await expect(page.handlePageRequest({ kind: "draft", op: "edit", id: "nope", expected: "", changes: { body: "x" } }, deps())).rejects.toThrow("changed");
+    await expect(page.handlePageRequest({ kind: "draft", op: "edit", id: "nope", expected: "", hideLinks: false, changes: { body: "x" } }, deps())).rejects.toThrow("changed");
     await expect(page.handlePageRequest({ kind: "draft", op: "delete", id: "nope", expected: "" }, deps())).rejects.toThrow("changed");
   });
 });

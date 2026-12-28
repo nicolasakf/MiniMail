@@ -2,11 +2,15 @@ import type { SVGProps } from "react";
 
 import type { MentionAppId } from "@shared/mention";
 
+import antigravityLogo from "@/assets/antigravity.svg";
+
 /*
- * The logos of the coding agents, as the model picker of T3 Code draws them
- * (https://github.com/pingdotgg/t3code, apps/mobile-nitro/src/features/modelPicker/icons).
- * The marks belong to Anthropic, OpenAI and Anysphere and only name their apps here.
- * Codex and Cursor are drawn in the text color, so one file serves the light and the dark theme; Claude keeps its orange.
+ * The logos of the coding agents. Claude, ChatGPT and Grok Build are drawn as the model picker of T3 Code draws them
+ * (https://github.com/pingdotgg/t3code, apps/mobile-nitro/src/features/modelPicker/icons); Antigravity is the one of
+ * Lobe Icons (https://github.com/lobehub/lobe-icons, MIT License, Copyright (c) 2023 LobeHub, same terms as below).
+ * The marks belong to Anthropic, OpenAI, Anysphere and Google and only name their apps here.
+ * ChatGPT and Grok Build are drawn in the text color, so one file serves the light and the dark theme; Claude keeps its orange
+ * and Antigravity its colors, from `assets/antigravity.svg` (blurred shapes under a mask, so it is a file, not paths).
  *
  * MIT License
  *
@@ -31,7 +35,7 @@ import type { MentionAppId } from "@shared/mention";
  * SOFTWARE.
  */
 
-const LOGOS: Record<MentionAppId, { viewBox: string; fill: string; paths: readonly string[] }> = {
+const LOGOS: Record<Exclude<MentionAppId, "antigravity">, { viewBox: string; fill: string; paths: readonly string[] }> = {
   claude: {
     viewBox: "0 0 256 257",
     fill: "#D97757",
@@ -57,6 +61,13 @@ const LOGOS: Record<MentionAppId, { viewBox: string; fill: string; paths: readon
 
 /** The logo of a coding agent. It has no size of its own: give it one with `className` (`size-5`). */
 export function AgentLogo({ app, ...props }: { app: MentionAppId } & Omit<SVGProps<SVGSVGElement>, "viewBox" | "fill">) {
+  if (app === "antigravity") {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true" {...props}>
+        <image href={antigravityLogo} width="24" height="24" />
+      </svg>
+    );
+  }
   const { viewBox, fill, paths } = LOGOS[app];
   return (
     <svg viewBox={viewBox} fill={fill} aria-hidden="true" {...props}>

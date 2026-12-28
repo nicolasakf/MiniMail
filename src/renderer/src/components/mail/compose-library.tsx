@@ -16,6 +16,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { DESIGN_ATTRIBUTE } from "@/lib/mail-design";
 import { cleanEditorHtml } from "@/lib/rich-compose";
 import { useComposeLibrary } from "@/lib/signatures";
 import { dismissSlashMenu } from "@/lib/slash-plugin";
@@ -193,10 +194,12 @@ export function SignatureSheet({ draft, busy, onCancel, onSave, className = "abs
     };
   });
 
+  const designed = html.includes(DESIGN_ATTRIBUTE);
+
   const toggleSource = () => {
     if (source) {
       // The visual editor mounts again from `html`, so the cleaned source is all it needs.
-      setHtml(cleanEditorHtml(sourceText, true));
+      setHtml(cleanEditorHtml(sourceText, true, "guess"));
       setSource(false);
     } else {
       setSourceText(html);
@@ -207,7 +210,7 @@ export function SignatureSheet({ draft, busy, onCancel, onSave, className = "abs
 
   const save = () => {
     if (busy) return;
-    const body = source ? cleanEditorHtml(sourceText, true) : html;
+    const body = source ? cleanEditorHtml(sourceText, true, "guess") : html;
     if (!name.trim()) return setError("Give the signature a name.");
     if (!visibleContent(body)) return setError("Add some content to the signature.");
     if (body.length > MAX_HTML) return setError("This signature is too large. Use smaller or fewer images.");
@@ -269,10 +272,10 @@ export function SignatureSheet({ draft, busy, onCancel, onSave, className = "abs
       </div>
       <div ref={overlay} className="relative h-0" />
 
-      {(error || source) && (
+      {(error || source || designed) && (
         <p role={error ? "alert" : undefined}
           className={error ? "shrink-0 edge-t px-5 py-2.5 text-[13px] text-destructive" : "shrink-0 edge-t px-5 py-2.5 text-xs text-muted-foreground"}>
-          {error || "Scripts and unsupported markup are removed when you save."}
+          {error || (source ? "Scripts and unsupported markup are removed when you save." : "The layout table is changed with Edit HTML.")}
         </p>
       )}
     </section>

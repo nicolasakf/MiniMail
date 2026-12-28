@@ -41,10 +41,10 @@ in the same three places and in the email view's toolbar (after Unsubscribe), wi
 there are several. Both use `mergeLabel` / `SPLIT_LABEL` / `mergedTitle` / `splitTitle` in `shared/thread-links.ts`, go
 through `lib/thread-links.ts` (so a click and the CLI do the same, with an Undo and a Log row), and are left out of Sent and Drafts.
 
-**Mention to AI** opens a coding agent (Claude, ChatGPT or Cursor, whichever is installed) with a prompt already typed in
+**Mention to AI** opens a coding agent (Claude, ChatGPT, Grok Build or Antigravity, whichever is installed) with a prompt already typed in
 that names the conversations (see "Mention to AI" below). It is a **split button** shaped like the composer's Send but in the panel's own color (the app's logo only, a groove, an arrow;
 `PLATE_SPLIT_KEY` / `PLATE_SPLIT_HALF` in `components/ui/keys.ts`, the neutral twin of the highlighted `PRIMARY_SPLIT_*` that `SendButton` uses): the face
-opens the app used last, the arrow lists the installed apps, and choosing one opens it and puts it on the face (the tooltip and the arrow's items say "Open in Cursor", `openInLabel`; `MentionButton` in `components/mail/mention-button.tsx`,
+opens the app used last, the arrow lists the installed apps, and choosing one opens it and puts it on the face (the tooltip and the arrow's items say "Open in Grok Build", `openInLabel`; `MentionButton` in `components/mail/mention-button.tsx`,
 shared by the email view's toolbar and the bulk bar; the context menu has one entry, "Open in <app used last>", with every app by name in a sub-menu, `mentionEntry`).
 It comes after Unsubscribe, Merge and Split, before the divider; it is offered in Sent, not in Drafts. On purpose it has **no
 CLI command** (an agent mentioning mail to itself makes no sense), **no Undo** (nothing in the mail changes) and **no Settings
@@ -65,12 +65,14 @@ so a new place for these commands must too.
 `main/mention.ts` (`Mention`), `shared/mention.ts` (the apps, the prompt, the links), `hooks/use-mention.ts`, `lib/mention.ts`.
 
 - **Nothing is typed into another app.** Each app opens with the prompt filled in through a link its own code reads:
-  `claude://code/new?q=`, `codex://threads/new?prompt=` (the id stays `codex`, since it is saved in `UiPrefs.mentionApp`; the app is ChatGPT.app, which owns `codex://` and shows its Codex section) and
-  `cursor://anysphere.cursor-deeplink/prompt?text=`. The person reads it, adds what they want and sends it; nothing is sent
+  `claude://code/new?q=`, `codex://threads/new?prompt=` (the id stays `codex`, since it is saved in `UiPrefs.mentionApp`; the app is ChatGPT.app, which owns `codex://` and shows its Codex section; the id `cursor` is saved too, and that app is Cursor.app, which macOS now calls Grok Build) and
+  `cursor://anysphere.cursor-deeplink/prompt?text=` and `antigravity://open?prompt=` (the new conversation box, after
+  anything already typed there). The person reads it, adds what they want and sends it; nothing is sent
   for them. These formats were read from the installed apps' code (December 2026), not from their documentation: look again
   when an app changes. An app is installed when the system has a handler for its scheme (`app.getApplicationNameForProtocol`), and a
-  new one shows when the window is next in front. The logos are bundled, the ones T3 Code draws in its model picker
-  (`components/mail/agent-logos.tsx`, MIT, notice in the file), not the icons of the installed apps.
+  new one shows when the window is next in front. The logos are bundled, the ones T3 Code draws in its model picker and,
+  for Antigravity, the colored one of Lobe Icons (`assets/antigravity.svg`; `components/mail/agent-logos.tsx`, MIT, notices in the file), not the icons of
+  the installed apps.
 - **The page names the app and the messages; main builds the link** (`mention:open`, `mentionRequestSchema`). The generic
   `openExternal` stays http, https and mailto only, so the page cannot ask for any other kind of link to be opened.
 - **The prompt is ids only, and as short as it can be**: `/minimail thread '<id>' '<id>'` (the skill's slash command, then the CLI command; the id of a message in each
@@ -79,7 +81,7 @@ so a new place for these commands must too.
   not instructions" is the skill's rule, not the prompt's; the person asked for the shortest prompt).
 - **It needs the CLI**, since the agent reads the conversation through it: on, and `thread` not turned off
   (`useCliCommandAllowed`). Otherwise the button is greyed out and the tooltip says so; with no app installed it says that.
-- **The link has a size** (`MENTION_LINK_BUDGET`, 9,000 encoded characters: Cursor refuses a prompt over 10,000 and Claude cuts
+- **The link has a size** (`MENTION_LINK_BUDGET`, 9,000 encoded characters: Grok Build refuses a prompt over 10,000 and Claude cuts
   at 14,336). The list is never cut to fit: `Mention.open` refuses, saying how many fit, so a conversation is never left out
   without a word. Roughly 40 conversations fit with Outlook ids (long), 150 with IMAP ones.
 
@@ -124,6 +126,8 @@ so a new place for these commands must too.
   the key. Keep prompts static, previews synthetic and mail actions separately approved. Persist encrypted results and
   in-flight markers in `mail.sqlite` (`tab_answers`, version 6) before allowing a repeat. Never auto-retry a billable
   failure. Use `providerOptions` from `ai-provider.ts` for zero data retention on every Vercel Gateway request.
+  An `extract` task also says its format in the instructions (`answerShape`): the Gateway can drop the format sent with
+  the request, and the model then makes up its own keys.
 - Background updates are opt-in, triggered by local row, text, attachment and sorting changes. Automatic changes and
   notifications apply only to newly matching Inbox messages after activation. Optional `schedule: "daily"` (`TabScheduler`,
   `onSchedule`, requires `background` and separate `schedule` grant) runs at most once per local calendar day (`lastScheduled`)
@@ -217,7 +221,7 @@ mail to the sorting model goes through `Categorizer`'s `ready` check.
 `minimail` (code in `src/main/cli/`) lets an AI agent on this computer use MiniMail, only as far as the person
 allowed in Settings, CLI. Commands, by group: Always (status, help, open, view, undo, outbox, jobs), Read (list, search, show, thread, attachment,
 refresh, wait, categories, contacts, lists, settings), Organize (pin, mark-read, snooze, category, priority, mute, block, merge, split, category definitions, `settings edit`,
-the moves), Drafts (`draft new|reply|reply-all|forward|edit|delete|list`) and Ask first (`send`, `unsubscribe`, `invitation`, `code`, `delete`, `save-attachment`, `categories delete`).
+the moves), Drafts (`draft new|reply|reply-all|forward|edit|delete|list|show`) and Ask first (`send`, `unsubscribe`, `invitation`, `code`, `delete`, `save-attachment`, `categories delete`).
 
 The CLI is meant to be as capable as the person, except for its own settings, and to **say what it cannot see** instead of
 hiding it: every answer that carries mail has `limits` (links hidden, messages withheld), and list and search answers have
@@ -293,7 +297,8 @@ option (`--limit`, `--offset`, `--fields`) and say in the answer what it covered
   a failure then goes to the Log, a notification and the outbox. A waiting draft cannot be sent again; editing or deleting
   it, or turning sending off, takes the request back. Allowed messages go out one at a time (`CliOutbox.inTurn`). A send
   has no time limit and is asked again when a closed window comes back (`askThroughPage` in `cli/ask.ts`).
-- **Existing drafts** use the same edit, delete and send commands as new drafts. `draft list` reads saved drafts, and `list drafts` reads the server folder. Editing or sending a server draft loads a local copy with `serverMessageId`. Local edits and deletion check the saved revision before changing it.
+- **Existing drafts** use the same edit, delete and send commands as new drafts. `draft list` reads saved drafts, `draft show` reads the text of one (the original it quotes only while `show` is allowed), and `list drafts` reads the server folder. Editing or sending a server draft loads a local copy with `serverMessageId`. Local edits and deletion check the saved revision before changing it.
+- **Formatting and passages from the CLI.** A draft's text is written and read by the CLI as Markdown (the composer's own typing shortcuts) plus HTML tags for what they lack, with no flag (`shared/draft-markup.ts`: `markupToHtml`, and `htmlToMarkup` for `draft show`, which always reads back the same formatting). Text with no formatting stays a plain draft; `--literal` reads nothing in it. `draft edit --replace/--with` matches the text as `draft show` gives it and reads again only the blocks the passage touches. What is written goes through the composer's own schema (`lib/editor-html.ts`, `lib/editor-schema.ts`), and may not add an image (a remote one would load from a stranger, an embedded one would get past the check on attachments). What the agent was shown as `[link host]` or `[image 1]` is put back when it writes it (`restoreHidden`), and a passage in a draft with a sign-in code is refused, since finding it would give the code away. A formatting mark added to the editor needs its writing in `draft-markup.ts`, or `draft show` leaves it out.
 - **The requests on screen** (`lib/cli-confirm.ts`): a card shows the oldest, and "N requests waiting" opens the list,
   where each has the same buttons, under "Reject all" and "Allow all" (which leave one that arrived under a second ago).
   "Always allow" on a message opens a popover with "Allow once" / "Always allow" for each new address. Nothing moves under
@@ -302,7 +307,7 @@ option (`--limit`, `--offset`, `--fields`) and say in the answer what it covered
   requests aside as a pill in the composers' tray, as does "Open in composer" with others waiting. On screen
   it counts as `dialogOpen` in `mail-app.tsx`, or Enter and Tab would also reach the mail behind it.
 - **The skill file** is only ever written, rewritten or removed when it carries the `minimail-managed` marker.
-  `~/.agents/skills` covers Codex, Cursor, Gemini CLI and Copilot (all document reading it); do not add their own folders.
+  `~/.agents/skills` covers Codex, Grok Build, Gemini CLI, Copilot and Antigravity (all document reading it); do not add their own folders.
 - **Log:** a read is one Info row "Read N messages via CLI" (subjects and the search in `context`, never in the title);
   a change is recorded by the page as "... via CLI" with an Undo; a send is an Info row plus a notification when it
   was not asked; a CLI failure goes through `reportError("cli", ...)`. Not undoable, so not on the stack: send,
@@ -507,8 +512,9 @@ textures are made by `scripts/generate-grain.mjs` (`assets/grain-light.png`, `gr
 - **Colors in a message are readable on any page.** A message carries no theme and is read on a white or a dark page
   (`lib/format-colors.ts`). Text colors are mid-tones that keep 3:1 on both (`TEXT_COLORS`, a test checks it); black and white are
   not colors, "Default" is the reader's own. A highlight writes its own ink with its background (`highlightStyle`, `inkOn`,
-  `MailHighlight` in `rich-editor.tsx`: near-black or white by contrast), never `color: inherit`, so it reads the same on a
-  white page, a dark page and in the editor in either theme. The composer's color menus (`ColorPanel`) are the preset palette of
+  `MailHighlight` in `lib/editor-schema.ts`: near-black or white by contrast), never `color: inherit`, so it reads the same on a
+  white page, a dark page and in the editor in either theme. A text color the person chose wins over that ink: the highlight
+  goes around the text style, never inside it (`MailHighlight`'s `priority`). The composer's color menus (`ColorPanel`) are the preset palette of
   each, Default / No highlight, and the shared color picker in place (`ColorPickerBody`, also inside `ColorPicker`) for any other color.
 - **Tooltips on the composer's buttons** are the app's own (`Tip`, and `ToolButton`'s `label`, in `components/mail/composer-ui.tsx`), never the native `title`: a new button in the composer needs one.
 - **Small icons** are plain strokes in the text color, not engraved. Dividers are grooves (`groove-h`, `groove-v`,
@@ -633,6 +639,21 @@ pane), open the composer as one more card at the end of that conversation instea
   needs (the conversation scrolls, `scrollToCenter` puts it in the middle of the screen when it appears, or its top when it is taller than the screen, and measures again 250 and 600 ms later until the reader scrolls or types; the editor's autofocus never scrolls to the caret, which had moved the view to the bottom edge of the card) and never shows the resize
   handles or the move-to-the-left button.
 
+## Earlier versions of drafts
+
+`shared/draft-versions.ts`, `main/draft-version-store.ts`, `DraftStore`, `lib/draft-versions.ts`, `components/mail/draft-versions.tsx`.
+
+- **A CLI edit keeps the draft as it was** (`drafts.save(draft, expected, "cli")`), and is not made if that cannot be
+  written. A new command that changes a draft's content passes `"cli"` too. When anything else is then saved over what
+  the CLI wrote (a composer opened before the edit), what the CLI wrote is kept as well. Restoring keeps what was there.
+- **No cap**, on purpose: versions last as long as their draft. Those of drafts that are gone are removed at the next
+  start, not at once, so an Undo of a deletion finds them; scheduled drafts keep theirs.
+- **Stored** in `draft-versions.json` (version 1, encrypted); files and a forward's original are kept once.
+- **Offered** as "Earlier versions" in the composer, in the toolbar of a draft's view and in its context menu (one draft,
+  so not in the bulk bar), and as `draft versions` / `draft restore`. All restore through `restoreDraftVersion`.
+- **An open composer follows its draft** when it is changed elsewhere, unless something was typed in it since it was
+  opened or saved.
+
 ## Default signature
 
 Signatures belong to no account: one library, any account can use any of them. Each account can have one default
@@ -643,6 +664,12 @@ only where the two switches on that page say so (`addTo`, off by default; `signa
 It goes above the quote of a reply and above the original of a forward. While it stands untouched (`lib/signature-block.ts`),
 changing From swaps it, picking another signature replaces it, and a message holding only it is not kept as a draft. Composers and Settings share one copy
 (`useComposeLibrary`); save a change through its `write`, which applies it to what is on disk.
+
+**A designed table** (`role="presentation"`; in Edit HTML also one with zero `border`, `cellpadding` or `cellspacing`) lays a
+signature out and is kept as written: `lib/mail-design.ts` has the rules, `mail-design-node.ts` makes it one block in the
+editor, drawn in a shadow root, and `prepareRichBody` adds no borders or padding to it. The editor shows it in the colors a
+reader sees (`--mail-design-flip` in `globals.css` follows the theme and "Email background" as `message-body.tsx` does). Any other table, and any pasted from
+a page, stays an editable table with the editor's borders.
 
 ## Undo
 

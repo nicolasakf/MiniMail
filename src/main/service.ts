@@ -11,6 +11,7 @@ import type { SortCount } from "@shared/sort-estimate";
 import { rangeStart, type SortRange } from "@shared/sort-range";
 import type { SnoozeTarget } from "@shared/snooze";
 import { MOVE_DESTINATION } from "@shared/threads";
+import { verifyOwnCopy } from "@shared/trust";
 import type { MergeThreadsRequest, SplitThreadsRequest, ThreadLinkChange } from "@shared/thread-links";
 import type {
   Account,
@@ -719,7 +720,8 @@ export class MailService {
           () => this.providerForId(accountId).get(folder, nativeIds),
           (found) => `${found.length} returned`,
         );
-        for (const detail of details) fetched.set(detail.id, this.withAnswer(detail));
+        const own = this.store.list().map((account) => account.email);
+        for (const detail of details) fetched.set(detail.id, verifyOwnCopy(this.withAnswer(detail), own));
       }),
     );
     // A provider cannot know the category, so it comes from the stored answer: the CLI withholds sign-in mail by it.

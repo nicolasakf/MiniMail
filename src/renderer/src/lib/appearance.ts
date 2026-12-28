@@ -125,10 +125,11 @@ function applyAccent(accentColor: string | null): void {
 
 function applyToPage(appearance: Appearance): void {
   document.documentElement.style.fontSize = `${TEXT_SIZE_PERCENT[appearance.textSize]}%`;
+  document.documentElement.dataset.emailBackground = appearance.emailBackground;
   applyAccent(appearance.accentColor);
 }
 
-/** Applies the saved text size and highlight color; called once before the app renders, and again when another window changes them. */
+/** Applies the saved text size, highlight color and email background; called once before the app renders, and again when another window changes them. */
 export function applyAppearance(): void {
   applyToPage(current());
 }

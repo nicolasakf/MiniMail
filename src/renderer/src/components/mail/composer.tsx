@@ -8,6 +8,7 @@ import type { Account } from "@shared/types";
 
 import { Button } from "@/components/ui/button";
 import { useCompletionSettings } from "@/hooks/use-completion-settings";
+import { useDraftVersions } from "@/lib/drafts";
 import { api } from "@/lib/api";
 import { buildCompletionContext } from "@/lib/completion";
 import { DEFAULT_COMPOSER_LAYOUT, panelSize, useComposerLayout, type ComposerLayout } from "@/lib/composer-layout";
@@ -17,6 +18,7 @@ import type { SlashExtra } from "@/lib/slash-plugin";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
+import { DraftVersionsButton } from "./draft-versions";
 import { SignatureMenu, SignatureSheet, useSignatureLibrary, type SignatureDraft } from "./compose-library";
 import { ComposerFields } from "./composer-fields";
 import { useComposerHost } from "./use-composer-host";
@@ -102,6 +104,7 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     },
   });
   const { fields, set, locked, error, setError } = session;
+  const versions = useDraftVersions()[session.draftId];
   const { layout, commit: commitLayout } = useComposerLayout();
   // While dragging, the size goes straight to the panel: going through state would render the whole
   // composer (editor and fields included) on every pointer move, which made resizing lag.
@@ -438,11 +441,13 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
             }}
           >
             <RichEditor
+              // Filled again when the draft was replaced: a version brought back, or an edit made elsewhere.
+              key={session.loaded.revision}
               editorRef={editor}
               overlayRef={overlay}
               scrollRef={scroll}
-              initialText={seed.body}
-              initialHtml={seed.bodyHtml}
+              initialText={session.loaded.body}
+              initialHtml={session.loaded.bodyHtml}
               autoFocus={seed.to.length > 0}
               showToolbar={showToolbar}
               disabled={locked}
@@ -519,6 +524,10 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
             />
             <ToolButton label="Attach files" onClick={() => fileInput.current?.click()}><Paperclip /></ToolButton>
             <SignatureMenu library={signatures} disabled={locked} onInsert={insertSignature} onEdit={setSignatureDraft} />
+            {versions && (
+              <DraftVersionsButton versions={versions} placement="composer" disabled={locked}
+                onRestore={(versionId) => void session.restoreVersion(versionId)} />
+            )}
             <span className="flex-1" />
             {confirmDiscard ? (
               <div className="flex items-center gap-1 text-[13px]">

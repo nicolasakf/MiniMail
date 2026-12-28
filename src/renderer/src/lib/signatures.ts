@@ -73,13 +73,14 @@ export function useComposeLibrary(onError: (message: string) => void) {
  * A plain-text message of the CLI with the account's default signature under it, as the composer starts a
  * message of that kind (`below` is the original text of a plain-text forward, which stays under the signature).
  * `keepFrom` is the body being replaced: the signature is then kept only if that body still held it.
+ * With `html`, what was written is the editor's HTML, and no signature goes in when it already holds it.
  * Null when no signature goes in.
  */
 export async function signedBody(
   accountId: string,
   mode: ComposeMode,
   written: string,
-  options: { below?: string; keepFrom?: string } = {},
+  options: { below?: string; keepFrom?: string; html?: boolean } = {},
 ): Promise<{ body: string; bodyHtml: string } | null> {
   let saved: ComposeLibrary;
   try {
@@ -95,9 +96,14 @@ export async function signedBody(
   const { keepFrom, below = "" } = options;
   if (keepFrom !== undefined && !(text && keepFrom.includes(text))) return null;
   let above = written.trimEnd();
-  // Text read back from the draft already ends with the signature; it goes under it once.
-  if (text && above.endsWith(text)) above = above.slice(0, -text.length).trimEnd();
+  if (options.html) {
+    if (text && plainBody(above).includes(text)) return null;
+  } else {
+    // Text read back from the draft already ends with the signature; it goes under it once.
+    if (text && above.endsWith(text)) above = above.slice(0, -text.length).trimEnd();
+    above = plainEditorHtml(above);
+  }
   const original = below.replace(/^\n+/, "");
-  const bodyHtml = `${plainEditorHtml(above)}<p></p>${html}${original ? `<p></p>${plainEditorHtml(original)}` : ""}`;
+  const bodyHtml = `${above}<p></p>${html}${original ? `<p></p>${plainEditorHtml(original)}` : ""}`;
   return { body: plainBody(bodyHtml), bodyHtml };
 }

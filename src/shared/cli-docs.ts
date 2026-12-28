@@ -33,6 +33,11 @@ const CHANGE_ANSWER = "{ done, outcome, count, ref, undo }. `ref` is what `minim
 const DRAFT_FILES = "Each --attach adds one file (give the option again for more). Paths are taken from where you typed the command.";
 const ADDRESSES = "Addresses separated by commas, as anna@example.com or Anna <anna@example.com>.";
 
+const DRAFT_LITERAL = "Takes the text as typed: nothing in it is read as Markdown or HTML.";
+/** How the text of a draft carries formatting, said on every command that writes one. */
+const DRAFT_FORMAT =
+  "The text is formatted with Markdown, as typed in the composer: **bold**, _italic_, ~~strikethrough~~, ==highlight==, [label](https://…), - or 1. lists, # and ## headings, > quote, ---. HTML tags work too, alone or mixed in: <u> to underline, <span style=\"color:#dc2626\"> for a text color (also font-family and font-size), <mark style=\"background-color:#86efac\"> for a highlight color, <table>. A new line is a new line. A backslash keeps a symbol as typed. Images go in with --attach.";
+
 export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
   status: {
     about: "Tells whether MiniMail is running and what this CLI may do: the connected accounts, which commands are on and off, whether links in mail are hidden, how sign-in codes are handled, how far back mail is stored and how each ask-first command is set. Use it first to see what is available.",
@@ -528,6 +533,7 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
       "--bcc <addresses>": ADDRESSES,
       "--subject <text>": "The subject line.",
       "--body <text>": "The text. `--body -` reads it from standard input, which suits a long text.",
+      "--literal": DRAFT_LITERAL,
       "--attach <path>": DRAFT_FILES,
     },
     examples: [
@@ -535,33 +541,35 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
       ["echo \"Hello\" | minimail draft new --to anna@example.com --subject Hi --body -", "Body from standard input."],
     ],
     answer: "{ done, draft, note, ref, undo }. `draft.id` is what `draft edit`, `draft delete` and `send` take.",
-    notes: ["The account's default signature, if it has one, is added under the text.", "Use draft list to find saved drafts, or list drafts for drafts on the server.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: [DRAFT_FORMAT, "The account's default signature, if it has one, is added under the text.", "Use draft list to find saved drafts, or list drafts for drafts on the server.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft reply": {
     about: "Starts a reply to the sender of a message, with the original quoted below. Nothing is sent.",
     args: { "<message-id>": "The message to reply to." },
     options: {
       "--body <text>": "The text of the reply. `--body -` reads it from standard input.",
+      "--literal": DRAFT_LITERAL,
       "--cc <addresses>": ADDRESSES,
       "--bcc <addresses>": ADDRESSES,
       "--attach <path>": DRAFT_FILES,
     },
     examples: [["minimail draft reply '3f2|inbox|1042' --body \"Thanks, Friday works.\"", "Reply to the sender."]],
     answer: "{ done, draft, note, ref, undo }. `draft.id` is what `draft edit`, `draft delete` and `send` take.",
-    notes: ["A message with a sign-in code cannot be replied to from the CLI.", "The account's default signature is added under the text when Settings, Signatures add it to replies.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: [DRAFT_FORMAT, "A message with a sign-in code cannot be replied to from the CLI.", "The account's default signature is added under the text when Settings, Signatures add it to replies.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft reply-all": {
     about: "Starts a reply to everyone on a message, with the original quoted below. Nothing is sent.",
     args: { "<message-id>": "The message to reply to." },
     options: {
       "--body <text>": "The text of the reply. `--body -` reads it from standard input.",
+      "--literal": DRAFT_LITERAL,
       "--cc <addresses>": ADDRESSES,
       "--bcc <addresses>": ADDRESSES,
       "--attach <path>": DRAFT_FILES,
     },
     examples: [["minimail draft reply-all '3f2|inbox|1042' --body \"Count me in.\"", "Reply to everyone."]],
     answer: "{ done, draft, note, ref, undo }. `draft.id` is what `draft edit`, `draft delete` and `send` take.",
-    notes: ["A message with a sign-in code cannot be replied to from the CLI.", "The account's default signature is added under the text when Settings, Signatures add it to replies.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: [DRAFT_FORMAT, "A message with a sign-in code cannot be replied to from the CLI.", "The account's default signature is added under the text when Settings, Signatures add it to replies.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft forward": {
     about: "Starts a forward of a message, with the original below what you write. Nothing is sent.",
@@ -571,27 +579,49 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
       "--cc <addresses>": ADDRESSES,
       "--bcc <addresses>": ADDRESSES,
       "--body <text>": "A note above the forwarded message. `--body -` reads it from standard input.",
+      "--literal": DRAFT_LITERAL,
       "--with-attachments": "Includes the original message's files. Without it the forward has none of them. A draft that includes them always asks before it is sent.",
       "--attach <path>": DRAFT_FILES,
     },
     examples: [["minimail draft forward '3f2|inbox|1042' --to bob@example.com --body \"FYI\"", "Forward to one person."]],
     answer: "{ done, draft, note, ref, undo }. `draft.id` is what `draft edit`, `draft delete` and `send` take.",
-    notes: ["A message with a sign-in code cannot be forwarded from the CLI.", "The account's default signature is added under the text when Settings, Signatures add it to forwards.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: [DRAFT_FORMAT, "A message with a sign-in code cannot be forwarded from the CLI.", "The account's default signature is added under the text when Settings, Signatures add it to forwards.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft edit": {
-    about: "Changes an existing draft. What you give replaces what was there; files are added to the ones already attached.",
+    about: "Changes an existing draft. To change part of the text and leave the rest as it is, use --replace with --with. Files are added to the ones already attached.",
     args: { "<draft-id>": "A draft ID from `draft list` or `list drafts`." },
     options: {
+      "--replace <old>": "A passage exactly as `draft show` gives it, formatting marks included, which must be in the text once. It can run over several lines.",
+      "--with <new>": "What goes in its place, formatted the same way; empty takes the passage out. `--with -` reads it from standard input.",
+      "--body <text>": "Replaces the whole text written in the draft. `--body -` reads it from standard input.",
+      "--literal": "Takes --body or --with as typed: nothing in it is read as Markdown or HTML.",
       "--to <addresses>": `Replaces the To list. ${ADDRESSES}`,
       "--cc <addresses>": "Replaces the Cc list.",
       "--bcc <addresses>": "Replaces the Bcc list.",
       "--subject <text>": "Replaces the subject.",
-      "--body <text>": "Replaces the text. `--body -` reads it from standard input.",
       "--attach <path>": DRAFT_FILES,
     },
-    examples: [["minimail draft edit d-12 --subject \"Lunch on Friday?\"", "Change only the subject."]],
+    examples: [
+      ["minimail draft edit d-12 --replace \"on Friday\" --with \"on Monday\"", "Change a few words; the rest stays as it is."],
+      ["minimail draft edit d-12 --replace \"- Pay rent\" --with \"- Pay rent\n- **Book** the room\"", "Add a list item with a bold word (a real line break between the two)."],
+      ["minimail draft edit d-12 --subject \"Lunch on Friday?\"", "Change only the subject."],
+    ],
     answer: "{ done, draft, note, ref, undo }.",
-    notes: ["Give at least one option.", "A draft that holds its default signature keeps it under a replaced text.", "An edited server draft is saved in MiniMail.", "Recorded in the Log as \"via CLI\" and can be undone."],
+    notes: [DRAFT_FORMAT, "Give at least one option.", "The quoted original of a reply or forward is not part of the text and stays as it is.", "Where `draft show` gives [link host] or [image 1], keep it as it is and the link or image stays.", "A draft that holds its default signature keeps it under a replaced text.", "An edited server draft is saved in MiniMail.", "The draft as it was is kept as an earlier version: see `draft versions`.", "Recorded in the Log as \"via CLI\" and can be undone."],
+  },
+  "draft versions": {
+    about: "Lists the earlier versions of a draft. One is kept before each `draft edit`, and before a version is restored.",
+    args: { "<draft-id>": "A draft ID from `draft list`." },
+    examples: [["minimail draft versions d-12", "See what the draft was before."]],
+    answer: "{ draftId, versions: [{ id, at, reason, to, cc, bcc, subject, files }] }, newest first. `reason` is before-cli (as it was before an edit made here), cli (what was written here before the person saved over it) or before-restore. The text is not given.",
+    notes: ["Versions are kept as long as the draft is. The same content is listed once, at its latest time."],
+  },
+  "draft restore": {
+    about: "Brings an earlier version of a draft back: its text, recipients, subject and files.",
+    args: { "<draft-id>": "A draft ID from `draft list`.", "<version-id>": "An `id` from `draft versions`." },
+    examples: [["minimail draft restore d-12 v1", "Go back to the first version kept."]],
+    answer: "{ done, draft, note, ref, undo }.",
+    notes: ["What was there is kept as a version, so it can be brought back.", "Recorded in the Log as \"via CLI\" and can be undone."],
   },
   "draft delete": {
     about: "Deletes a saved draft or moves a server draft to Trash.",
@@ -603,7 +633,19 @@ export const CLI_DOCS: Readonly<Record<CliCommandId, CliDoc>> = {
   "draft list": {
     about: "Lists drafts saved in MiniMail. Use list drafts for drafts on the server.",
     examples: [["minimail draft list", "See the draft ids, recipients and subjects."]],
-    answer: "{ drafts: [{ id, accountId, to, cc, bcc, subject, files }] }.",
+    answer: "{ drafts: [{ id, accountId, to, cc, bcc, subject, files }] }. The text of one is read with `draft show`.",
+  },
+  "draft show": {
+    about: "Reads one draft saved in MiniMail: its recipients, subject, files and text. Nothing is changed.",
+    args: { "<draft-id>": "A draft ID from `draft list`." },
+    examples: [["minimail draft show d-12", "Read the draft the person asked you to look over."]],
+    answer: "{ draft: { id, accountId, to, cc, bcc, subject, files, body, quoted } }. `body` is the text written in the draft, whole, with its formatting as Markdown and HTML. `quoted` is the original a reply or forward carries, when there is one.",
+    notes: [
+      "`draft edit` matches and takes back `body` in this same writing.",
+      "`quoted` is left out while `show` is turned off.",
+      "Links show as [link host] unless the person allowed full links, pasted images as [image 1], and a draft with a sign-in code is withheld.",
+      "A draft that is only on the server is read with `show`: its id comes from `list drafts`.",
+    ],
   },
   "save-attachment": {
     about: "Saves an attachment to a folder of MiniMail's, so you can read it with your own tools: a PDF, an image (PNG, JPEG, GIF, WebP) or a Word, Excel or PowerPoint file. The person is asked first, in a card that names the sender and the file, unless they trust that sender. Scripts, programs, archives and Office files with macros are never saved, judged by what the file is and not by its name. For the text of a text file, Word, Excel or PowerPoint file, `attachment` is simpler.",

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  MENTION_APP_CHOICES,
   MENTION_APP_IDS,
   MENTION_LINK_BUDGET,
   mentionFit,
@@ -32,6 +33,7 @@ describe("mentionLink", () => {
     expect(mentionLink("claude", prompt)).toBe(`claude://code/new?q=${text}`);
     expect(mentionLink("codex", prompt)).toBe(`codex://threads/new?prompt=${text}`);
     expect(mentionLink("cursor", prompt)).toBe(`cursor://anysphere.cursor-deeplink/prompt?text=${text}`);
+    expect(mentionLink("antigravity", prompt)).toBe(`antigravity://open?prompt=${text}`);
   });
 
   it("gives every app the prompt back unchanged", () => {
@@ -62,7 +64,7 @@ describe("mentionFit", () => {
 
 describe("openInLabel", () => {
   it("names the app the click opens", () => {
-    expect(openInLabel("Cursor")).toBe("Open in Cursor");
+    expect(openInLabel("Grok Build")).toBe("Open in Grok Build");
   });
 });
 
@@ -85,9 +87,16 @@ describe("mentionSearchPrompt", () => {
   });
 });
 
+describe("MENTION_APP_CHOICES", () => {
+  it("names every app", () => {
+    expect(MENTION_APP_CHOICES).toBe("Claude, ChatGPT, Grok Build or Antigravity");
+  });
+});
+
 describe("parseMentionApp", () => {
   it("knows the apps and nothing else", () => {
     expect(parseMentionApp("cursor")).toBe("cursor");
+    expect(parseMentionApp("antigravity")).toBe("antigravity");
     expect(parseMentionApp("vscode")).toBeNull();
     expect(parseMentionApp(undefined)).toBeNull();
   });

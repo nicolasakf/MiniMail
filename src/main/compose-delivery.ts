@@ -64,6 +64,11 @@ export class ComposeDelivery {
     }));
   }
 
+  /** The drafts waiting here, which come back when cancelled; null when the file could not be read. */
+  draftIds(): string[] | null {
+    return this.loadError ? null : this.state.pending.map(({ record }) => record.id);
+  }
+
   schedule(record: SavedDraft, draft: Draft, sendAt: number): void {
     if (sendAt <= Date.now()) throw new Error("Choose a send time in the future.");
     if (this.state.pending.length >= 50) throw new Error("You can schedule up to 50 messages.");

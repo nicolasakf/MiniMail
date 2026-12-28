@@ -1,3 +1,4 @@
+import type { DraftVersionInfo } from "./draft-versions";
 import type { AiRequestPatch } from "./ai-request";
 import type { ModelPurpose } from "./ai-models";
 import type { CliSettings, CliState } from "./cli";
@@ -232,8 +233,13 @@ export interface MiniMailApi {
     /** Drafts kept on this computer, most recently saved first. */
     list(): Promise<SavedDraft[]>;
     /** Writes the draft to disk (replacing the one with the same id); rejects if it could not be saved. */
-    save(draft: SavedDraft, expected?: string | null): Promise<SavedDraft[]>;
+    /** An edit `by` the CLI first keeps the draft as it was, as an earlier version. */
+    save(draft: SavedDraft, expected?: string | null, by?: "cli"): Promise<SavedDraft[]>;
     remove(id: string, expected?: string | null): Promise<SavedDraft[]>;
+    /** The earlier versions of each draft that has any, newest first. */
+    versions(): Promise<Record<string, DraftVersionInfo[]>>;
+    /** Brings an earlier version back, keeping what was there as a version. */
+    restore(id: string, versionId: string, expected?: string): Promise<{ drafts: SavedDraft[]; previous: SavedDraft; draft: SavedDraft }>;
   };
   prefs: {
     /** The view tab and list filters the app reopens with. */
@@ -323,7 +329,7 @@ export interface MiniMailApi {
     onChanged(listener: () => void): () => void;
   };
   mention: {
-    /** The supported coding agents installed on this computer (Claude, ChatGPT, Cursor), with their icons. */
+    /** The supported coding agents installed on this computer (those of `MENTION_APPS`). */
     apps(): Promise<MentionApp[]>;
     /**
      * Opens the app with a prompt typed in that points at the conversations of these messages; the person adds what

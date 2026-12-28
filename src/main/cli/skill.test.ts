@@ -141,8 +141,8 @@ describe("skillStatuses", () => {
     expect(skillStatuses(home)[1]).toMatchObject({ id: "claude", detected: false });
   });
 
-  it("names the agents that share the one folder, so a person who uses Cursor knows it is covered", () => {
-    expect(skillStatuses(home)[0]!.label).toMatch(/Codex.*Cursor.*Gemini.*Copilot/);
+  it("names the agents that share the one folder, so a person who uses Grok Build knows it is covered", () => {
+    expect(skillStatuses(home)[0]!.label).toMatch(/Codex.*Grok Build.*Gemini.*Copilot/);
   });
 
   it("does not call a skill someone else wrote installed", () => {

@@ -38,7 +38,7 @@ type Change = (change: (settings: CliSettings) => CliSettings) => Promise<void>;
 /**
  * The switch that allows the CLI. Turning it on asks, next to the switch, whether the skill (a short
  * file that teaches an agent to use the command and to treat mail as untrusted) may also be installed
- * for all the agents MiniMail knows: `~/.agents/skills` (Codex, Cursor, Gemini CLI, Copilot and others)
+ * for all the agents MiniMail knows: `~/.agents/skills` (Codex, Grok Build, Gemini CLI, Copilot and others)
  * and `~/.claude/skills`. Turning it on starts with no skill; "Install" adds both, and the skill goes
  * with the CLI when it is turned off. Settings and the setup guide share it.
  */
@@ -65,7 +65,7 @@ export function CliAllowField({ id, state, update }: { id: string; state: CliSta
         <div className="space-y-1">
           <p className="text-sm font-semibold">Also install the skill for all your agents?</p>
           <p className="text-xs text-muted-foreground">
-            Writes a skill file for Claude Code, Codex, Cursor and others in {SKILL_TARGETS.map((target) => target.folder).join(" and ")}. MiniMail only changes files it wrote.
+            Writes a skill file for Claude Code, Codex, Grok Build and others in {SKILL_TARGETS.map((target) => target.folder).join(" and ")}. MiniMail only changes files it wrote.
           </p>
         </div>
         <div className="flex justify-end gap-2">

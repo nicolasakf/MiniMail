@@ -19,15 +19,21 @@ export interface DraftCompose {
   attachments?: DraftAttachment[];
   /** A forward that includes the original's files. */
   withAttachments?: boolean;
+  /** `body` is taken as typed: no Markdown or HTML is read in it. */
+  literal?: boolean;
 }
 
-/** What `draft edit` changes: recipients and subject are replaced, the body is replaced, files are added. */
+/** What `draft edit` changes: recipients and subject are replaced, the body or one passage of it is replaced, files are added. */
 export interface DraftChanges {
   to?: Contact[];
   cc?: Contact[];
   bcc?: Contact[];
   subject?: string;
   body?: string;
+  /** `body`, or what `passage` puts in, is taken as typed: no Markdown or HTML is read in it. */
+  literal?: boolean;
+  /** The one place in the text that changes, and what goes there; the rest is left as it is. */
+  passage?: { find: string; replace: string };
   attachments?: DraftAttachment[];
 }
 
@@ -160,8 +166,10 @@ export type PageRequest =
   | { kind: "split"; rows: MessageSummary[]; which: string[] | null }
   /** Write, change or delete a draft. They live on this computer; nothing is sent. */
   | { kind: "draft"; op: "create"; compose: DraftCompose }
-  | { kind: "draft"; op: "edit"; id: string; expected: string; changes: DraftChanges }
+  /** `hideLinks` says how the agent was shown the draft. With `check`, nothing is saved: it only says whether it could be. */
+  | { kind: "draft"; op: "edit"; id: string; expected: string; changes: DraftChanges; hideLinks: boolean; check?: boolean }
   | { kind: "draft"; op: "delete"; id: string; expected: string }
+  | { kind: "draft"; op: "restore"; id: string; versionId: string; expected: string }
   | { kind: "draft"; op: "import"; message: MessageDetail }
   | { kind: "draft-body"; html: string; quoted: string }
   /** Change settings the way the Settings pages do. The main process has validated the patch against `settingsEditSchema`. */
@@ -186,6 +194,8 @@ export interface PageResult {
   ref?: string;
   /** The draft that was written, changed or deleted. */
   draft?: DraftInfo;
+  /** Why a draft was not written: a mistake in what was asked, said back to the caller. */
+  refused?: string;
   draftBody?: PreparedDraftBody;
   /** The person's answer to a card. */
   decision?: ConfirmDecision;

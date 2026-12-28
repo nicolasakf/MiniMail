@@ -16,7 +16,7 @@ export function removeLeftoverFiles(folder: string, settings: Pick<SettingsFile,
   const names = (Object.entries(LEGACY_FILES) as [SettingsSectionName, string][])
     .filter(([section]) => settings.section(section).read() !== undefined)
     .map(([, file]) => `${file}.migrated`);
-  names.push("drafts.json.unreadable");
+  names.push("drafts.json.unreadable", "draft-versions.json.unreadable");
   const removed: string[] = [];
   for (const name of names) {
     const path = join(folder, name);

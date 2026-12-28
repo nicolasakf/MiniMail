@@ -4,6 +4,7 @@ import { PROVIDER_LABELS, type AiProvider } from "@shared/ai-providers";
 import type { AiEstimate, AiRoute, AiTask, ExtensionManifest } from "@shared/extensions";
 
 import { reportWarning } from "../events";
+import { answerShape } from "./inference";
 
 /** Public model pricing catalogs; neither requires an API key or sends user data. */
 const MODEL_LISTS: Partial<Record<AiProvider, string>> = {
@@ -56,9 +57,10 @@ function toPerMillion(perToken: number): number {
 }
 
 function tokensForTask(task: AiTask, avgBodyChars?: number): { input: number; output: number } {
+  // An answer's format is in the instructions, and a provider that takes it with the request counts it again.
   const specChars =
     task.instructions.length
-    + (task.kind === "choice" ? JSON.stringify(task.criteria).length : task.kind === "extract" ? JSON.stringify(task.fields).length : 0);
+    + (task.kind === "choice" ? JSON.stringify(task.criteria).length : task.kind === "extract" ? 2 * answerShape(task.fields).length : 0);
   const extraOverhead = Math.max(0, Math.ceil(specChars / 3) - 100);
   const hasAvg = avgBodyChars !== undefined && Number.isFinite(avgBodyChars) && avgBodyChars >= 0;
 

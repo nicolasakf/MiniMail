@@ -676,6 +676,7 @@ if (!app.requestSingleInstanceLock()) {
       },
       () => polling.ready(net.isOnline()),
     );
+    drafts.pruneVersions(delivery.draftIds());
     const paths = cliPaths(userData);
     const cliSettings = new CliSettingsStore(settings.section("cli"));
     const bridge = new PageBridge({
@@ -758,6 +759,7 @@ if (!app.requestSingleInstanceLock()) {
         return bridge.request(request, answerTimeoutMs ?? (downloadsFiles ? 3 * 60_000 : undefined));
       },
       savedDrafts: () => drafts.list(),
+      draftVersions: (id) => drafts.versionsOf(id),
       send: (saved, at, draft) => drafts.duringDelivery(saved.id, saved.serverMessageId, async () => {
         // A scheduled message is kept by the delivery queue, which takes the draft out of Drafts itself.
         if (at !== null) {

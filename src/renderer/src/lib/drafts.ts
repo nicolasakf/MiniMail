@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 
 import { toast } from "@/lib/toast";
 
+import type { DraftVersionInfo } from "@shared/draft-versions";
 import type { DraftAttachment, MessageDetail, SavedDraft } from "@shared/types";
 
 import { api } from "./api";
@@ -19,6 +20,9 @@ export type { SavedDraft };
 let cache: SavedDraft[] = [];
 let loading: Promise<void> | null = null;
 const listeners = new Set<() => void>();
+/** The earlier versions of each draft, read again whenever the drafts change. */
+let versions: Record<string, DraftVersionInfo[]> = {};
+let versionReads = 0;
 
 /** The drafts the old version kept in the page's local storage; moved to disk once, then removed. */
 const LEGACY_KEY = "minimail.drafts";
@@ -26,6 +30,20 @@ const LEGACY_KEY = "minimail.drafts";
 function publish(next: SavedDraft[]): void {
   cache = next;
   listeners.forEach((listener) => listener());
+  void readVersions();
+}
+
+async function readVersions(): Promise<void> {
+  const read = ++versionReads;
+  try {
+    const next = await api.drafts.versions();
+    // A later read may have answered first.
+    if (read !== versionReads) return;
+    versions = next;
+    listeners.forEach((listener) => listener());
+  } catch (error) {
+    reportError("drafts", "Could not read the earlier versions of drafts", error);
+  }
 }
 
 function readLegacy(): SavedDraft[] {
@@ -75,9 +93,17 @@ export function listDrafts(): SavedDraft[] {
  * Saves a draft to disk, replacing the one with the same id. Resolves only once the file is
  * written, and rejects when it could not be, so the caller never tells the user "saved" falsely.
  */
-export async function saveDraft(draft: SavedDraft, expected?: string | null): Promise<void> {
+export async function saveDraft(draft: SavedDraft, expected?: string | null, by?: "cli"): Promise<void> {
   await ready();
-  publish(await api.drafts.save(draft, expected));
+  publish(await api.drafts.save(draft, expected, by));
+}
+
+/** Brings an earlier version of a draft back, keeping what was there as a version. */
+export async function restoreDraft(id: string, versionId: string, expected?: string): Promise<{ previous: SavedDraft; draft: SavedDraft }> {
+  await ready();
+  const { drafts, previous, draft } = await api.drafts.restore(id, versionId, expected);
+  publish(drafts);
+  return { previous, draft };
 }
 
 export async function removeDraft(id: string, expected?: string | null): Promise<void> {
@@ -98,16 +124,23 @@ export function newDraftId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `draft-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  void ready();
+  const stop = api.drafts.onChanged(() => {
+    void api.drafts.list().then(publish).catch((error) => reportError("drafts", "Could not refresh the drafts", error));
+  });
+  return () => { listeners.delete(listener); stop(); };
+}
+
 /** Re-renders the caller whenever a draft is saved or deleted. */
 export function useDrafts(): SavedDraft[] {
-  return useSyncExternalStore((listener) => {
-    listeners.add(listener);
-    void ready();
-    const stop = api.drafts.onChanged(() => {
-      void api.drafts.list().then(publish).catch((error) => reportError("drafts", "Could not refresh the drafts", error));
-    });
-    return () => { listeners.delete(listener); stop(); };
-  }, listDrafts);
+  return useSyncExternalStore(subscribe, listDrafts);
+}
+
+/** The earlier versions of each draft that has any, newest first. */
+export function useDraftVersions(): Record<string, DraftVersionInfo[]> {
+  return useSyncExternalStore(subscribe, () => versions);
 }
 
 /** What the composer opens with to continue a saved draft. */

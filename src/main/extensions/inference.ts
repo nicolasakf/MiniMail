@@ -45,6 +45,41 @@ export function buildExtractSchema(fields: Record<string, ExtractField>) {
   return z.object(Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, fieldSchema(field)]))).strict();
 }
 
+function leafShape(field: ExtractLeafField): string {
+  if (typeof field === "string") return `<${field} or null>`;
+  return field.type === "enum"
+    ? `<one of ${field.values.map((value) => JSON.stringify(value)).join(", ")} or null>`
+    : `<${field.type} or null>`;
+}
+
+/** One key of the template, its description as a comment after the value. */
+function keyShape(name: string, field: ExtractField, indent: string): string {
+  const note = typeof field !== "string" && field.description ? `  // ${field.description.replace(/\s+/g, " ")}` : "";
+  const key = `${indent}${JSON.stringify(name)}: `;
+  if (typeof field === "string" || field.type !== "array") return `${key}${leafShape(field)},${note}`;
+  const item = field.items;
+  if (typeof item === "string") return `${key}[<${item}>],${note}`;
+  if (item.type === "enum") return `${key}[<any of ${item.values.map((value) => JSON.stringify(value)).join(", ")}>],${note}`;
+  const inner = Object.entries(item.fields).map(([child, value]) => keyShape(child, value, `${indent}    `));
+  return [`${key}[${note}`, `${indent}  {`, ...inner, `${indent}  }`, `${indent}],`].join("\n");
+}
+
+/**
+ * The answer's format, in words the model reads. A provider may drop the format sent with the request (the Gateway
+ * does for some that serve `openai/gpt-oss-20b`), and the model then makes up its own keys. A template rather than
+ * a JSON Schema: a small model copies a schema back instead of filling it in.
+ */
+export function answerShape(fields: Record<string, ExtractField>): string {
+  return [
+    "Answer with only one JSON object in the format below, without trailing commas or comments.",
+    "Keep every key and add none. Replace each <...> with a value from the email, or null.",
+    "A list holds one entry for each thing found, and is [] when there is none.",
+    "{",
+    ...Object.entries(fields).map(([name, field]) => keyShape(name, field, "  ")),
+    "}",
+  ].join("\n");
+}
+
 function payload(task: AiTask, mail: AiMail): AiMail {
   const base: AiMail = { from: mail.from, subject: mail.subject, date: mail.date, text: mail.text };
   if (task.input === "body+attachments" && mail.attachments?.length) {
@@ -89,7 +124,9 @@ export async function infer(
   }
   const schema = buildExtractSchema(task.fields);
   const result = await generateText({
-    ...chat, system: instructions + "\nReturn null for missing or uncertain fields.", output: Output.object({ schema }),
+    ...chat,
+    system: [instructions, "Return null for missing or uncertain fields.", answerShape(task.fields)].join("\n"),
+    output: Output.object({ schema }),
   });
   return schema.parse(result.output);
 }

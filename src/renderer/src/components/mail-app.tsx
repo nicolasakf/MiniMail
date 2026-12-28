@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { AlarmClock, Archive, ArrowUpRight, Ban, BellOff, FolderInput, Inbox, ListX, Mail, MailOpen, Merge, MessagesSquare, PanelRightClose, PanelRightOpen, Pencil, Pin, PinOff, ShieldAlert, ShieldBan, Split, Trash2, User, Zap, type LucideIcon } from "lucide-react";
+import { AlarmClock, Archive, ArrowUpRight, Ban, BellOff, FolderInput, History, Inbox, ListX, Mail, MailOpen, Merge, MessagesSquare, PanelRightClose, PanelRightOpen, Pencil, Pin, PinOff, ShieldAlert, ShieldBan, Split, Trash2, User, Zap, type LucideIcon } from "lucide-react";
+import { publishOwnAddresses } from "@/lib/own-addresses";
 import { toast } from "@/lib/toast";
 
 import { iconFor, senderDomain as domainOf } from "@shared/categories";
@@ -86,10 +87,13 @@ import { api } from "@/lib/api";
 import { effectiveCategoryLayout, setAppearance, useAppearance } from "@/lib/appearance";
 import { newMessageSeed, type ComposeSeed } from "@/lib/compose";
 import { signedBody } from "@/lib/signatures";
+import { draftText } from "@/lib/editor-html";
 import { conversationRequest, hostOf, minimizeOthers, popIn, popOut, popOutAway, repliesIn, setMinimized, showExisting, type ComposeOptions } from "@/lib/composer-host";
 import { refreshContacts } from "@/lib/contact-cache";
-import { deleteDraft, listDrafts, newDraftId, removeDraft, removeServerDraft, saveDraft, seedFromDraft, seedFromServerDraft, useDrafts } from "@/lib/drafts";
+import { deleteDraft, listDrafts, newDraftId, removeDraft, removeServerDraft, restoreDraft, saveDraft, seedFromDraft, seedFromServerDraft, useDrafts, useDraftVersions } from "@/lib/drafts";
 import { setDraftsPinned, usePinnedDrafts } from "@/lib/pinned-drafts";
+import { draftVersionEntries, restoreFromMenu } from "@/components/mail/draft-versions";
+import { DRAFT_VERSIONS_LABEL } from "@shared/draft-versions";
 import { draftIdOf, draftMessage, draftThreads, isLocalDraftId, isLocalDraftThread, threadBehindDraft } from "@/lib/local-drafts";
 import { contactLabel, FOLDER_TITLES, historyLabel } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
@@ -1255,6 +1259,7 @@ export function MailApp() {
 
   const blocklist = useBlockList();
   const ownAddresses = useMemo(() => accounts.map((account) => account.email), [accounts]);
+  useEffect(() => publishOwnAddresses(ownAddresses), [ownAddresses]);
 
   /**
    * Blocks (or, when all of them already are, unblocks) the sender or domain of these conversations.
@@ -1335,10 +1340,12 @@ export function MailApp() {
     unsubscribe: (rows) => unsubscribeForCli(rows, unsubscribedLists, { unsubscribe: api.mail.unsubscribe, remember: recordUnsubscribed }),
     accounts: () => accounts,
     signedBody,
+    draftText,
     attachmentContent: api.mail.attachmentContent,
     drafts: {
       list: api.drafts.list,
       save: saveDraft,
+      restore: restoreDraft,
       remove: removeDraft,
       trashServer: async (id) => {
         const [result] = await api.mail.act("trash", [id]);
@@ -2093,6 +2100,8 @@ export function MailApp() {
     onStop: () => void stopSnooze([thread]),
   });
 
+  const draftVersions = useDraftVersions();
+
   /** The commands of the menu on screen, built from the current state of its item. */
   const menuEntries = useMemo((): MenuEntry[] => {
     if (!itemMenu) return [];
@@ -2134,6 +2143,20 @@ export function MailApp() {
       });
       const actions = actionsForThread(threadFolder(thread), thread, shortcuts);
       for (const entry of actions.filter((a) => !isDanger(a.action))) entries.push(actionEntry(entry));
+      {
+        // Only for one draft written here: a selection has no single history.
+        const draftId = checked.has(thread.id) && checked.size > 1 ? null : draftIdOf(thread.latest.id);
+        const versions = draftId === null ? undefined : draftVersions[draftId];
+        if (draftId !== null && versions) {
+          entries.push({
+            id: "versions",
+            label: DRAFT_VERSIONS_LABEL,
+            icon: History,
+            run: () => undefined,
+            children: draftVersionEntries(versions, (versionId) => restoreFromMenu(draftId, versionId)),
+          });
+        }
+      }
       {
         // A menu opened on a row inside a multi-selection acts on the whole selection.
         const targets = snoozableOf(checked.has(thread.id) && checked.size > 1 ? selectable.filter((t) => checked.has(t.id)) : [thread]);
@@ -2395,6 +2418,7 @@ export function MailApp() {
     }
     return [];
   }, [
+    draftVersions,
     itemMenu,
     navigable,
     dockGroups,

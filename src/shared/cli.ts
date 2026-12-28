@@ -107,13 +107,16 @@ export const CLI_COMMANDS = [
   { id: "archive", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `archive ${SELECT_USAGE}`, summary: "Moves the messages to the Archive." },
   { id: "trash", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `trash ${SELECT_USAGE}`, summary: "Moves the messages to the Trash." },
   { id: "spam", group: "organize", options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `spam ${SELECT_USAGE}`, summary: "Reports the messages as spam and moves them to Spam." },
-  { id: "draft new", group: "drafts", options: ["account", "to", "cc", "bcc", "subject", "body", "attach"], usage: "draft new [--account <email>] [--to a,b] [--cc ..] [--bcc ..] [--subject ..] [--body .. | --body -] [--attach <path>]...", summary: "Starts a message in Drafts. `--body -` reads the text from standard input." },
-  { id: "draft reply", group: "drafts", options: ["body", "cc", "bcc", "attach"], usage: "draft reply <message-id> [--body ..] [--cc ..] [--bcc ..] [--attach <path>]...", summary: "Starts a reply to the sender, with the original quoted." },
-  { id: "draft reply-all", group: "drafts", options: ["body", "cc", "bcc", "attach"], usage: "draft reply-all <message-id> [--body ..] [--cc ..] [--bcc ..] [--attach <path>]...", summary: "Starts a reply to everyone on the message." },
-  { id: "draft forward", group: "drafts", options: ["to", "cc", "bcc", "body", "attach", "with-attachments"], switches: ["with-attachments"], usage: "draft forward <message-id> --to a,b [--with-attachments] [--cc ..] [--bcc ..] [--body ..] [--attach <path>]...", summary: "Starts a forward, with the original below what you write." },
-  { id: "draft edit", group: "drafts", options: ["to", "cc", "bcc", "subject", "body", "attach"], usage: "draft edit <draft-id> [--to ..] [--cc ..] [--bcc ..] [--subject ..] [--body ..] [--attach <path>]...", summary: "Changes an existing draft: what is given replaces what was there, files are added." },
+  { id: "draft new", group: "drafts", options: ["account", "to", "cc", "bcc", "subject", "body", "literal", "attach"], switches: ["literal"], usage: "draft new [--account <email>] [--to a,b] [--cc ..] [--bcc ..] [--subject ..] [--body .. | --body -] [--literal] [--attach <path>]...", summary: "Starts a message in Drafts. `--body -` reads the text from standard input." },
+  { id: "draft reply", group: "drafts", options: ["body", "literal", "cc", "bcc", "attach"], switches: ["literal"], usage: "draft reply <message-id> [--body ..] [--literal] [--cc ..] [--bcc ..] [--attach <path>]...", summary: "Starts a reply to the sender, with the original quoted." },
+  { id: "draft reply-all", group: "drafts", options: ["body", "literal", "cc", "bcc", "attach"], switches: ["literal"], usage: "draft reply-all <message-id> [--body ..] [--literal] [--cc ..] [--bcc ..] [--attach <path>]...", summary: "Starts a reply to everyone on the message." },
+  { id: "draft forward", group: "drafts", options: ["to", "cc", "bcc", "body", "literal", "attach", "with-attachments"], switches: ["literal", "with-attachments"], usage: "draft forward <message-id> --to a,b [--with-attachments] [--cc ..] [--bcc ..] [--body ..] [--literal] [--attach <path>]...", summary: "Starts a forward, with the original below what you write." },
+  { id: "draft edit", group: "drafts", options: ["to", "cc", "bcc", "subject", "body", "replace", "with", "literal", "attach"], switches: ["literal"], usage: "draft edit <draft-id> [--replace <old> --with <new> | --body ..] [--literal] [--to ..] [--cc ..] [--bcc ..] [--subject ..] [--attach <path>]...", summary: "Changes an existing draft. --replace and --with change one passage and keep the rest as it is; --body replaces the whole text; files are added." },
+  { id: "draft versions", group: "drafts", usage: "draft versions <draft-id>", summary: "Earlier versions of a draft: one is kept before each `draft edit`." },
+  { id: "draft restore", group: "drafts", usage: "draft restore <draft-id> <version-id>", summary: "Brings an earlier version of a draft back. What was there is kept as a version too." },
   { id: "draft delete", group: "drafts", usage: "draft delete <draft-id>", summary: "Deletes an existing draft." },
   { id: "draft list", group: "drafts", usage: "draft list", summary: "Drafts saved in MiniMail: id, recipients, subject." },
+  { id: "draft show", group: "drafts", usage: "draft show <draft-id>", summary: "One saved draft with its text, formatting included, and the original it replies to or forwards." },
   { id: "code", group: "ask", ask: true, usage: "code <message-id>", summary: "The sign-in code in a message, which is otherwise withheld. Each time, the person is asked first; they can allow it for good, or turn it off." },
   { id: "delete", group: "ask", ask: true, options: SELECT_OPTIONS, switches: SELECT_SWITCHES, usage: `delete ${SELECT_USAGE}`, summary: "Deletes messages in the Trash or Spam for good. It cannot be undone: the person is asked first." },
   { id: "categories delete", group: "ask", ask: true, usage: "categories delete <category-id>", summary: "Asks before deleting a category and clearing its assignments. Existing mail is kept." },
@@ -132,12 +135,12 @@ export function cliCommand(id: string): CliCommandDef | undefined {
 }
 
 /**
- * Where a skill can be installed for an AI agent. `~/.agents/skills` is a folder that Codex, Cursor, Gemini CLI and
+ * Where a skill can be installed for an AI agent. `~/.agents/skills` is a folder that Codex, Grok Build, Gemini CLI and
  * GitHub Copilot all document reading (each also has a folder of its own, which would only make a second copy),
  * so one place covers them. Claude Code reads its own.
  */
 export const SKILL_TARGETS = [
-  { id: "agents", label: "Codex, Cursor, Gemini CLI, Copilot and other agents", folder: "~/.agents/skills", detect: [".agents", ".codex", ".cursor", ".gemini", ".copilot"] },
+  { id: "agents", label: "Codex, Grok Build, Gemini CLI, Copilot and other agents", folder: "~/.agents/skills", detect: [".agents", ".codex", ".cursor", ".gemini", ".copilot"] },
   { id: "claude", label: "Claude Code", folder: "~/.claude/skills", detect: [".claude"] },
 ] as const;
 

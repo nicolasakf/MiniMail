@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 
-import type { MentionApp } from "@shared/mention";
+import { MENTION_APP_CHOICES, type MentionApp } from "@shared/mention";
 
 import { useCliCommandAllowed } from "@/hooks/use-cli";
 import { api } from "@/lib/api";
@@ -66,6 +66,6 @@ export function useMention(command: "thread" | "search" = "thread"): MentionStat
       command === "search"
         ? "Turn on the CLI in Settings so the agent can search your mail."
         : "Turn on the CLI in Settings so the agent can read the conversation.";
-  } else if (apps !== null && apps.length === 0) note = "Install Claude, ChatGPT or Cursor to use this.";
+  } else if (apps !== null && apps.length === 0) note = `Install ${MENTION_APP_CHOICES} to use this.`;
   return { apps: list, face, ready, ...(note ? { note } : {}) };
 }

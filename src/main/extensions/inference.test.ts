@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AiGrant, AiTask } from "@shared/extensions";
-import { buildExtractSchema, infer } from "./inference";
+import { answerShape, buildExtractSchema, infer } from "./inference";
 
 const mail = { from: { name: "Sample", email: "sales@example.org" }, subject: "Invoice", date: "2026-10-10", text: "Paid $23" };
 const grant: AiGrant = { id: "receipt", provider: "vercel", model: "typesafe-ai/jev", mode: "manual" };
@@ -45,6 +45,9 @@ describe("sidebar AI requests with a simulated provider", () => {
     expect(result).toEqual({ amount: 23, renewal: null });
     expect(request().providerOptions.gateway.zeroDataRetention).toBe(true);
     expect(request().prompt[0].content).not.toContain(mail.text);
+    // Said in words too, for a provider that drops the format sent with the request.
+    expect(request().prompt[0].content).toContain(answerShape({ amount: "number", renewal: "string" }));
+    expect(request().prompt[0].content).toContain('"amount": <number or null>,');
   });
 
   it("returns only the generated text from OpenRouter and sends ZDR on Vercel Gateway text calls", async () => {

@@ -14,7 +14,7 @@ const { spawn } = require("node:child_process");
 
 const PROTOCOL = 1;
 /** Options that stand alone; the word after them is not their value. Kept equal to the catalog by a test. */
-const SWITCHES = new Set(["unread", "full", "headers", "remove", "thread", "with-attachments", "wait", "all", "dry-run", "schema"]);
+const SWITCHES = new Set(["unread", "full", "headers", "remove", "thread", "with-attachments", "wait", "all", "dry-run", "schema", "literal"]);
 const START_WAIT_MS = 20_000;
 const RETRY_MS = 300;
 
@@ -141,6 +141,7 @@ async function main() {
   if (parsed.flags.help === true) parsed.flags = { help: true };
   if (typeof parsed.flags.attach === "string") parsed.flags.attach = absolutePaths(parsed.flags.attach);
   if (parsed.flags.body === "-") parsed.flags.body = await readStdin();
+  if (parsed.flags.with === "-") parsed.flags.with = await readStdin();
   if (parsed.flags.json === "-") parsed.flags.json = await readStdin();
   const request = { protocol: PROTOCOL, ...parsed };
 

@@ -19,6 +19,7 @@ vi.mock("../events", () => ({ reportError, wasReported: () => false }));
 import { scopeOf } from "../mail-search";
 import { CliJobs } from "./jobs";
 import { CliOutbox, isPending } from "./outbox";
+import type { DraftVersion } from "@shared/draft-versions";
 import { abortableSleep, handleCliRequest, UndoRefs, type CliBackend, type CliContext, type CliResponse } from "./commands";
 
 const ON: CliSettings = { ...DEFAULT_CLI_SETTINGS, enabled: true };
@@ -77,6 +78,8 @@ interface Setup {
   /** Which messages are priority mail. */
   priority?: (row: MessageSummary) => boolean;
   snoozedUntil?: (row: MessageSummary) => number | null;
+  /** The earlier versions of each draft, newest first. */
+  versions?: Record<string, DraftVersion[]>;
   /** Whether older mail is downloaded, and whether it is downloading now. */
   olderMail?: { enabled: boolean; downloading: boolean };
 }
@@ -151,6 +154,7 @@ function setup(options: Setup = {}) {
     conversation: vi.fn(async (id: string) => options.conversations?.[id] ?? []),
     page: vi.fn(async (_request: PageRequest) => options.pageResult ?? { outcome: "applied" as const, count: 1, ref: "undo-test-1" }),
     savedDrafts: () => [...saved],
+    draftVersions: vi.fn((id: string) => options.versions?.[id] ?? []),
     send: vi.fn(async (draft: SavedDraft, _at: number | null, _message) => {
       const index = saved.findIndex(({ id }) => id === draft.id);
       if (index >= 0) saved.splice(index, 1);
@@ -1785,7 +1789,7 @@ describe("drafts", () => {
     expect(await run("draft edit", ["gone"], { subject: "x" })).toMatchObject({ ok: false, error: { code: "not-found" } });
     expect(await run("draft edit", ["draft-1"])).toMatchObject({ ok: false, error: { code: "usage" } });
     await run("draft edit", ["draft-1"], { subject: "Better", to: "" });
-    expect(request(backend)).toEqual({ kind: "draft", op: "edit", id: "draft-1", expected: draft.savedAt, changes: { subject: "Better", to: [] } });
+    expect(request(backend)).toEqual({ kind: "draft", op: "edit", id: "draft-1", expected: draft.savedAt, hideLinks: true, changes: { subject: "Better", to: [] } });
   });
 
   it("counts the files already on a draft against the limit", async () => {
@@ -1796,6 +1800,26 @@ describe("drafts", () => {
     expect(await run("draft edit", ["draft-1"], { attach: join(dir, "a.txt") })).toMatchObject({ ok: false, error: { code: "usage" } });
   });
 
+  it("lists the earlier versions of a draft without their text", async () => {
+    const versions: DraftVersion[] = [{ id: "v1", reason: "before-cli", at: "2026-11-01T10:00:00.000Z", draft: savedDraft({ subject: "Before" }) }];
+    const { run } = setup({ saved: [savedDraft()], versions: { "draft-1": versions } });
+    const answer = data(await run("draft versions", ["draft-1"]));
+    expect(answer).toMatchObject({ draftId: "draft-1", versions: [{ id: "v1", reason: "before-cli", subject: "Before" }] });
+    expect(JSON.stringify(answer)).not.toContain(savedDraft().body);
+    expect(await run("draft versions", ["gone"])).toMatchObject({ ok: false, error: { code: "not-found" } });
+  });
+
+  it("restores a version through the page, and refuses one that is not there", async () => {
+    const draft = savedDraft();
+    const versions: DraftVersion[] = [{ id: "v1", reason: "before-cli", at: draft.savedAt, draft }];
+    const { run, backend } = setup({ saved: [draft], versions: { "draft-1": versions }, pageResult: made() });
+    expect(await run("draft restore", ["draft-1", "v9"])).toMatchObject({ ok: false, error: { code: "not-found" } });
+    expect(await run("draft restore", ["draft-1"])).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(backend.page).not.toHaveBeenCalled();
+    expect(data(await run("draft restore", ["draft-1", "v1"]))).toMatchObject({ done: "draft restore", ref: "undo-draft-1" });
+    expect(request(backend)).toEqual({ kind: "draft", op: "restore", id: "draft-1", versionId: "v1", expected: draft.savedAt });
+  });
+
   it("lists and deletes a draft already saved by the person", async () => {
     const draft = savedDraft();
     const { run, backend } = setup({ saved: [draft], pageResult: made() });
@@ -1804,13 +1828,52 @@ describe("drafts", () => {
     expect(request(backend)).toEqual({ kind: "draft", op: "delete", id: "draft-1", expected: draft.savedAt });
   });
 
+  it("reads the whole text of a saved draft and the original it quotes, links hidden, and changes nothing", async () => {
+    const long = `See https://example.com/reset?token=abc\n${"word ".repeat(3_000)}`;
+    const draft = savedDraft({ mode: "reply", body: long, quoted: "> the original" });
+    const { run, backend, records } = setup({ saved: [draft] });
+    const answer = data(await run("draft show", ["draft-1"]));
+    expect(answer.draft).toMatchObject({ id: "draft-1", subject: "Hello", to: ["anna@example.com"], quoted: "> the original" });
+    expect(answer.draft.body).toBe(long.replace("https://example.com/reset?token=abc", "[link example.com]"));
+    expect(answer.untrusted).toBeTruthy();
+    expect(records.at(-1)).toMatchObject({ title: "Read 1 draft via CLI", context: "Hello" });
+    expect(backend.page).not.toHaveBeenCalled();
+  });
+
+  it("shows the original of a forward kept apart from the text", async () => {
+    const forwarded = { header: "---------- Forwarded message ---------", html: "<p>Old news</p>", text: "Old news", from: { name: "Bob", email: "bob@example.com" } };
+    const { run } = setup({ saved: [savedDraft({ mode: "forward", body: "FYI", forwarded })] });
+    expect(data(await run("draft show", ["draft-1"])).draft).toMatchObject({ body: "FYI", quoted: "---------- Forwarded message ---------\n\nOld news" });
+  });
+
+  it("leaves the quoted original out while show is turned off", async () => {
+    const { run } = setup({ saved: [savedDraft({ quoted: "> secret plans" })], settings: { ...ON, disabled: ["show"] } });
+    const answer = data(await run("draft show", ["draft-1"]));
+    expect(answer.draft.body).toBeTruthy();
+    expect(JSON.stringify(answer)).not.toContain("secret plans");
+    expect(answer.limits.join(" ")).toContain("`show` is turned off");
+  });
+
+  it("withholds a draft that carries a sign-in code", async () => {
+    const { run } = setup({ saved: [savedDraft({ subject: "Your verification code", body: "Your verification code is 482913" })] });
+    const answer = data(await run("draft show", ["draft-1"]));
+    expect(answer.draft).toEqual({ id: "draft-1", accountId: "a", withheld: "sign-in-code" });
+    expect(JSON.stringify(answer)).not.toContain("482913");
+  });
+
+  it("sends a server-only draft to show, and says when a draft is gone", async () => {
+    const { run } = setup();
+    expect(await run("draft show", ["a|drafts|9"])).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await run("draft show", ["gone"])).toMatchObject({ ok: false, error: { code: "not-found" } });
+  });
+
   it("edits a server draft by using its saved local copy, and trashes a server-only draft", async () => {
     const server = row("9", { id: "a|drafts|9", folder: "drafts" });
     const copy = savedDraft({ serverMessageId: server.id });
     const edited = setup({ saved: [copy], pageResult: made() });
     await edited.run("draft edit", [server.id], { subject: "New subject" });
     expect(edited.backend.page).toHaveBeenCalledWith({
-      kind: "draft", op: "edit", id: copy.id, expected: copy.savedAt, changes: { subject: "New subject" },
+      kind: "draft", op: "edit", id: copy.id, expected: copy.savedAt, hideLinks: true, changes: { subject: "New subject" },
     });
     const serverOnly = setup({ known: [server] });
     expect(data(await serverOnly.run("draft delete", [server.id]))).toMatchObject({ outcome: "applied" });
@@ -2340,5 +2403,73 @@ describe("ask first in help and status", () => {
     expect(status.askFirst).toEqual({ send: "ask", unsubscribe: "ask", invitation: "ask", code: "off", delete: "ask", "save-attachment": "ask", "categories delete": "ask" });
     expect(status.allowedRecipients).toBe(2);
     expect(JSON.stringify(status)).not.toContain("anna@example.com");
+  });
+});
+
+describe("draft formatting and passages", () => {
+  const made = () => ({ outcome: "applied" as const, count: 1, ref: "undo-draft-1", draft: { id: "draft-1", accountId: "a", to: [], cc: [], bcc: [], subject: "Hello", files: [] } });
+  const sent = (backend: CliBackend) => vi.mocked(backend.page).mock.calls.map(([request]) => request);
+
+  it("passes a draft's text on as written, and says when it is to be taken as typed", async () => {
+    const { run, backend } = setup({ pageResult: made() });
+    await run("draft new", [], { body: "**Hi**", literal: true });
+    expect(sent(backend)[0]).toMatchObject({ compose: { body: "**Hi**", literal: true } });
+    expect(await run("draft new", [], { literal: true })).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await run("draft new", [], { html: true })).toMatchObject({ ok: false, error: { code: "usage" } });
+  });
+
+  it("changes one passage, saying whether the agent saw the links", async () => {
+    const { run, backend } = setup({ saved: [savedDraft()], pageResult: made() });
+    await run("draft edit", ["draft-1"], { replace: "Anna", with: "" });
+    expect(sent(backend)).toHaveLength(1);
+    expect(sent(backend)[0]).toMatchObject({ op: "edit", hideLinks: true, changes: { passage: { find: "Anna", replace: "" } } });
+  });
+
+  it("refuses options that do not go together", async () => {
+    const { run, backend } = setup({ saved: [savedDraft()] });
+    const wrong: Record<string, string | true>[] = [{ replace: "a" }, { with: "b" }, { replace: "", with: "b" }, { replace: "a", with: "b", body: "c" }, { literal: true, subject: "x" }];
+    for (const flags of wrong) {
+      expect(await run("draft edit", ["draft-1"], flags)).toMatchObject({ ok: false, error: { code: "usage" } });
+    }
+    expect(backend.page).not.toHaveBeenCalled();
+  });
+
+  it("says why the page could not write it", async () => {
+    const { run } = setup({ saved: [savedDraft()], pageResult: { outcome: "nothing", count: 0, refused: "That passage is not in the text of the draft." } });
+    expect(await run("draft edit", ["draft-1"], { replace: "a", with: "b" })).toEqual({ ok: false, error: { code: "usage", message: "That passage is not in the text of the draft." } });
+    expect(await run("draft new", [], { body: "**x**" })).toMatchObject({ ok: false, error: { code: "usage" } });
+  });
+
+  it("leaves a send that waits alone when the change cannot be made", async () => {
+    const refused = { outcome: "nothing" as const, count: 0, refused: "That passage is not in the text of the draft." };
+    const { run, backend, statusOf } = setup({ saved: [savedDraft()], pageResult: refused });
+    vi.mocked(backend.confirm).mockImplementation(() => new Promise(() => {}));
+    await run("send", ["draft-1"]);
+    expect(await run("draft edit", ["draft-1"], { replace: "a", with: "b" })).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(statusOf()).toBe("waiting");
+    expect(sent(backend).filter((request) => request.kind === "draft")).toEqual([expect.objectContaining({ check: true })]);
+  });
+
+  it("does not look for a passage in a draft with a sign-in code", async () => {
+    const { run, backend } = setup({ saved: [savedDraft({ subject: "Your sign-in code", body: "Your verification code is 482913" })] });
+    expect(await run("draft edit", ["draft-1"], { replace: "4", with: "5" })).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(backend.page).not.toHaveBeenCalled();
+  });
+
+  it("shows the formatting as Markdown and HTML, links and pasted images hidden", async () => {
+    const bodyHtml = '<p><strong>Hi</strong> <a href="https://x.test/a?t=1">there</a></p><img src="data:image/png;base64,QUJD">';
+    const { run } = setup({ saved: [savedDraft({ body: "Hi there", bodyHtml })] });
+    const { draft } = data(await run("draft show", ["draft-1"]));
+    expect(draft.body).toBe('**Hi** [there]([link x.test])\n<img src="[image 1]">');
+    expect(data(await setup({ saved: [savedDraft()] }).run("draft show", ["draft-1"])).draft.body).toBe("Hi Anna");
+  });
+
+  it("leaves out the original inside a plain-text forward while show is off", async () => {
+    const draft = savedDraft({ mode: "forward", body: "FYI\n\n---------- Forwarded message ----------\nSecret plans" });
+    const settings = { ...ON, disabled: ["show" as const] };
+    const answer = data(await setup({ saved: [draft], settings }).run("draft show", ["draft-1"]));
+    expect(JSON.stringify(answer.draft)).not.toContain("Secret");
+    expect(answer.draft.body).toBe("FYI");
+    expect(answer.limits.join(" ")).toContain("left out");
   });
 });

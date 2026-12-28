@@ -118,13 +118,13 @@ describe("TabEstimator", () => {
     });
     expect(estimates[0]).not.toHaveProperty("gatedBy");
 
-    // bill: 1000 * (2500 * 0.1 + 300 * 0.4) / 1e6 = 0.37, gatedBy = "triage"
+    // bill: its answer's format adds 116 tokens, so 1000 * (2616 * 0.1 + 300 * 0.4) / 1e6 = 0.3816, gatedBy = "triage"
     expect(estimates[1]).toEqual({
       taskId: "bill",
       matched: 1_000,
       missingText: 120,
       gatedBy: "triage",
-      estimatedMaxUsd: expect.closeTo(0.37, 6),
+      estimatedMaxUsd: expect.closeTo(0.3816, 6),
     });
 
     // summary: 1000 * (4500 * 0.1 + 500 * 0.4) / 1e6 = 0.65
@@ -137,8 +137,8 @@ describe("TabEstimator", () => {
 
     // With avgBodyChars = 900 -> body input = ceil(900/3) + 400 = 700 tokens
     const withAvg = await estimator.estimate(manifest, routes, { matched: 1_000, missingBody: 10, avgBodyChars: 900 });
-    // bill: 1000 * (700 * 0.1 + 300 * 0.4) / 1e6 = 0.19
-    expect(withAvg[1]!.estimatedMaxUsd).toBeCloseTo(0.19, 6);
+    // bill: 1000 * (816 * 0.1 + 300 * 0.4) / 1e6 = 0.2016
+    expect(withAvg[1]!.estimatedMaxUsd).toBeCloseTo(0.2016, 6);
     // summary (body+attachments): 1000 * (2700 * 0.1 + 500 * 0.4) / 1e6 = 0.47
     expect(withAvg[2]!.estimatedMaxUsd).toBeCloseTo(0.47, 6);
   });
