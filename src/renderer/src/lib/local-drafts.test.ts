@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { SavedDraft } from "@shared/types";
 
-import { draftIdOf, draftMessage, draftsForThread, draftThreads, isLocalDraftId, isLocalDraftThread, localDraftMessageId } from "./local-drafts";
+import { draftIdOf, draftMessage, draftsForThread, draftThreads, initiallyExpanded, isLocalDraftId, isLocalDraftThread, localDraftMessageId, threadBehindDraft } from "./local-drafts";
 
 const saved = (patch: Partial<SavedDraft> = {}): SavedDraft => ({
   id: "d1",
@@ -64,5 +64,37 @@ describe("drafts at the end of a conversation", () => {
       thread,
     );
     expect(found.map((draft) => draft.id)).toEqual(["early", "late"]);
+  });
+});
+
+describe("what a conversation opens with", () => {
+  const messages = [
+    { id: "1", unread: false },
+    { id: "2", unread: true },
+    { id: "3", unread: false },
+    { id: "4", unread: false },
+  ];
+
+  it("opens the newest message and anything unread", () => {
+    expect([...initiallyExpanded(messages)]).toEqual(["2", "4"]);
+  });
+
+  it("opens the draft instead of the newest message when opened from Drafts", () => {
+    expect([...initiallyExpanded(messages, "3")]).toEqual(["2", "3"]);
+    // A draft written here is not one of the messages: its card is what opens.
+    expect([...initiallyExpanded(messages, localDraftMessageId("d1"))]).toEqual(["2"]);
+  });
+});
+
+describe("the thread a draft belongs to", () => {
+  const at = (folder: "inbox" | "sent" | "drafts" | "archive", day: number) => ({ folder, date: `2026-11-${10 + day}T10:00:00.000Z` });
+
+  it("is reached through its newest Inbox message, else its newest message", () => {
+    expect(threadBehindDraft([at("inbox", 1), at("sent", 2), at("drafts", 3)])).toEqual(at("inbox", 1));
+    expect(threadBehindDraft([at("sent", 2), at("archive", 1), at("drafts", 3)])).toEqual(at("sent", 2));
+  });
+
+  it("does not exist for a draft on its own", () => {
+    expect(threadBehindDraft([at("drafts", 1)])).toBeUndefined();
   });
 });

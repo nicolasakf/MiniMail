@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { AlarmClock, Archive, ArrowUpRight, Ban, BellOff, FolderInput, Inbox, ListX, Mail, MailOpen, Merge, PanelRightClose, PanelRightOpen, Pencil, Pin, PinOff, ShieldAlert, ShieldBan, Split, Trash2, User, Zap, type LucideIcon } from "lucide-react";
+import { AlarmClock, Archive, ArrowUpRight, Ban, BellOff, FolderInput, Inbox, ListX, Mail, MailOpen, Merge, MessagesSquare, PanelRightClose, PanelRightOpen, Pencil, Pin, PinOff, ShieldAlert, ShieldBan, Split, Trash2, User, Zap, type LucideIcon } from "lucide-react";
 import { toast } from "@/lib/toast";
 
 import { iconFor, senderDomain as domainOf } from "@shared/categories";
@@ -90,7 +90,7 @@ import { conversationRequest, hostOf, minimizeOthers, popIn, popOut, popOutAway,
 import { refreshContacts } from "@/lib/contact-cache";
 import { deleteDraft, listDrafts, newDraftId, removeDraft, removeServerDraft, saveDraft, seedFromDraft, seedFromServerDraft, useDrafts } from "@/lib/drafts";
 import { setDraftsPinned, usePinnedDrafts } from "@/lib/pinned-drafts";
-import { draftIdOf, draftMessage, draftThreads, isLocalDraftId, isLocalDraftThread } from "@/lib/local-drafts";
+import { draftIdOf, draftMessage, draftThreads, isLocalDraftId, isLocalDraftThread, threadBehindDraft } from "@/lib/local-drafts";
 import { contactLabel, FOLDER_TITLES, historyLabel } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
 import { DELETE_FOREVER_CONFIRM } from "@/lib/delete-confirm";
@@ -1008,6 +1008,26 @@ export function MailApp() {
     [refresh, setFolder, setQuery, setScope],
   );
   useEffect(() => api.mail.onOpenConversation(openRequested), [openRequested]);
+  /** From Drafts: goes to the thread the open draft belongs to. Undefined for a draft on its own. */
+  const openDraftThread = useMemo(() => {
+    if (folder !== "drafts" || inDrill || !viewedThread) return undefined;
+    const shown = threadBehindDraft(viewedThread.messages);
+    if (shown) return () => openRequested(conversationRequest(shown));
+    // An old conversation is not shown with its draft (the recent lists no longer hold it): the stored mail has it.
+    const repliedTo = paneDraft?.inReplyTo?.nativeId;
+    if (!repliedTo) return undefined;
+    return () => {
+      api.mail
+        .conversation(repliedTo)
+        .then((messages) => {
+          const original = messages.find((message) => message.id === repliedTo);
+          if (original) openRequested(conversationRequest(original));
+          else toast("The conversation this replies to is no longer on this computer.");
+        })
+        // expected: recorded by the main process (the IPC wrapper), nothing was opened.
+        .catch(() => undefined);
+    };
+  }, [folder, inDrill, viewedThread, paneDraft, openRequested]);
   // The CLI's temporary list (`minimail view`) is a search over the conversations it named: leave what is on screen
   // and search them, in every account and in the folders the search box covers.
   useEffect(
@@ -2093,6 +2113,9 @@ export function MailApp() {
           run: () => openFromList(thread),
         });
       }
+      if (openDraftThread && thread.id === openThread?.id) {
+        entries.push({ id: "openThread", label: "Open thread", icon: MessagesSquare, run: openDraftThread });
+      }
       const isDanger = (action: string) => action === "trash" || action === "deleteForever" || action === "spam";
       const actionEntry = ({ action, label, icon, hint }: ReturnType<typeof actionsForThread>[number]): MenuEntry => ({
         id: action,
@@ -2379,6 +2402,7 @@ export function MailApp() {
     minimized,
     setCategoryMinimized,
     openThread,
+    openDraftThread,
     fullOpen,
     split,
     listFolder,
@@ -3197,6 +3221,8 @@ export function MailApp() {
           onInlineSlot={registerInlineSlot}
           inlineComposeId={inlineCompose?.id ?? null}
           inlineDraftIds={inlineDraftIds}
+          openedDraftId={folder === "drafts" && !inDrill ? paneThread.latest.id : undefined}
+          onOpenThread={openDraftThread}
           categories={openThreadCategories}
           onMoveToCategory={(categoryId) => fileUnderCategory([paneThread.id], categoryId)}
           onEditCategories={editCategories}
@@ -3298,6 +3324,8 @@ export function MailApp() {
             onInlineSlot={registerInlineSlot}
             inlineComposeId={inlineCompose?.id ?? null}
             inlineDraftIds={inlineDraftIds}
+            openedDraftId={folder === "drafts" && !inDrill ? openThread.latest.id : undefined}
+            onOpenThread={openDraftThread}
             categories={openThreadCategories}
             onMoveToCategory={(categoryId) => fileUnderCategory([openThread.id], categoryId)}
             onEditCategories={editCategories}

@@ -54,3 +54,27 @@ export function draftsForThread(drafts: readonly SavedDraft[], thread: Pick<Thre
     .filter((draft) => draft.inReplyTo !== undefined && ids.has(draft.inReplyTo.nativeId))
     .sort((a, b) => a.savedAt.localeCompare(b.savedAt));
 }
+
+/**
+ * The messages a conversation opens with: anything unread, and the newest one. Opened from the Drafts
+ * list (`openedDraftId`, the row's message), that draft takes the newest message's place. A draft written
+ * here is not one of `messages`: then no read message opens, and its card does instead.
+ */
+export function initiallyExpanded(
+  messages: readonly Pick<MessageSummary, "id" | "unread">[],
+  openedDraftId?: string,
+): Set<string> {
+  const first = openedDraftId ?? messages.at(-1)?.id;
+  return new Set(messages.filter((message) => message.id === first || message.unread).map((message) => message.id));
+}
+
+/**
+ * The message that leads to the thread a draft belongs to, out of the conversation shown with it: the
+ * newest one in the Inbox, else the newest one that is not a draft. None when there are only drafts.
+ */
+export function threadBehindDraft<T extends Pick<MessageSummary, "folder" | "date">>(messages: readonly T[]): T | undefined {
+  const mail = messages
+    .filter((message) => message.folder !== "drafts")
+    .sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+  return mail.findLast((message) => message.folder === "inbox") ?? mail.at(-1);
+}
