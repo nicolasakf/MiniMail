@@ -66,9 +66,11 @@ so a new place for these commands must too.
 
 - **Quoting from the composer is the one place text goes into a prompt.** The bubble over a selection (and the docked
   toolbar) starts with "Quote in <app>" and an arrow for the other apps (`QuoteTools` in `rich-editor.tsx`), and ⌘L with
-  text highlighted anywhere in the composer does the same as the face (`composer.tsx`). The prompt is that text as a
-  Markdown quote followed by an empty line (`mentionQuotePrompt`), with no `/minimail` command, so it needs no CLI. The
-  person picked exactly those words; every line is marked as quoted. It goes as it is (links included), is refused when
+  text highlighted anywhere in the composer does the same as the face (`composer.tsx`). The prompt is
+  `/minimail draft show '<draft id>'` and that text as a Markdown quote, followed by an empty line
+  (`mentionQuotePrompt`). The draft is saved first (`keepNow` in `composer-session.ts`), so the agent can read it, and
+  its own change to the draft then shows in the composer unless something was typed since. With the CLI or
+  `draft show` off, only the quote goes, and a toast says so. The person picked exactly those words; every line is marked as quoted. It goes as it is (links included), is refused when
   too long rather than cut, and the Log does not record the text. With nothing highlighted and the focus outside the
   composer, ⌘L still opens the conversation.
 - **Nothing is typed into another app.** Each app opens with the prompt filled in through a link its own code reads:

@@ -342,10 +342,11 @@ export interface MiniMailApi {
      */
     search(app: MentionAppId, query: string): Promise<void>;
     /**
-     * Opens the app with text the person highlighted in the composer, quoted in its prompt. Rejects, saying why,
-     * when the app is missing or the text is too long for a link.
+     * Opens the app with text the person highlighted in the composer, quoted in its prompt, with the command that
+     * reads its draft when `draftId` is given. Rejects, saying why, when the app is missing or the text is too long
+     * for a link.
      */
-    quote(app: MentionAppId, text: string): Promise<void>;
+    quote(app: MentionAppId, text: string, draftId?: string): Promise<void>;
   };
   system: {
     openExternal(url: string): Promise<void>;

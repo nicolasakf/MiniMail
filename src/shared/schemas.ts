@@ -290,6 +290,7 @@ export const mentionSearchRequestSchema = z.object({
 export const mentionQuoteRequestSchema = z.object({
   app: z.enum(MENTION_APP_IDS),
   text: z.string().max(MENTION_QUOTE_MAX, "That selection is too long to quote.").regex(/\S/, "Nothing to quote"),
+  draftId: z.string().min(1).max(2048).regex(/^[^\u0000-\u001f\u007f]+$/, "A draft id has no control characters").optional(),
 });
 
 /** Any subset of the saved choices; what is left out keeps its value. */

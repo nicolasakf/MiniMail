@@ -95,3 +95,13 @@ describe("Mention.quote", () => {
     expect(open).not.toHaveBeenCalled();
   });
 });
+
+describe("Mention.quote with a draft", () => {
+  it("puts the command that reads the draft before the quote", async () => {
+    const { service, open } = mention();
+    await service.quote("claude", "the passage", "0b5d7c1e-4f2a-4c1e-9d3b-1a2b3c4d5e6f");
+    expect(new URL(open.mock.calls[0]![0]).searchParams.get("q")).toBe(
+      "/minimail draft show '0b5d7c1e-4f2a-4c1e-9d3b-1a2b3c4d5e6f'\n\nHighlighted in this draft:\n> the passage\n\n",
+    );
+  });
+});

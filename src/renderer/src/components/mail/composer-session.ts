@@ -287,6 +287,29 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     await finish();
   }, [enter, finish, isChanged, leave, record, seed.serverMessageId, worthKeeping]);
 
+  /**
+   * Saves the draft now, so a coding agent can read it by its id, and takes what is here as the new starting point:
+   * a change the agent makes to the draft then shows in this composer, unless something was typed since. Resolves to
+   * the draft's id, or null when it could not be saved.
+   */
+  const keepNow = useCallback(async (): Promise<string | null> => {
+    if (finished.current || phaseRef.current !== "idle") return null;
+    const before = { opened: opened.current, seenAt: seenAt.current };
+    const saved = record();
+    opened.current = readFields();
+    seenAt.current = saved.savedAt;
+    try {
+      await withTimeout(saveDraft(saved), SAVE_TIMEOUT_MS, "Saving took too long.");
+    } catch (reason) {
+      opened.current = before.opened;
+      seenAt.current = before.seenAt;
+      setError(`Could not save the draft: ${messageOf(reason)}`);
+      noteShownError("Could not save the draft", messageOf(reason));
+      return null;
+    }
+    return saved.id;
+  }, [readFields, record]);
+
   /** Closes and forgets the draft. */
   const discard = useCallback(async () => {
     if (!enter("saving")) return;
@@ -422,6 +445,7 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     requestClose,
     discard,
     detach,
+    keepNow,
     addFiles,
     removeAttachment,
     hasContent: worthKeeping,

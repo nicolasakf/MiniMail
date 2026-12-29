@@ -107,7 +107,8 @@ conversation and in the reply you are writing there (`↵` / `⇧↵` or `⌘G` 
 closes), `⌘U` toggles the unread-only filter, `⌘⇧U` marks everything the list shows as read, `⌘,` opens Settings, `⌘Z`
 undoes the latest action, `⌘↵` sends, and `⌘L` opens the conversation in the coding agent used last. In a floating
 composer, such as a new message, `⌘F` finds words in what you are writing; in any composer, `⌘L` on highlighted text
-quotes it in that agent (the bubble over the selection has the same button, with the other agents next to it). Change
+quotes it in that agent, with your draft's id so the agent can read the rest (the bubble over the selection has the same
+button, with the other agents next to it). Change
 the shortcuts under **Settings, Shortcuts**; arrows, `Enter`, `Esc`, `Tab`, `Delete`, `⌘A`, `⌘Z`, `⌘G` and `⌘↵` are
 fixed.
 

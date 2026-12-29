@@ -236,6 +236,8 @@ interface ItemMenuState {
 
 interface ComposeState {
   seed: ComposeSeed;
+  /** The draft it was saved under while open, when its seed had none (quoting saves it). */
+  draftId?: string;
   /** Remounts the composer so each opening starts from a fresh seed. */
   id: number;
   /** Folded into the tray at the bottom right; its editor stays mounted. */
@@ -633,8 +635,11 @@ export function MailApp() {
   /** The composer written at the end of the conversation on screen, if any, and the saved drafts it stands for. */
   const inlineCompose = composes.find((item) => hostOf(item, shownSlotId) === "inline");
   const inlineDraftIds = useMemo(
-    () => new Set(inlineCompose?.seed.draftId ? [inlineCompose.seed.draftId] : []),
-    [inlineCompose?.seed.draftId],
+    () => {
+      const id = inlineCompose?.seed.draftId ?? inlineCompose?.draftId;
+      return new Set(id ? [id] : []);
+    },
+    [inlineCompose?.seed.draftId, inlineCompose?.draftId],
   );
   const popOutCompose = useCallback((id: number) => setComposes((previous) => popOut(previous, id)), []);
 
@@ -1898,7 +1903,7 @@ export function MailApp() {
       const open = () => {
         setComposes((previous) => {
           // A draft that is already open here comes back instead of opening twice.
-          const existing = seed?.draftId ? previous.find((item) => item.seed.draftId === seed.draftId) : undefined;
+          const existing = seed?.draftId ? previous.find((item) => (item.seed.draftId ?? item.draftId) === seed.draftId) : undefined;
           if (existing) return showExisting(previous, existing.id, slot);
           const id = Math.max(Date.now(), ...previous.map((item) => item.id + 1));
           return [
@@ -3628,6 +3633,9 @@ export function MailApp() {
           trayBusy={cliRequestsAside || composes.some((other) => other.minimized && other.id !== item.id)}
           onMinimizedChange={(minimized) => setComposeMinimized(item.id, minimized)}
           onClose={() => closeCompose(item.id)}
+          onDraftKept={(draftId) =>
+            setComposes((previous) => previous.map((other) => (other.id === item.id ? { ...other, draftId } : other)))
+          }
         />
       ))}
 

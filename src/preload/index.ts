@@ -241,7 +241,7 @@ const api: MiniMailApi = {
     apps: () => invoke(IPC.mentionApps),
     open: (app, messageIds) => invoke(IPC.mentionOpen, { app, messageIds }),
     search: (app, query) => invoke(IPC.mentionSearch, { app, query }),
-    quote: (app, text) => invoke(IPC.mentionQuote, { app, text }),
+    quote: (app, text, draftId) => invoke(IPC.mentionQuote, { app, text, draftId }),
   },
   system: {
     openExternal: (url) => invoke(IPC.openExternal, url),

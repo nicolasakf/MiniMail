@@ -464,8 +464,8 @@ export function registerIpc(options: {
   });
 
   handle(IPC.mentionQuote, (request: unknown) => {
-    const { app, text } = mentionQuoteRequestSchema.parse(request);
-    return mention.quote(app, text);
+    const { app, text, draftId } = mentionQuoteRequestSchema.parse(request);
+    return mention.quote(app, text, draftId);
   });
 
   handle(IPC.eventsList, () => journal.list());

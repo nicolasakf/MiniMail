@@ -43,10 +43,10 @@ export async function mentionSearch(query: string, app: MentionApp): Promise<voi
 }
 
 /** Opens the app with text highlighted in the composer quoted in its prompt. Shares the last-used app with Mention. */
-export async function mentionQuote(text: string, app: MentionApp): Promise<void> {
+export async function mentionQuote(text: string, app: MentionApp, draftId?: string): Promise<void> {
   if (!text.trim()) return;
   try {
-    await api.mention.quote(app.id, text);
+    await api.mention.quote(app.id, text, draftId);
   } catch (error) {
     toast.error(`Could not open ${mentionAppLabel(app.id)}`, { description: error instanceof Error ? error.message : String(error) });
     return;

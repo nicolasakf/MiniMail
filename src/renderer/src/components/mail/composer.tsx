@@ -9,6 +9,7 @@ import { matchesShortcut, shortcutOfPress } from "@shared/shortcuts";
 import type { Account } from "@shared/types";
 
 import { Button } from "@/components/ui/button";
+import { useCliCommandAllowed } from "@/hooks/use-cli";
 import { useCompletionSettings } from "@/hooks/use-completion-settings";
 import { useMention } from "@/hooks/use-mention";
 import { useIsMac } from "@/hooks/use-platform";
@@ -87,6 +88,8 @@ interface ComposerProps {
   onPopOut?: () => void;
   /** Set while this composer floats and the conversation it replies to is on screen: moves it to the end of that conversation. */
   onPopIn?: () => void;
+  /** Told the id the draft was saved under while the composer stays open, so it is not opened a second time. */
+  onDraftKept?: (draftId: string) => void;
 }
 
 /**
@@ -104,7 +107,7 @@ interface ComposerProps {
  * taking it out of the conversation (`onMinimizedChange`, `onPopOut`). Leaving the conversation does the same,
  * keeping the text, the caret, the attachments and the draft. Moving it never mounts it again.
  */
-export function Composer({ seed, accounts, onClose, detached, minimized, tray, trayBusy, onMinimizedChange, inline, onPopOut, onPopIn }: ComposerProps) {
+export function Composer({ seed, accounts, onClose, detached, minimized, tray, trayBusy, onMinimizedChange, inline, onPopOut, onPopIn, onDraftKept }: ComposerProps) {
   const inlined = Boolean(inline) && !detached && !minimized;
   const host = useComposerHost(inline?.slot ?? null);
   // Sending minimizes the composer into the tray so the user can keep working. If it fails the
@@ -300,7 +303,20 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
 
   // Highlighted text can be quoted in a coding agent, from the bubble over it or with "Open in last used app" (⌘L).
   const mention = useMention();
-  const quote = (text: string, app: MentionApp) => void mentionQuote(text, app);
+  // The draft's id goes with the quote, so the agent can read the whole message and what it answers. It is saved
+  // first, to be there when the agent asks for it.
+  const draftReadable = useCliCommandAllowed("draft show");
+  const quoteWithDraft = async (text: string, app: MentionApp) => {
+    let draftId: string | null = null;
+    if (draftReadable) {
+      draftId = await session.keepNow();
+      if (draftId) onDraftKept?.(draftId);
+    } else {
+      toast("Only the highlighted text was quoted", { description: "Turn on the CLI and its draft show command in Settings so the agent can read the draft." });
+    }
+    await mentionQuote(text, app, draftId ?? undefined);
+  };
+  const quote = (text: string, app: MentionApp) => void quoteWithDraft(text, app);
 
   const isMac = useIsMac();
   const shortcuts = useShortcuts();
