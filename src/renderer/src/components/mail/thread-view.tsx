@@ -37,6 +37,7 @@ import { api } from "@/lib/api";
 import { collectArtifacts, withAnswer, type ThreadAttachment, type ThreadInvitation } from "@/lib/artifacts";
 import { EMAIL_WIDTH_REM, useAppearance } from "@/lib/appearance";
 import { earlierMessages } from "@/lib/completion";
+import { listOutgoing, outgoingInThread, useOutgoing } from "@/lib/outgoing";
 import { buildReplySeed, newMessageSeed, withForwardFiles, type ComposeSeed } from "@/lib/compose";
 import { accountFor, contactLabel, formatFullDate, normalizeSubject } from "@/lib/format";
 import { isTypingTarget } from "@/lib/keyboard";
@@ -70,6 +71,7 @@ import { MessageBody } from "./message-body";
 import { FindBar } from "./find-bar";
 import { ForwardCard } from "./forward-card";
 import { FolderBadge } from "./folder-badge";
+import { OutgoingCard } from "./outgoing-card";
 import { SnoozeBar, SnoozeMenuButton, type SnoozeActions } from "./snooze-controls";
 import { MessageAttachmentList, MessageAttachments, ThreadCard } from "./thread-card";
 import { AccountMark } from "./account-mark";
@@ -748,14 +750,17 @@ export function ThreadView({
 
   useEffect(() => {
     let cancelled = false;
-    setLoaded(new Map());
+    // What has arrived stays on screen while the list of messages is read again.
+    setLoaded((known) => new Map([...known].filter(([id]) => mailMessages.some((message) => message.id === id))));
     setFinished(false);
     setError(null);
     setGone(new Set());
     setQuotesShown(new Set());
     // Open the newest message (from Drafts, the draft) and anything unread; keep the rest collapsed.
     const opened = initiallyExpanded(mailMessages, openedDraftId);
-    setExpanded(opened);
+    // A reply sent from here coming back as a message is not a new conversation: what was open stays open.
+    const replied = outgoingInThread(listOutgoing(), mailMessages).some(({ arrivedAs }) => arrivedAs !== null);
+    setExpanded((previous) => (replied ? new Set([...previous, ...opened]) : opened));
     // Older messages stay folded, unless one of them is to be open: that one must not be hidden.
     setShowEarlier(mailMessages.slice(0, -FOLD_KEEP).some((message) => opened.has(message.id)));
     // The "slow" notice counts from the last arrival, so it only shows while the server is stuck.
@@ -946,6 +951,30 @@ export function ThreadView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [idsKey, loaded],
   );
+
+  // Replies sent from here show at the end until their own message is on screen with its text.
+  const outgoing = useOutgoing();
+  const pending = useMemo(
+    () => outgoingInThread(outgoing, mailMessages).filter(
+      ({ arrivedAs }) => arrivedAs === null || (!loaded.has(arrivedAs) && !gone.has(arrivedAs) && !error),
+    ),
+    // idsKey stands for the message list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [outgoing, idsKey, loaded, gone, error],
+  );
+  const awaited = new Set(pending.flatMap(({ arrivedAs }) => arrivedAs ?? []));
+  const notListed = pending.filter(({ arrivedAs }) => arrivedAs === null).length;
+  // One sent while the conversation is on screen is brought into view, again once its text has its height.
+  const lastOutgoing = useRef<HTMLElement>(null);
+  const openedSince = useRef(Date.now());
+  const newestSend = pending.at(-1)?.reply.startedAt ?? 0;
+  useEffect(() => {
+    if (newestSend < openedSince.current) return;
+    const show = () => lastOutgoing.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    show();
+    const later = setTimeout(show, 250);
+    return () => clearTimeout(later);
+  }, [newestSend]);
 
   // Opening a conversation reads it, once per thread.
   useEffect(() => {
@@ -1272,7 +1301,7 @@ export function ThreadView({
               {normalizeSubject(thread.latest.subject)}
             </h1>
             <p className="mb-6 text-sm text-muted-foreground">
-              {mailMessages.length === 0 ? "Draft" : `${thread.count} ${thread.count === 1 ? "message" : "messages"}`}
+              {mailMessages.length === 0 ? "Draft" : `${thread.count + notListed} ${thread.count + notListed === 1 ? "message" : "messages"}`}
               {accounts.length > 1 && owner ? ` · ${accountLabel(owner)}` : ""}
             </p>
 
@@ -1297,7 +1326,7 @@ export function ThreadView({
                 </button>
               )}
               {mailMessages.map((summary, index) => {
-                if (index < foldedCount) return null;
+                if (index < foldedCount || awaited.has(summary.id)) return null;
                 // The header comes from the list, so it is there at once; the body and the cc line arrive with the download.
                 const message = loaded.get(summary.id);
                 const header = message ?? summary;
@@ -1380,8 +1409,17 @@ export function ThreadView({
                   </article>
                 );
               })}
+              {pending.map(({ reply }) => (
+                <OutgoingCard
+                  key={reply.id}
+                  ref={lastOutgoing}
+                  reply={reply}
+                  account={accountByAddress.get(reply.from.email.toLowerCase())}
+                  embedded={embedded}
+                />
+              ))}
               {/* A draft written for this conversation closes it, as the next thing to say. */}
-              {draftsHere.filter((draft) => !inlineDraftIds?.has(draft.id)).map((draft) => (
+              {draftsHere.filter((draft) => !inlineDraftIds?.has(draft.id) && !pending.some(({ reply }) => reply.id === draft.id)).map((draft) => (
                 <DraftCard
                   key={draft.id}
                   draft={draft}

@@ -11,6 +11,7 @@ import { useCompletionSettings } from "@/hooks/use-completion-settings";
 import { useDraftVersions } from "@/lib/drafts";
 import { api } from "@/lib/api";
 import { buildCompletionContext } from "@/lib/completion";
+import { dropUnsent } from "@/lib/outgoing";
 import { DEFAULT_COMPOSER_LAYOUT, panelSize, useComposerLayout, type ComposerLayout } from "@/lib/composer-layout";
 import type { ComposeSeed } from "@/lib/compose";
 import { cleanEditorHtml } from "@/lib/rich-compose";
@@ -92,6 +93,7 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     accounts,
     onClose,
     onSending: detached ? undefined : () => onMinimizedChange?.(true),
+    onReopen: () => onMinimizedChange?.(false),
     isBlankBody: () => defaultSignature.isBlank(),
     onSendFailed: (message) => {
       if (!minimized) return;
@@ -121,6 +123,11 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     if (!minimized) dismissFailToast();
   }, [minimized]);
   useEffect(() => dismissFailToast, []);
+  // A reply that did not go out is marked so in its conversation only while this composer is out of sight.
+  useEffect(() => {
+    if (!minimized) dropUnsent(session.draftId);
+  }, [minimized, session.draftId, session.sendStatus]);
+  useEffect(() => () => dropUnsent(session.draftId), [session.draftId]);
 
   const panel = useRef<HTMLElement>(null);
   const editor = useRef<Editor | null>(null);

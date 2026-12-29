@@ -639,6 +639,16 @@ pane), open the composer as one more card at the end of that conversation instea
   needs (the conversation scrolls, `scrollToCenter` puts it in the middle of the screen when it appears, or its top when it is taller than the screen, and measures again 250 and 600 ms later until the reader scrolls or types; the editor's autofocus never scrolls to the caret, which had moved the view to the bottom edge of the card) and never shows the resize
   handles or the move-to-the-left button.
 
+## A reply shows in its conversation as soon as it is sent
+
+`lib/outgoing.ts`, `components/mail/outgoing-card.tsx`. The composer's session adds a Reply or Reply all to an in-memory
+list when it goes out now (not a scheduled one, not a forward, which may start a conversation of its own), and the
+`ThreadView` that holds the replied-to message draws it after the last message: "Sending…", then nothing once the server
+accepted it, or "Not sent" / "Not confirmed" with Reopen. It stays until the sent message itself has arrived with its text
+(`outgoingInThread` recognizes it by sender, recipients, time and first words), so it is never on screen twice or not at
+all. A send made here tells the page to read the lists again (`publishSent` in `ipc.ts`). The list is per window: a reply
+sent from a composer in its own window shows in the main window only once the server has it.
+
 ## Earlier versions of drafts
 
 `shared/draft-versions.ts`, `main/draft-version-store.ts`, `DraftStore`, `lib/draft-versions.ts`, `components/mail/draft-versions.tsx`.
