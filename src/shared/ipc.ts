@@ -110,6 +110,7 @@ export const IPC = {
   mentionApps: "mention:apps",
   mentionOpen: "mention:open",
   mentionSearch: "mention:search",
+  mentionQuote: "mention:quote",
   openExternal: "system:open-external",
   scrollGesture: "system:scroll-gesture",
   eventsList: "events:list",

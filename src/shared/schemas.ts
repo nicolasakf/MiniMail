@@ -62,7 +62,7 @@ import {
   parseStringList,
   type LegacyPrefs,
 } from "./prefs";
-import { MENTION_APP_IDS, parseMentionApp } from "./mention";
+import { MENTION_APP_IDS, MENTION_QUOTE_MAX, parseMentionApp } from "./mention";
 import { parseShortcutOverrides } from "./shortcuts";
 import { parseUnsubscribedLists } from "./unsubscribe";
 
@@ -284,6 +284,12 @@ export const mentionRequestSchema = z.object({
 export const mentionSearchRequestSchema = z.object({
   app: z.enum(MENTION_APP_IDS),
   query: z.string().trim().min(1).regex(/^[^\u0000-\u001f\u007f]+$/, "A search has no control characters"),
+});
+
+/** What the page sends to quote highlighted composer text in a coding agent. */
+export const mentionQuoteRequestSchema = z.object({
+  app: z.enum(MENTION_APP_IDS),
+  text: z.string().max(MENTION_QUOTE_MAX, "That selection is too long to quote.").regex(/\S/, "Nothing to quote"),
 });
 
 /** Any subset of the saved choices; what is left out keeps its value. */

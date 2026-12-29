@@ -2046,6 +2046,9 @@ export function createDemoApi(): MiniMailApi {
       async search() {
         return undefined;
       },
+      async quote() {
+        return undefined;
+      },
     },
     system: {
       async openExternal(url) {

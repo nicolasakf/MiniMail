@@ -341,6 +341,11 @@ export interface MiniMailApi {
      * show matching conversations in MiniMail with `minimail view`.
      */
     search(app: MentionAppId, query: string): Promise<void>;
+    /**
+     * Opens the app with text the person highlighted in the composer, quoted in its prompt. Rejects, saying why,
+     * when the app is missing or the text is too long for a link.
+     */
+    quote(app: MentionAppId, text: string): Promise<void>;
   };
   system: {
     openExternal(url: string): Promise<void>;

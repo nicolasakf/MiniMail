@@ -692,6 +692,9 @@ body,
 /* Matches of the conversation's ⌘F; the message frames get the same look from lib/thread-find.ts. */
 ::highlight(find-match) { background-color: #fde68a; color: #1f2328; }
 ::highlight(find-current) { background-color: #fb923c; color: #1f2328; }
+/* The same for the composer's ⌘F. */
+::highlight(composer-find-match) { background-color: #fde68a; color: #1f2328; }
+::highlight(composer-find-current) { background-color: #fb923c; color: #1f2328; }
 
 .mail-format-docked { position: sticky; top: 0; z-index: 1; padding: .35rem .75rem; background: hsl(var(--background)); }
 .mail-format-bar {
@@ -699,7 +702,7 @@ body,
   display: flex;
   flex-wrap: wrap;
   width: max-content;
-  max-width: min(610px, calc(100vw - 48px));
+  max-width: min(690px, calc(100vw - 48px));
   align-items: center;
   gap: 2px;
   padding: .3rem;

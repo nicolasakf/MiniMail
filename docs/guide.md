@@ -105,7 +105,9 @@ trash, `S S` spam, `C` compose, `/` opens the menu of the selected item (also on
 commands), `⌘1`–`⌘4` switch between Dashboard, Inbox, Drafts and Sent, `⌘K` search, `⌘F` finds words in the open
 conversation (`↵` / `⇧↵` or `⌘G` / `⇧⌘G` step through the matches, `Esc` closes), `⌘U` toggles the unread-only
 filter, `⌘⇧U` marks everything the list shows as read, `⌘,` opens Settings, `⌘Z` undoes the latest action, `⌘↵`
-sends. Change them under **Settings, Shortcuts**; arrows, `Enter`, `Esc`, `Tab`, `Delete`, `⌘A`, `⌘Z`, `⌘G` and
+sends. `⌘L` opens the conversation in the coding agent used last. While you write, `⌘F` finds words in your message,
+and `⌘L` on highlighted text quotes it in that agent (the bubble over the selection has the same button, with the other
+agents next to it). Change them under **Settings, Shortcuts**; arrows, `Enter`, `Esc`, `Tab`, `Delete`, `⌘A`, `⌘Z`, `⌘G` and
 `⌘↵` are fixed.
 
 **Snooze.** Press `H`, or use the clock on a row, in the toolbar, in the right-click menu or on a selection, and pick a time:

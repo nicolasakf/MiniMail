@@ -64,6 +64,13 @@ so a new place for these commands must too.
 
 `main/mention.ts` (`Mention`), `shared/mention.ts` (the apps, the prompt, the links), `hooks/use-mention.ts`, `lib/mention.ts`.
 
+- **Quoting from the composer is the one place text goes into a prompt.** The bubble over a selection (and the docked
+  toolbar) starts with "Quote in <app>" and an arrow for the other apps (`QuoteTools` in `rich-editor.tsx`), and ⌘L with
+  text highlighted anywhere in the composer does the same as the face (`composer.tsx`). The prompt is that text as a
+  Markdown quote followed by an empty line (`mentionQuotePrompt`), with no `/minimail` command, so it needs no CLI. The
+  person picked exactly those words; every line is marked as quoted. It goes as it is (links included), is refused when
+  too long rather than cut, and the Log does not record the text. With nothing highlighted and the focus outside the
+  composer, ⌘L still opens the conversation.
 - **Nothing is typed into another app.** Each app opens with the prompt filled in through a link its own code reads:
   `claude://code/new?q=`, `codex://threads/new?prompt=` (the id stays `codex`, since it is saved in `UiPrefs.mentionApp`; the app is ChatGPT.app, which owns `codex://` and shows its Codex section; the id `cursor` is saved too, and that app is Cursor.app, which macOS now calls Grok Build) and
   `cursor://anysphere.cursor-deeplink/prompt?text=` and `antigravity://open?prompt=` (the new conversation box, after
@@ -140,7 +147,7 @@ Every shortcut the person can change is a command in `shared/shortcuts.ts` (Sett
 `event.key` to a letter of your own, and never write a hint by hand: match with `shortcutOfPress` /
 `matchesShortcut` and show `shortcutHint(shortcuts[id])` from `useShortcuts()`, so a changed shortcut shows everywhere.
 A new action with a shortcut is a new entry there (the Settings page picks it up). ⌘F is "Find in conversation" while a conversation is on screen (`ThreadView`) and the same search as ⌘K when only a list is
-(`findIsSearch` in `mail-app.tsx`); in the expanded Log it focuses the Log's own search (`log-popover.tsx`, which takes the key
+(`findIsSearch` in `mail-app.tsx`); with the focus in a composer it finds words in the message being written (`ComposerFind`; the composer takes the key first); in the expanded Log it focuses the Log's own search (`log-popover.tsx`, which takes the key
 first so nothing behind it reacts). Fixed keys (arrows, Enter, Esc, Tab,
 Delete, ⌘A, ⌘Z, ⌘G, ⌘↵) are listed by hand in `shortcuts-tab.tsx`. Only the changes from the defaults are saved
 (`UiPrefs.shortcuts`). Archive acts on one press; Trash and Spam ask for two (each of the three can be set either way).

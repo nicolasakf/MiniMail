@@ -73,3 +73,25 @@ describe("Mention.search", () => {
     expect(open).not.toHaveBeenCalled();
   });
 });
+
+describe("Mention.quote", () => {
+  it("opens the app with the highlighted text quoted, ready for the person's words after it", async () => {
+    const { service, open } = mention();
+    await service.quote("claude", "/first line\r\nsecond\u0007 & more\n\nlast\n");
+    const url = new URL(open.mock.calls[0]![0]);
+    expect(url.protocol).toBe("claude:");
+    expect(url.searchParams.get("q")).toBe("> /first line\n> second & more\n>\n> last\n\n");
+  });
+
+  it("refuses an app that is not installed, and opens nothing", async () => {
+    const { service, open } = mention();
+    await expect(service.quote("codex", "hello")).rejects.toThrow("ChatGPT is not installed");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("refuses a selection too long for the link instead of cutting it", async () => {
+    const { service, open } = mention();
+    await expect(service.quote("claude", "word ".repeat(3000))).rejects.toThrow("too long to quote in Claude");
+    expect(open).not.toHaveBeenCalled();
+  });
+});

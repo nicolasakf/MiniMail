@@ -4,15 +4,23 @@ import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/core";
 import { ALargeSmall, ArrowLeftToLine, ArrowRightToLine, Maximize2, Minimize2, Minus, PanelBottomOpen, Paperclip, PenLine, PictureInPicture2, Plus, SquareArrowOutUpRight, Trash2, X } from "lucide-react";
 
+import { MENTION_APP_CHOICES, type MentionApp } from "@shared/mention";
+import { matchesShortcut, shortcutOfPress } from "@shared/shortcuts";
 import type { Account } from "@shared/types";
 
 import { Button } from "@/components/ui/button";
 import { useCompletionSettings } from "@/hooks/use-completion-settings";
+import { useMention } from "@/hooks/use-mention";
+import { useIsMac } from "@/hooks/use-platform";
+import { useShortcuts } from "@/hooks/use-shortcuts";
 import { useDraftVersions } from "@/lib/drafts";
 import { api } from "@/lib/api";
 import { buildCompletionContext } from "@/lib/completion";
 import { DEFAULT_COMPOSER_LAYOUT, panelSize, useComposerLayout, type ComposerLayout } from "@/lib/composer-layout";
 import type { ComposeSeed } from "@/lib/compose";
+import type { DocMatch } from "@/lib/composer-find";
+import { selectedText } from "@/lib/editor-text";
+import { mentionQuote } from "@/lib/mention";
 import { cleanEditorHtml } from "@/lib/rich-compose";
 import type { SlashExtra } from "@/lib/slash-plugin";
 import { toast } from "@/lib/toast";
@@ -21,6 +29,7 @@ import { cn } from "@/lib/utils";
 import { DraftVersionsButton } from "./draft-versions";
 import { SignatureMenu, SignatureSheet, useSignatureLibrary, type SignatureDraft } from "./compose-library";
 import { ComposerFields } from "./composer-fields";
+import { ComposerFind } from "./composer-find";
 import { useComposerHost } from "./use-composer-host";
 import { ResizeHandles } from "./composer-resize";
 import { AttachmentList, DropOverlay, ErrorNotice, ForwardedOriginal, MinimizedPill, QuotedText, ScheduleNotice, SendButton } from "./composer-parts";
@@ -35,6 +44,25 @@ const TITLES: Record<ComposeSeed["mode"], string> = {
   replyAll: "Reply all",
   forward: "Forward",
 };
+
+/**
+ * The text highlighted in the composer: in a field, in the editor, or anywhere else in the panel. Empty when
+ * nothing is, or when the person is outside it.
+ */
+function highlightedIn(panel: HTMLElement, editor: Editor | null): string {
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+    return panel.contains(active) ? active.value.slice(active.selectionStart ?? 0, active.selectionEnd ?? 0) : "";
+  }
+  // The editor and the keys of its bubble share the editor's selection.
+  if (editor && active && (editor.view.dom.contains(active) || (panel.contains(active) && active.closest(".mail-format-bar")))) {
+    return selectedText(editor);
+  }
+  if (active !== document.body && !panel.contains(active)) return "";
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || !selection.anchorNode || !selection.focusNode) return "";
+  return panel.contains(selection.anchorNode) && panel.contains(selection.focusNode) ? selection.toString() : "";
+}
 
 interface ComposerProps {
   seed: ComposeSeed;
@@ -251,6 +279,55 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locked, signatures.loaded, signatures.busy, signatures.signatures]);
 
+  // ⌘F finds words in the message while the composer has the keyboard.
+  const [finding, setFinding] = useState(false);
+  const findInput = useRef<HTMLInputElement>(null);
+  const closeFind = (match: DocMatch | null) => {
+    setFinding(false);
+    const current = editor.current;
+    if (!current) return;
+    if (match) current.commands.setTextSelection(match.to);
+    current.commands.focus(null, { scrollIntoView: false });
+  };
+  // Minimized, or the draft was filled again (a new editor): the bar goes.
+  useEffect(() => setFinding(false), [minimized, session.loaded.revision]);
+
+  // Highlighted text can be quoted in a coding agent, from the bubble over it or with "Open in last used app" (⌘L).
+  const mention = useMention();
+  const quote = (text: string, app: MentionApp) => void mentionQuote(text, app);
+
+  const isMac = useIsMac();
+  const shortcuts = useShortcuts();
+  // Caught before the page's own shortcuts. Only what acts here is taken; the rest goes on as it was.
+  const composerShortcut = useEffectEvent((event: KeyboardEvent) => {
+    const press = shortcutOfPress(event, isMac);
+    const root = panel.current;
+    if (!press?.mod || !root || event.defaultPrevented) return;
+    if (matchesShortcut(shortcuts.openInApp, press)) {
+      const text = highlightedIn(root, editor.current);
+      if (!text.trim()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      if (mention.face) quote(text, mention.face);
+      else toast.error(`Install ${MENTION_APP_CHOICES} to use this.`);
+    } else if (matchesShortcut(shortcuts.find, press) && !signatureDraft && root.contains(document.activeElement)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!finding) setFinding(true);
+      else {
+        findInput.current?.focus();
+        findInput.current?.select();
+      }
+    }
+  });
+  useEffect(() => {
+    if (minimized) return;
+    const listener = (event: KeyboardEvent) => composerShortcut(event);
+    window.addEventListener("keydown", listener, true);
+    return () => window.removeEventListener("keydown", listener, true);
+  }, [minimized]);
+
   const setTime = (time: number | undefined) => {
     set.setSendAt(time);
     setPickingTime(false);
@@ -296,7 +373,8 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     if (event.defaultPrevented || event.isComposing || event.target !== document.body) return;
     if (event.key === "Escape") {
       event.preventDefault();
-      void session.requestClose();
+      if (finding) closeFind(null);
+      else void session.requestClose();
     } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void session.send();
@@ -350,7 +428,8 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
           if (event.defaultPrevented || event.nativeEvent.isComposing) return;
           if (event.key === "Escape") {
             event.preventDefault();
-            void session.requestClose();
+            if (finding) closeFind(null);
+            else void session.requestClose();
           } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             void session.send();
@@ -425,6 +504,14 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
         <div inert={locked || signatureDraft !== null} className="flex min-h-0 flex-1 flex-col">
           <ComposerFields session={session} accounts={accounts} focusTo={seed.to.length === 0} onTabToBody={() => editor.current?.commands.focus("start")} />
 
+          {/* Over the top of the text. In a conversation it stays in view while a long reply scrolls under it. */}
+          {finding && editor.current && (
+            <div className="sticky top-2 z-30 h-0">
+              <ComposerFind editor={editor.current} inputRef={findInput} onClose={closeFind}
+                className="absolute right-5 top-3" />
+            </div>
+          )}
+
           <div
             ref={scroll}
             data-no-fade=""
@@ -456,7 +543,8 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
               onError={setError}
               onChange={(html) => { session.bodyHtml.current = html; }}
               onSubmit={() => void session.send()}
-              onEscape={() => void session.requestClose()}
+              onEscape={() => (finding ? closeFind(null) : void session.requestClose())}
+              onQuote={quote}
               completion={completion}
               slashItems={slashItems}
             />

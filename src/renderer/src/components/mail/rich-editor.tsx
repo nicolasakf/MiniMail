@@ -5,15 +5,21 @@ import type { Editor } from "@tiptap/core";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import {
-  Check, ChevronDown, Droplet, Heading1, Highlighter, ImagePlus, IndentDecrease, IndentIncrease, Link2, Table2, X,
+  Check, ChevronDown, Droplet, Heading1, Highlighter, ImagePlus, IndentDecrease, IndentIncrease, Link2, Sparkles, Table2, X,
 } from "lucide-react";
 
+import { MENTION_APP_CHOICES, quoteInLabel, type MentionApp } from "@shared/mention";
+import { hintText, shortcutHint } from "@shared/shortcuts";
 import { MAX_ATTACHMENT_BYTES, MAX_DRAFT_ATTACHMENTS, MAX_INLINE_IMAGE_BYTES } from "@shared/types";
 
 import { ColorPickerBody } from "@/components/ui/color-picker";
 import { useGhostCompletion, type GhostCompletion } from "@/hooks/use-ghost-completion";
+import { useMention } from "@/hooks/use-mention";
+import { useIsMac } from "@/hooks/use-platform";
+import { useShortcuts } from "@/hooks/use-shortcuts";
 import { cssColorToHex, inkOn } from "@/lib/color";
 import { schemaExtensions } from "@/lib/editor-schema";
+import { selectedText } from "@/lib/editor-text";
 import { HIGHLIGHT_COLORS, TEXT_COLORS } from "@/lib/format-colors";
 import { acceptSuggestion, dismissSuggestion, GhostText } from "@/lib/ghost-text";
 import { base64Bytes, cleanEditorHtml, imageData, INLINE_IMAGE_TYPES, plainEditorHtml, webUrl } from "@/lib/rich-compose";
@@ -22,6 +28,7 @@ import { handleSlashKey, setSlashExtras, SlashMenuExtension, type SlashExtra } f
 import { cn } from "@/lib/utils";
 import { reportError } from "@/lib/events";
 
+import { AgentLogo } from "./agent-logos";
 import { applySlashFormat, FORMAT_ICONS, formatChain } from "./format-commands";
 import { SlashMenu } from "./slash-menu";
 
@@ -39,13 +46,16 @@ function placeholderShown(editor: Editor): boolean {
 const fonts = ["Arial", "Georgia", "Helvetica", "Times New Roman", "Verdana", "Courier New", "Trebuchet MS"];
 const sizes = [10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36];
 
-type Panel = "link" | "image" | "text color" | "highlight color" | "text style" | "font" | "size" | "table";
+type Panel = "quote" | "link" | "image" | "text color" | "highlight color" | "text style" | "font" | "size" | "table";
 
-function Tool({ label, pressed, disabled, expanded, onClick, children }: {
-  label: string; pressed?: boolean; disabled?: boolean; expanded?: boolean; onClick: () => void; children: ReactNode;
+/** Opens a coding agent with the highlighted text quoted in its prompt. */
+export type QuoteText = (text: string, app: MentionApp) => void;
+
+function Tool({ label, title = label, pressed, disabled, expanded, onClick, children }: {
+  label: string; title?: string; pressed?: boolean; disabled?: boolean; expanded?: boolean; onClick: () => void; children: ReactNode;
 }) {
   return (
-    <button type="button" title={label} aria-label={label} aria-pressed={pressed} aria-expanded={expanded}
+    <button type="button" title={title} aria-label={label} aria-pressed={pressed} aria-expanded={expanded}
       disabled={disabled} onMouseDown={(event) => event.preventDefault()} onClick={onClick}
       className="mail-format-tool">
       {children}
@@ -111,6 +121,51 @@ function indent(editor: Editor, direction: 1 | -1) {
   editor.commands.focus();
 }
 
+/**
+ * Quote the highlighted text in a coding agent: the face opens the app used last (as ⌘L does), the arrow lists
+ * the others. Shaped like the other keys of the bar, and first in it.
+ */
+function QuoteTools({ editor, selected, open, onToggle, onQuote }: {
+  editor: Editor; selected: boolean; open: boolean; onToggle: () => void; onQuote: QuoteText;
+}) {
+  const { apps, face } = useMention();
+  const shortcuts = useShortcuts();
+  const isMac = useIsMac();
+  const hint = shortcutHint(shortcuts.openInApp);
+  const label = face ? quoteInLabel(face.label) : "Quote in an AI app";
+  const quote = (app: MentionApp) => {
+    if (open) onToggle();
+    onQuote(selectedText(editor), app);
+  };
+  const usable = selected && face !== null;
+  return (
+    <>
+      <Tool label={label} disabled={!usable}
+        title={!face ? `Install ${MENTION_APP_CHOICES} to use this.` : hint ? `${label} (${hintText(hint, isMac)})` : label}
+        onClick={() => face && quote(face)}>
+        {face ? <AgentLogo app={face.id} className="size-[15px]" /> : <Sparkles />}
+      </Tool>
+      <div className="relative">
+        <Tool label="Choose an app to quote in" expanded={open} disabled={!usable} onClick={onToggle}><ChevronDown /></Tool>
+        {open && (
+          <div className="mail-format-panel" aria-label="Quote in">
+            {apps.map((app) => (
+              <ToolOption key={app.id} onClick={() => quote(app)}>
+                <span className="flex items-center gap-2 whitespace-nowrap">
+                  <AgentLogo app={app.id} className="size-4 shrink-0" />
+                  {quoteInLabel(app.label)}
+                  {app.id === face?.id && <Check className="ml-auto size-3.5 text-muted-foreground" />}
+                </span>
+              </ToolOption>
+            ))}
+          </div>
+        )}
+      </div>
+      <span aria-hidden className="groove-v mx-0.5 h-5" />
+    </>
+  );
+}
+
 async function insertImages(editor: Editor, files: File[], onError: (error: string) => void) {
   for (const file of files) {
     if (!INLINE_IMAGE_TYPES.some((type) => type === file.type) || file.size > MAX_INLINE_IMAGE_BYTES || !file.size) {
@@ -143,8 +198,10 @@ async function insertImages(editor: Editor, files: File[], onError: (error: stri
   }
 }
 
-function FormatTools({ editor, onError, panel, setPanel }: {
+function FormatTools({ editor, onError, panel, setPanel, onQuote }: {
   editor: Editor; onError: (error: string) => void; panel: Panel | null; setPanel: (panel: Panel | null) => void;
+  /** Left out where quoting does not apply (the signature editor). */
+  onQuote?: QuoteText;
 }) {
   const [url, setUrl] = useState("");
   const [label, setLabel] = useState("");
@@ -155,6 +212,7 @@ function FormatTools({ editor, onError, panel, setPanel }: {
   const state = useEditorState({
     editor,
     selector: ({ editor: e }) => ({
+      selected: !e.state.selection.empty,
       bold: e.isActive("bold"), italic: e.isActive("italic"), underline: e.isActive("underline"), strike: e.isActive("strike"),
       link: e.isActive("link"), bulletList: e.isActive("bulletList"), orderedList: e.isActive("orderedList"),
       quote: e.isActive("blockquote"), table: e.isActive("table"), heading: e.isActive("heading"),
@@ -247,6 +305,7 @@ function FormatTools({ editor, onError, panel, setPanel }: {
 
   return (
     <div className="mail-format-bar" role="toolbar" aria-label="Message formatting">
+      {onQuote && <QuoteTools editor={editor} selected={state.selected} open={panel === "quote"} onToggle={() => toggle("quote")} onQuote={onQuote} />}
       {format("bold", state.bold)}
       {format("italic", state.italic)}
       {format("underline", state.underline)}
@@ -326,7 +385,7 @@ function FormatTools({ editor, onError, panel, setPanel }: {
   );
 }
 
-export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, initialHtml, autoFocus, showToolbar, disabled, compact, onError, onChange, label = "Message", placeholder = "Write your message, or type / for commands…", toolbarHost, onSubmit, onEscape, completion, slashItems }: {
+export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, initialHtml, autoFocus, showToolbar, disabled, compact, onError, onChange, label = "Message", placeholder = "Write your message, or type / for commands…", toolbarHost, onSubmit, onEscape, completion, slashItems, onQuote }: {
   editorRef: React.RefObject<Editor | null>;
   overlayRef: React.RefObject<HTMLDivElement | null>;
   scrollRef: React.RefObject<HTMLDivElement | null>;
@@ -347,6 +406,8 @@ export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, init
   completion?: GhostCompletion;
   /** Rows the "/" menu offers after the formatting ones (the composer's Attach files and signatures). */
   slashItems?: readonly SlashExtra[];
+  /** Gives the toolbar its "Quote in …" keys, which hand over the highlighted text. */
+  onQuote?: QuoteText;
   /**
    * Where the toolbar goes when it is shown in place (not as a bubble over a selection). An
    * element puts it there; null waits for that element to exist; undefined docks it above the text.
@@ -467,8 +528,8 @@ export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, init
   return (
     <div className="min-w-0" data-editor-panel={panel || undefined}>
       {editor && docked && (toolbarHost === undefined
-        ? <div className="mail-format-docked"><FormatTools editor={editor} onError={onError} panel={panel} setPanel={setPanel} /></div>
-        : toolbarHost && createPortal(<FormatTools editor={editor} onError={onError} panel={panel} setPanel={setPanel} />, toolbarHost))}
+        ? <div className="mail-format-docked"><FormatTools editor={editor} onError={onError} panel={panel} setPanel={setPanel} onQuote={onQuote} /></div>
+        : toolbarHost && createPortal(<FormatTools editor={editor} onError={onError} panel={panel} setPanel={setPanel} onQuote={onQuote} />, toolbarHost))}
       <EditorContent editor={editor} />
       {editor && !disabled && (
         <SlashMenu editor={editor} containerRef={overlayRef}
@@ -480,7 +541,7 @@ export function RichEditor({ editorRef, overlayRef, scrollRef, initialText, init
           shouldShow={({ editor: e, state, element }) =>
             (e.isFocused || element.contains(document.activeElement)) &&
               (!state.selection.empty || e.isActive("link") || e.isActive("table") || panel !== null)}>
-          <FormatTools editor={editor} onError={onError} panel={panel} setPanel={setPanel} />
+          <FormatTools editor={editor} onError={onError} panel={panel} setPanel={setPanel} onQuote={onQuote} />
         </BubbleMenu>
       )}
     </div>

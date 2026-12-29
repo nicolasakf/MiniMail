@@ -52,6 +52,7 @@ import {
   legacyPrefsSchema,
   uiPrefsPatchSchema,
   cliSettingsSchema,
+  mentionQuoteRequestSchema,
   mentionRequestSchema,
   mentionSearchRequestSchema,
   pageReplySchema,
@@ -460,6 +461,11 @@ export function registerIpc(options: {
   handle(IPC.mentionSearch, (request: unknown) => {
     const { app, query } = mentionSearchRequestSchema.parse(request);
     return mention.search(app, query);
+  });
+
+  handle(IPC.mentionQuote, (request: unknown) => {
+    const { app, text } = mentionQuoteRequestSchema.parse(request);
+    return mention.quote(app, text);
   });
 
   handle(IPC.eventsList, () => journal.list());

@@ -80,14 +80,22 @@ function paintable(win: Window | null | undefined): Paintable | null {
   return candidate?.CSS?.highlights && candidate.Highlight ? (candidate as Paintable) : null;
 }
 
-/** Paints `matches` and the `current` one in the page that owns `win`; with none, clears it. */
-export function paint(win: Window | null | undefined, matches: readonly Range[], current: Range | null): void {
+/**
+ * Paints `matches` and the `current` one in the page that owns `win`; with none, clears it. `names` are the
+ * highlights painted: the composer's find has its own, styled in globals.css.
+ */
+export function paint(
+  win: Window | null | undefined,
+  matches: readonly Range[],
+  current: Range | null,
+  names: { match: string; current: string } = { match: MATCH_HIGHLIGHT, current: CURRENT_HIGHLIGHT },
+): void {
   const page = paintable(win);
   if (!page) return;
   const { highlights } = page.CSS;
   if (matches.length === 0) {
-    highlights.delete(MATCH_HIGHLIGHT);
-    highlights.delete(CURRENT_HIGHLIGHT);
+    highlights.delete(names.match);
+    highlights.delete(names.current);
     return;
   }
   const doc = win?.document;
@@ -97,9 +105,9 @@ export function paint(win: Window | null | undefined, matches: readonly Range[],
     style.textContent = FRAME_STYLE;
     doc.head.append(style);
   }
-  highlights.set(MATCH_HIGHLIGHT, new page.Highlight(...matches.filter((range) => range !== current)));
-  if (current) highlights.set(CURRENT_HIGHLIGHT, new page.Highlight(current));
-  else highlights.delete(CURRENT_HIGHLIGHT);
+  highlights.set(names.match, new page.Highlight(...matches.filter((range) => range !== current)));
+  if (current) highlights.set(names.current, new page.Highlight(current));
+  else highlights.delete(names.current);
 }
 
 /** The plain text of a message, for deciding which messages hold a word. */

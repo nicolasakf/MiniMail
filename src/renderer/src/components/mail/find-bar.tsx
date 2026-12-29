@@ -14,11 +14,13 @@ interface FindBarProps {
   index: number;
   onStep: (direction: 1 | -1) => void;
   onClose: () => void;
+  /** What the field is for, as its placeholder and name. */
+  label?: string;
   className?: string;
 }
 
-/** The small bar of a conversation's ⌘F: a field, "3 / 12", previous, next and close. */
-export function FindBar({ inputRef, query, onQueryChange, count, index, onStep, onClose, className }: FindBarProps) {
+/** The small bar of ⌘F, in a conversation and in the composer: a field, "3 / 12", previous, next and close. */
+export function FindBar({ inputRef, query, onQueryChange, count, index, onStep, onClose, label = "Find in conversation", className }: FindBarProps) {
   // Opening puts the cursor in the field with the last word selected, ready to be typed over.
   useEffect(() => {
     inputRef.current?.focus();
@@ -50,8 +52,8 @@ export function FindBar({ inputRef, query, onQueryChange, count, index, onStep, 
             onStep(event.shiftKey ? -1 : 1);
           }
         }}
-        placeholder="Find in conversation"
-        aria-label="Find in conversation"
+        placeholder={label}
+        aria-label={label}
         spellCheck={false}
         autoComplete="off"
         className="h-7 w-48 min-w-0 bg-transparent text-sm outline-none placeholder:text-muted-foreground"

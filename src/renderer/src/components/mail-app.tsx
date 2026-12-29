@@ -2586,7 +2586,14 @@ export function MailApp() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey) return;
-      if (activeComposer || dialogOpen) return;
+      if (dialogOpen) return;
+      // With a composer open the list's keys are off. "Open in last used app" (⌘L) still opens the conversation
+      // when the person is outside the composer; inside it, the composer quotes what is highlighted.
+      if (activeComposer) {
+        const press = shortcutOfPress(event, isMac);
+        const outside = !(event.target instanceof Element && event.target.closest("[data-composer]"));
+        if (!(press?.mod && outside && matchesShortcut(shortcuts.openInApp, press))) return;
+      }
 
       // The Dashboard's charts have no list shortcuts, only ⌘Z to take back the last action. The
       // mail behind a chart is an ordinary list and uses all of them.

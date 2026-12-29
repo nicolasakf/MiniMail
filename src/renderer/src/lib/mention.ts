@@ -41,3 +41,17 @@ export async function mentionSearch(query: string, app: MentionApp): Promise<voi
   savePref("mentionApp", app.id);
   recordAction("mention", `Searched mail with ${app.label}`, "", { context: trimmed });
 }
+
+/** Opens the app with text highlighted in the composer quoted in its prompt. Shares the last-used app with Mention. */
+export async function mentionQuote(text: string, app: MentionApp): Promise<void> {
+  if (!text.trim()) return;
+  try {
+    await api.mention.quote(app.id, text);
+  } catch (error) {
+    toast.error(`Could not open ${mentionAppLabel(app.id)}`, { description: error instanceof Error ? error.message : String(error) });
+    return;
+  }
+  savePref("mentionApp", app.id);
+  // The text is mail, so the Log says that a quote was made and not what it held.
+  recordAction("mention", `Quoted text in ${app.label}`);
+}

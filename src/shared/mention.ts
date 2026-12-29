@@ -2,7 +2,8 @@
  * "Mention to AI": opens a coding agent on this computer with a prompt that points at conversations, so the
  * person can add what they want done. The prompt is the shortest thing that works, `/minimail thread '<id>'` (the skill's slash command): it
  * holds ids only, never a subject, a sender or any text of the mail. The agent reads the conversation through the
- * CLI, which screens it (links, sign-in codes) and obeys what the person allowed.
+ * CLI, which screens it (links, sign-in codes) and obeys what the person allowed. The exception is quoting: text the
+ * person highlights in the composer goes into the prompt as a quote (`mentionQuotePrompt`).
  */
 
 export const MENTION_LABEL = "Mention to AI";
@@ -68,6 +69,33 @@ export function mentionPrompt(messageIds: readonly string[]): string {
 export function mentionSearchPrompt(query: string): string {
   const clean = query.trim().replace(/\s+/g, " ");
   return `/minimail Search my mail for: ${clean}. Show the matching conversations in MiniMail with \`minimail view\`.`;
+}
+
+/** What the quote button of the composer and its menu items say: "Quote in Claude". */
+export function quoteInLabel(appLabel: string): string {
+  return `Quote in ${appLabel}`;
+}
+
+/** Most characters of highlighted text a quote request may carry; the link's budget is what refuses first. */
+export const MENTION_QUOTE_MAX = 20_000;
+
+/**
+ * What is typed into the app when the person quotes text they highlighted in the composer: the text as a Markdown
+ * quote, then an empty line where they write what they want. The one place mail text goes into a prompt, because the
+ * person picked exactly it; every line is marked as quoted, so none reads as their own words or as a slash command.
+ */
+export function mentionQuotePrompt(text: string): string {
+  const lines = text
+    .replace(/\r\n?|[\u2028\u2029]/g, "\n")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
+    .replace(/^\s*\n|\s+$/g, "")
+    .split("\n");
+  return `${lines.map((line) => (line.trim() ? `> ${line}` : ">")).join("\n")}\n\n`;
+}
+
+/** Whether a quote fits in one link without being cut off by the receiving app. */
+export function mentionQuoteFits(text: string): boolean {
+  return encodeURIComponent(mentionQuotePrompt(text)).length <= MENTION_LINK_BUDGET;
 }
 
 /** The link that opens `app` with `prompt` typed in (it waits for the person; nothing is sent). */
