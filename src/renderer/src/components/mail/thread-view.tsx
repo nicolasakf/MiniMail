@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties, type ComponentProps, type ReactNode } from "react";
 
 import { ArrowLeft, Ban, BellOff, Check, ChevronDown, Forward, FolderInput, ListX, Loader2, MessagesSquare, Pencil, Reply, ReplyAll, ShieldBan, Split, User, Zap } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -43,6 +43,7 @@ import { isTypingTarget } from "@/lib/keyboard";
 import { useIsMac } from "@/hooks/use-platform";
 import { useShortcuts } from "@/hooks/use-shortcuts";
 import { useThreadFind } from "@/hooks/use-thread-find";
+import { composerEditor, onCloseFind } from "@/lib/composer-find";
 import { containsText } from "@shared/find-text";
 import { messageText } from "@/lib/thread-find";
 import { quotedText } from "@/lib/quoted-history";
@@ -129,6 +130,8 @@ interface ThreadViewProps {
   onSearch?: (contact: Contact) => void;
   /** True while the composer or a dialog is open, so R / E / F do not fire behind it. */
   shortcutsDisabled?: boolean;
+  /** True while a dialog is open. ⌘F otherwise stays on with a reply open here, and searches it too. */
+  findDisabled?: boolean;
   /**
    * Shown beside the list (split view) rather than in place of it: the toolbar sits under the
    * window's own toolbar instead of reserving room for the window controls.
@@ -692,6 +695,7 @@ export function ThreadView({
   onSearch,
   onGone,
   shortcutsDisabled = false,
+  findDisabled = false,
   embedded = false,
 }: ThreadViewProps) {
   /** The messages downloaded so far, by id: the newest arrives first, then each older one. */
@@ -741,6 +745,8 @@ export function ThreadView({
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const findInput = useRef<HTMLInputElement>(null);
+  /** Whether the bar was opened from the reply being written, where closing it goes back to. */
+  const foundFromReply = useRef(false);
 
   /** The messages that are on a mail server: a draft written here is shown as the draft row instead, never fetched. */
   const mailMessages = useMemo(() => thread.messages.filter((message) => !isLocalDraftId(message.id)), [thread.messages]);
@@ -883,10 +889,11 @@ export function ThreadView({
       for (const name of events) scroller.removeEventListener(name, stop);
     };
   }, [inlineComposeId]);
-  const { count: findCount, index: findIndex, step } = useThreadFind({
+  const { count: findCount, index: findIndex, step, replyMatch } = useThreadFind({
     open: findOpen,
     query: findQuery,
     listRef,
+    replyRef: slotRef,
     scrollRef,
     contentKey: `${loaded.size}:${[...expanded].join(",")}:${showEarlier}:${[...quotesShown].join(",")}`,
     onReveal: stopCentering,
@@ -901,12 +908,16 @@ export function ThreadView({
   const shortcuts = useShortcuts();
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (shortcutsDisabled) return;
+      // A reply written here is searched with the conversation, so ⌘F pressed in it, or beside it, arrives here.
+      if (findDisabled || (shortcutsDisabled && inlineComposeId === null)) return;
       const press = shortcutOfPress(event, isMac);
       if (!press) return;
       // Without ⌘ / Ctrl it is a character being typed when it goes into a field.
       if (matchesShortcut(shortcuts.find, press) && (press.mod || !isTypingTarget(event.target))) {
         event.preventDefault();
+        if (document.activeElement !== findInput.current) {
+          foundFromReply.current = Boolean(slotRef.current?.contains(document.activeElement));
+        }
         if (findOpen) {
           findInput.current?.focus();
           findInput.current?.select();
@@ -918,7 +929,7 @@ export function ThreadView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMac, shortcuts, shortcutsDisabled, findOpen, step]);
+  }, [isMac, shortcuts, shortcutsDisabled, findDisabled, inlineComposeId, findOpen, step]);
 
   // Looking for a word opens the messages that hold it, so there is something to find.
   useEffect(() => {
@@ -937,7 +948,20 @@ export function ThreadView({
   const closeFind = () => {
     setFindOpen(false);
     setFindQuery("");
+    // On a match in the reply, the cursor is put there; opened from the reply, the focus goes back to it.
+    const reply = composerEditor(slotRef.current);
+    if (!reply || !(replyMatch || foundFromReply.current)) return;
+    if (replyMatch) reply.commands.setTextSelection(replyMatch.to);
+    reply.commands.focus(null, { scrollIntoView: false });
   };
+
+  // Esc in the reply closes the bar before it closes the reply.
+  const closeFindFromReply = useEffectEvent(closeFind);
+  useEffect(() => {
+    const slot = slotRef.current;
+    if (!findOpen || !slot) return;
+    return onCloseFind(slot, () => closeFindFromReply());
+  }, [findOpen]);
 
   /** What has arrived, in conversation order (oldest first). */
   const details = useMemo(

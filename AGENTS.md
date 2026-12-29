@@ -147,7 +147,7 @@ Every shortcut the person can change is a command in `shared/shortcuts.ts` (Sett
 `event.key` to a letter of your own, and never write a hint by hand: match with `shortcutOfPress` /
 `matchesShortcut` and show `shortcutHint(shortcuts[id])` from `useShortcuts()`, so a changed shortcut shows everywhere.
 A new action with a shortcut is a new entry there (the Settings page picks it up). ⌘F is "Find in conversation" while a conversation is on screen (`ThreadView`) and the same search as ⌘K when only a list is
-(`findIsSearch` in `mail-app.tsx`); with the focus in a composer it finds words in the message being written (`ComposerFind`; the composer takes the key first); in the expanded Log it focuses the Log's own search (`log-popover.tsx`, which takes the key
+(`findIsSearch` in `mail-app.tsx`); a reply written in its conversation is searched by that same bar, after the messages (`use-thread-find.ts`; the bar then stays on although the composer is open, and Esc in the reply closes it first), while a floating composer with the focus finds words in its own message (`ComposerFind`; it takes the key first); in the expanded Log it focuses the Log's own search (`log-popover.tsx`, which takes the key
 first so nothing behind it reacts). Fixed keys (arrows, Enter, Esc, Tab,
 Delete, ⌘A, ⌘Z, ⌘G, ⌘↵) are listed by hand in `shortcuts-tab.tsx`. Only the changes from the defaults are saved
 (`UiPrefs.shortcuts`). Archive acts on one press; Trash and Spam ask for two (each of the three can be set either way).

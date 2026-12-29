@@ -1,3 +1,4 @@
+import type { Editor, TiptapEditorHTMLElement } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
 
 import { findOffsets, matchLength } from "@shared/find-text";
@@ -25,4 +26,40 @@ export function docMatches(doc: Node, query: string): DocMatch[] {
     return false;
   });
   return matches;
+}
+
+/** The painted range of a match, in the editor's page. */
+export function matchRange(editor: Editor, { from, to }: DocMatch): Range {
+  const start = editor.view.domAtPos(from, 1);
+  const end = editor.view.domAtPos(to, -1);
+  const range = document.createRange();
+  range.setStart(start.node, start.offset);
+  range.setEnd(end.node, end.offset);
+  return range;
+}
+
+/** The editor of the message being written under `root`, when a composer is drawn there. */
+export function composerEditor(root: Element | null): Editor | null {
+  const editor = root?.querySelector<TiptapEditorHTMLElement>("[data-composer] .mail-editor")?.editor;
+  return editor && !editor.isDestroyed ? editor : null;
+}
+
+const CLOSE_FIND = "mail:close-find";
+
+/**
+ * Asks the conversation a composer is written in to close its find bar, so Esc closes that before the composer.
+ * True when there was one to close.
+ */
+export function closedConversationFind(composer: Element | null): boolean {
+  return composer !== null && !composer.dispatchEvent(new CustomEvent(CLOSE_FIND, { bubbles: true, cancelable: true }));
+}
+
+/** The conversation's side of `closedConversationFind`, listening while its bar is open. */
+export function onCloseFind(root: Element, close: () => void): () => void {
+  const listener = (event: Event) => {
+    event.preventDefault();
+    close();
+  };
+  root.addEventListener(CLOSE_FIND, listener);
+  return () => root.removeEventListener(CLOSE_FIND, listener);
 }

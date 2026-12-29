@@ -18,7 +18,7 @@ import { api } from "@/lib/api";
 import { buildCompletionContext } from "@/lib/completion";
 import { DEFAULT_COMPOSER_LAYOUT, panelSize, useComposerLayout, type ComposerLayout } from "@/lib/composer-layout";
 import type { ComposeSeed } from "@/lib/compose";
-import type { DocMatch } from "@/lib/composer-find";
+import { closedConversationFind, type DocMatch } from "@/lib/composer-find";
 import { selectedText } from "@/lib/editor-text";
 import { mentionQuote } from "@/lib/mention";
 import { cleanEditorHtml } from "@/lib/rich-compose";
@@ -279,7 +279,8 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locked, signatures.loaded, signatures.busy, signatures.signatures]);
 
-  // ⌘F finds words in the message while the composer has the keyboard.
+  // ⌘F in a floating composer finds words in the message. In its conversation the composer leaves the key to the
+  // conversation's bar, which searches the reply with the messages.
   const [finding, setFinding] = useState(false);
   const findInput = useRef<HTMLInputElement>(null);
   const closeFind = (match: DocMatch | null) => {
@@ -289,8 +290,13 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     if (match) current.commands.setTextSelection(match.to);
     current.commands.focus(null, { scrollIntoView: false });
   };
-  // Minimized, or the draft was filled again (a new editor): the bar goes.
-  useEffect(() => setFinding(false), [minimized, session.loaded.revision]);
+  // Minimized, moved into its conversation, or filled again from the draft (a new editor): the bar goes.
+  useEffect(() => setFinding(false), [minimized, inlined, session.loaded.revision]);
+  // Esc closes an open find bar first, this one or the conversation's.
+  const escape = () => {
+    if (finding) closeFind(null);
+    else if (!closedConversationFind(panel.current)) void session.requestClose();
+  };
 
   // Highlighted text can be quoted in a coding agent, from the bubble over it or with "Open in last used app" (⌘L).
   const mention = useMention();
@@ -311,7 +317,7 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
       if (event.repeat) return;
       if (mention.face) quote(text, mention.face);
       else toast.error(`Install ${MENTION_APP_CHOICES} to use this.`);
-    } else if (matchesShortcut(shortcuts.find, press) && !signatureDraft && root.contains(document.activeElement)) {
+    } else if (matchesShortcut(shortcuts.find, press) && !inlined && !signatureDraft && root.contains(document.activeElement)) {
       event.preventDefault();
       event.stopPropagation();
       if (!finding) setFinding(true);
@@ -373,8 +379,7 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
     if (event.defaultPrevented || event.isComposing || event.target !== document.body) return;
     if (event.key === "Escape") {
       event.preventDefault();
-      if (finding) closeFind(null);
-      else void session.requestClose();
+      escape();
     } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void session.send();
@@ -428,8 +433,7 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
           if (event.defaultPrevented || event.nativeEvent.isComposing) return;
           if (event.key === "Escape") {
             event.preventDefault();
-            if (finding) closeFind(null);
-            else void session.requestClose();
+            escape();
           } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             void session.send();
@@ -504,9 +508,9 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
         <div inert={locked || signatureDraft !== null} className="flex min-h-0 flex-1 flex-col">
           <ComposerFields session={session} accounts={accounts} focusTo={seed.to.length === 0} onTabToBody={() => editor.current?.commands.focus("start")} />
 
-          {/* Over the top of the text. In a conversation it stays in view while a long reply scrolls under it. */}
-          {finding && editor.current && (
-            <div className="sticky top-2 z-30 h-0">
+          {/* Over the top of the text. */}
+          {finding && !inlined && editor.current && (
+            <div className="relative z-30 h-0">
               <ComposerFind editor={editor.current} inputRef={findInput} onClose={closeFind}
                 className="absolute right-5 top-3" />
             </div>
@@ -543,7 +547,7 @@ export function Composer({ seed, accounts, onClose, detached, minimized, tray, t
               onError={setError}
               onChange={(html) => { session.bodyHtml.current = html; }}
               onSubmit={() => void session.send()}
-              onEscape={() => (finding ? closeFind(null) : void session.requestClose())}
+              onEscape={escape}
               onQuote={quote}
               completion={completion}
               slashItems={slashItems}

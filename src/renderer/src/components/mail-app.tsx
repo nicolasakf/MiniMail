@@ -3265,6 +3265,7 @@ export function MailApp() {
           onSearch={searchFrom}
           onGone={(ids) => forgetGone(viewedThread ?? paneThread, ids)}
           shortcutsDisabled={activeComposer || dialogOpen}
+          findDisabled={dialogOpen}
         />
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 text-muted-foreground">
@@ -3368,6 +3369,7 @@ export function MailApp() {
             onSearch={searchFrom}
             onGone={(ids) => forgetGone(viewedThread ?? openThread, ids)}
             shortcutsDisabled={activeComposer || dialogOpen}
+            findDisabled={dialogOpen}
           />
         ) : drill ? (
           <>

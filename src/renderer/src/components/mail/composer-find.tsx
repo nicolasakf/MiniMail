@@ -6,22 +6,13 @@ import { stepIndex } from "@shared/find-text";
 import { shortcutOfPress } from "@shared/shortcuts";
 
 import { useIsMac } from "@/hooks/use-platform";
-import { docMatches, type DocMatch } from "@/lib/composer-find";
+import { docMatches, matchRange, type DocMatch } from "@/lib/composer-find";
 import { paint } from "@/lib/thread-find";
 
 import { FindBar } from "./find-bar";
 
 /** Highlight names of its own (globals.css): a conversation's find bar may be open behind the reply. */
 const HIGHLIGHTS = { match: "composer-find-match", current: "composer-find-current" };
-
-function domRange(editor: Editor, { from, to }: DocMatch): Range {
-  const start = editor.view.domAtPos(from, 1);
-  const end = editor.view.domAtPos(to, -1);
-  const range = document.createRange();
-  range.setStart(start.node, start.offset);
-  range.setEnd(end.node, end.offset);
-  return range;
-}
 
 /** Scrolls whatever scrolls the composer (its own text, or the conversation it is written in) to show `range`. */
 function reveal(range: Range): void {
@@ -37,7 +28,8 @@ function reveal(range: Range): void {
 }
 
 /**
- * ⌘F inside the composer: finds words in the message being written. The matches are painted with the CSS Custom
+ * ⌘F inside a floating composer: finds words in the message being written. (A reply written in its conversation is
+ * searched by the conversation's own bar, with the messages.) The matches are painted with the CSS Custom
  * Highlight API, so the text is not touched. `onClose` gets the current match, where the cursor is then put.
  */
 export function ComposerFind({ editor, inputRef, onClose, className }: {
@@ -65,7 +57,7 @@ export function ComposerFind({ editor, inputRef, onClose, className }: {
 
   useEffect(() => {
     if (editor.isDestroyed) return;
-    const ranges = matches.map((match) => domRange(editor, match));
+    const ranges = matches.map((match) => matchRange(editor, match));
     paint(window, ranges, ranges[current] ?? null, HIGHLIGHTS);
   }, [editor, matches, current]);
   useEffect(() => () => paint(window, [], null, HIGHLIGHTS), []);
@@ -73,7 +65,7 @@ export function ComposerFind({ editor, inputRef, onClose, className }: {
   // Only a new word or a step moves the view: typing in the message leaves it where the person is.
   const show = useEffectEvent(() => {
     const match = matches[current];
-    if (match && !editor.isDestroyed) reveal(domRange(editor, match));
+    if (match && !editor.isDestroyed) reveal(matchRange(editor, match));
   });
   const found = matches.length > 0;
   useEffect(() => show(), [query, current, found]);
