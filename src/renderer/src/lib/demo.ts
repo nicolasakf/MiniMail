@@ -1632,6 +1632,8 @@ export function createDemoApi(): MiniMailApi {
         if (!account) throw new Error("Pick an account to send from.");
         const nativeId = `sent-${Date.now()}`;
         const repliedTo = draft.inReplyTo && draft.inReplyTo.mode !== "forward" ? draft.inReplyTo.messageId : null;
+        // A reply joins the conversation it answers, as on a real server.
+        const original = repliedTo ? messages.find((message) => message.messageId === repliedTo) : undefined;
         messages = [
           ...messages.map((message) =>
             repliedTo && message.messageId === repliedTo ? { ...message, answered: true } : message,
@@ -1640,7 +1642,7 @@ export function createDemoApi(): MiniMailApi {
             id: makeMessageId({ accountId: account.id, folder: "sent", nativeId }),
             accountId: account.id,
             folder: "sent",
-            threadId: nativeId,
+            threadId: original?.threadId ?? nativeId,
             from: { name: account.displayName, email: account.email },
             to: draft.to,
             subject: draft.subject,
@@ -1664,6 +1666,7 @@ export function createDemoApi(): MiniMailApi {
             attachments: [],
           },
         ];
+        listeners.forEach((listener) => listener());
       },
       async contacts() {
         await wait(60);

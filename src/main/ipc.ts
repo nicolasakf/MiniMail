@@ -105,6 +105,9 @@ function assertTrustedSender(event: IpcMainInvokeEvent, rendererUrl: string | un
 /** Wires every renderer request to the mail service, validating inputs with zod. */
 const senderEmail = z.string().email().max(320);
 
+/** How long after a send the lists are read once more. */
+const SENT_RECHECK_MS = 6_000;
+
 export function registerIpc(options: {
   service: MailService;
   attachmentFiles: AttachmentFiles;
@@ -203,7 +206,7 @@ export function registerIpc(options: {
   handle(IPC.mailSend, (draft: unknown, source: unknown) => {
     const mail = draftSchema.parse(draft);
     const from = draftSource.parse(source);
-    if (!from) return service.send(mail);
+    if (!from) return service.send(mail).then(publishSent);
     return drafts.duringDelivery(from.id, from.serverMessageId, async () => {
       const revision = drafts.list().find(({ id }) => id === from.id)?.savedAt;
       await service.send(mail);
@@ -216,6 +219,7 @@ export function registerIpc(options: {
         }
       }
       await service.removeServerDraft(from.serverMessageId, "sent");
+      publishSent();
     });
   });
   handle(IPC.deliveryList, () => delivery.list());
@@ -381,6 +385,17 @@ export function registerIpc(options: {
   handle(IPC.draftsList, () => drafts.list());
   const publishDrafts = () => {
     for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IPC.draftsChanged);
+  };
+  /**
+   * Has the lists read again, so a sent message shows in its conversation without waiting for the next
+   * check. Outlook files it a moment after accepting it, so they are read a second time.
+   */
+  const publishSent = () => {
+    const publish = () => {
+      for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IPC.mailChanged);
+    };
+    publish();
+    setTimeout(publish, SENT_RECHECK_MS);
   };
   const draftVersion = z.string().nullable().optional();
   handle(IPC.draftsSave, (draft: unknown, expected: unknown, by: unknown) => {

@@ -34,6 +34,7 @@ import { restoreChosenVersion } from "./draft-versions";
 import { plainBody, prepareRichBody } from "@/lib/rich-compose";
 import { withTimeout } from "@/lib/timeout";
 import { noteShownError } from "@/lib/events";
+import { settleOutgoing, startOutgoing } from "@/lib/outgoing";
 
 /**
  * What the composer is busy with. Only one thing happens at a time: every action starts by
@@ -78,6 +79,8 @@ interface SessionOptions {
   onSending?: () => void;
   /** An immediate send that started with `onSending` failed; the message is what the composer shows. */
   onSendFailed?: (message: string) => void;
+  /** Brings this composer back on screen, for a reply that did not go out. */
+  onReopen?: () => void;
   /** Whether the body holds only what the composer put there itself (the default signature). */
   isBlankBody?: () => boolean;
 }
@@ -86,7 +89,7 @@ interface SessionOptions {
  * Everything the composer holds and does, apart from how it looks: the fields, the draft that
  * Esc keeps, sending (now or later), moving into its own window, and closing.
  */
-export function useComposerSession({ seed, accounts, onClose, onSending, onSendFailed, isBlankBody }: SessionOptions) {
+export function useComposerSession({ seed, accounts, onClose, onSending, onSendFailed, onReopen, isBlankBody }: SessionOptions) {
   const [accountId, setAccountId] = useState(seed.accountId || accounts[0]?.id || "");
   const [to, setTo] = useState<Contact[]>(seed.to);
   const [cc, setCc] = useState<Contact[]>(seed.cc);
@@ -106,9 +109,9 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
   /** The error of the last send that failed; while the composer still shows it, the minimized pill is red. */
   const [failedSend, setFailedSend] = useState<string | null>(null);
   // Read when a send ends, long after the render that started it.
-  const hooks = useRef({ onSending, onSendFailed, isBlankBody });
+  const hooks = useRef({ onSending, onSendFailed, onReopen, isBlankBody });
   useLayoutEffect(() => {
-    hooks.current = { onSending, onSendFailed, isBlankBody };
+    hooks.current = { onSending, onSendFailed, onReopen, isBlankBody };
   });
 
   /** What the editor was last filled with; `revision` goes up to fill it again, when the draft was replaced. */
@@ -350,6 +353,18 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     // An immediate send goes out while the user keeps working; a scheduled one is only queued here, which is quick.
     const goesOutNow = !fields.sendAt;
     if (goesOutNow) hooks.current.onSending?.();
+    // A reply takes its place in the conversation at once; it is told below how the sending went.
+    const account = accounts.find((candidate) => candidate.id === draft.accountId);
+    if (goesOutNow && account && draft.inReplyTo && draft.inReplyTo.mode !== "forward") {
+      startOutgoing({
+        id: draftId.current,
+        repliesTo: draft.inReplyTo.nativeId,
+        from: { name: account.displayName, email: account.email },
+        draft,
+        written: readBodyText(),
+        reopen: hooks.current.onReopen,
+      });
+    }
     try {
       if (fields.sendAt) {
         // The scheduled copy lives here, so the server's draft goes; cancelling brings back a local draft.
@@ -358,6 +373,7 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
         if (api.system.demo) await removeServerDraft(seed.serverMessageId, "discarded");
       } else {
         await withTimeout(api.mail.send(draft, { id: draftId.current, serverMessageId: seed.serverMessageId }), SEND_TIMEOUT_MS, SLOW_SEND);
+        settleOutgoing(draftId.current, "sent");
         toast.success("Message sent");
         if (api.system.demo) {
           await deleteDraft(draftId.current);
@@ -369,6 +385,7 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
       setError(message);
       noteShownError("The composer hit an error", message);
       if (goesOutNow) {
+        settleOutgoing(draftId.current, message === SLOW_SEND ? "unconfirmed" : "failed", message);
         setFailedSend(message);
         hooks.current.onSendFailed?.(message);
       }
@@ -377,7 +394,7 @@ export function useComposerSession({ seed, accounts, onClose, onSending, onSendF
     }
     finished.current = true;
     await finish();
-  }, [enter, finish, leave, readBodyText, readFields, record, seed.inReplyTo, seed.serverMessageId]);
+  }, [accounts, enter, finish, leave, readBodyText, readFields, record, seed.inReplyTo, seed.serverMessageId]);
 
   /** Moves the message into a window of its own; the draft continues there. */
   const detach = useCallback(async () => {
