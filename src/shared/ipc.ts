@@ -112,6 +112,11 @@ export const IPC = {
   mentionSearch: "mention:search",
   mentionQuote: "mention:quote",
   openExternal: "system:open-external",
+  defaultMailGet: "default-mail:get",
+  defaultMailSet: "default-mail:set",
+  defaultMailTake: "default-mail:take",
+  /** One-way, to the page: a `mailto:` link is waiting to be taken. */
+  defaultMailRequested: "default-mail:requested",
   scrollGesture: "system:scroll-gesture",
   eventsList: "events:list",
   eventsMarkDone: "events:markDone",

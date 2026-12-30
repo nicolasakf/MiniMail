@@ -66,8 +66,10 @@ import { useIsMac } from "@/hooks/use-platform";
 import { useShortcuts } from "@/hooks/use-shortcuts";
 import { SettingsDialog, type SettingsTab } from "@/components/settings/settings-dialog";
 import { CliConfirmDialog } from "@/components/mail/cli-confirm-dialog";
+import { DefaultMailDialog, useDefaultMailOffer } from "@/components/mail/default-mail-dialog";
 import { OnboardingDialog } from "@/components/mail/onboarding-dialog";
 import { useOnboarding } from "@/hooks/use-onboarding";
+import { useMailLinks } from "@/hooks/use-mail-links";
 import { useHistoryNotice } from "@/hooks/use-history-notice";
 import { ConfirmPopover } from "@/components/ui/confirm-popover";
 import { Button } from "@/components/ui/button";
@@ -85,7 +87,7 @@ import { unsubscribeForCli } from "@/lib/cli-unsubscribe";
 import { SHOWN_FOLDERS, searchLookupsFor, useMailbox } from "@/hooks/use-mailbox";
 import { api } from "@/lib/api";
 import { effectiveCategoryLayout, setAppearance, useAppearance } from "@/lib/appearance";
-import { newMessageSeed, type ComposeSeed } from "@/lib/compose";
+import { mailLinkSeed, newMessageSeed, type ComposeSeed } from "@/lib/compose";
 import { signedBody } from "@/lib/signatures";
 import { draftText } from "@/lib/editor-html";
 import { conversationRequest, hostOf, minimizeOthers, popIn, popOut, popOutAway, repliesIn, setMinimized, showExisting, type ComposeOptions } from "@/lib/composer-host";
@@ -725,9 +727,11 @@ export function MailApp() {
   /** The first-run setup guide. While it is up, the keys belong to it, as they do for Settings. */
   const onboarding = useOnboarding(accountsLoaded, accounts.length);
   const onboardingOpen = onboarding.open;
+  /** Offered when the setup guide is finished or skipped. */
+  const defaultMailOffer = useDefaultMailOffer();
   // A request from the CLI waiting on screen is a dialog too: Enter on its buttons must not also open mail behind it.
   const cliDialogOpen = useCliDialogOpen();
-  const dialogOpen = settingsDialog.open || onboardingOpen || cliDialogOpen;
+  const dialogOpen = settingsDialog.open || onboardingOpen || defaultMailOffer.open || cliDialogOpen;
   useHistoryNotice(accounts, accountsLoaded, dialogOpen);
 
   // Section boundaries (Today / Yesterday / This Week) are recomputed whenever the data or the day changes.
@@ -1922,6 +1926,21 @@ export function MailApp() {
     },
     [accounts, scope, selectedThread],
   );
+
+  // An email link clicked in another app. It comes from the account on screen, like a new message.
+  const settingsUnsaved = useRef<(() => boolean) | null>(null);
+  useMailLinks({
+    ready: accountsLoaded && accounts.length > 0 && !onboardingOpen && !defaultMailOffer.open,
+    noAccount: accountsLoaded && accounts.length === 0 && !onboardingOpen,
+    open: (link) => {
+      // Settings would cover the message: it closes, unless something there is half written.
+      if (settingsDialog.open) {
+        if (settingsUnsaved.current?.()) toast("The new message is open behind Settings.");
+        else setSettingsDialog((previous) => ({ ...previous, open: false }));
+      }
+      startCompose(mailLinkSeed(scope !== "all" ? scope : (selectedThread?.accountId ?? accounts[0]!.id), link));
+    },
+  });
 
   /** The server draft being fetched, so a second click while it loads does not open it twice. */
   const openingDraft = useRef<string | null>(null);
@@ -3649,6 +3668,7 @@ export function MailApp() {
         ai={ai}
         onAccountsChanged={() => void reloadAccounts()}
         onCategoryState={setCategoryState}
+        unsavedRef={settingsUnsaved}
       />
 
       <OnboardingDialog
@@ -3658,8 +3678,12 @@ export function MailApp() {
         ai={ai}
         onAccountsChanged={() => void reloadAccounts()}
         onCategoryState={setCategoryState}
-        onFinish={onboarding.finish}
+        onFinish={() => {
+          onboarding.finish();
+          defaultMailOffer.offer();
+        }}
       />
+      <DefaultMailDialog open={defaultMailOffer.open} onClose={defaultMailOffer.close} />
 
       {/* Asks before the CLI does something that cannot be taken back. */}
       <CliConfirmDialog

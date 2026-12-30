@@ -243,6 +243,16 @@ const api: MiniMailApi = {
     search: (app, query) => invoke(IPC.mentionSearch, { app, query }),
     quote: (app, text, draftId) => invoke(IPC.mentionQuote, { app, text, draftId }),
   },
+  defaultMail: {
+    get: () => invoke(IPC.defaultMailGet),
+    set: (isDefault) => invoke(IPC.defaultMailSet, isDefault),
+    takeLinks: () => invoke(IPC.defaultMailTake),
+    onLink: (listener) => {
+      const handler = () => listener();
+      ipcRenderer.on(IPC.defaultMailRequested, handler);
+      return () => ipcRenderer.removeListener(IPC.defaultMailRequested, handler);
+    },
+  },
   system: {
     openExternal: (url) => invoke(IPC.openExternal, url),
     onScrollGesture: (listener) => {

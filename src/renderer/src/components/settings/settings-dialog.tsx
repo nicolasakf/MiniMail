@@ -14,6 +14,7 @@ import { AdvancedTab } from "./advanced-tab";
 import { AiFeaturesTab } from "./ai-features-tab";
 import { CliTab } from "./cli-tab";
 import { AppearanceTab } from "./appearance-tab";
+import { DefaultMailField } from "./default-mail-field";
 import { NotificationsTab } from "./notifications-tab";
 import { SendersTab } from "./senders-tab";
 import { ShortcutsTab } from "./shortcuts-tab";
@@ -47,6 +48,8 @@ interface SettingsDialogProps {
   ai: AiStatus | null;
   onAccountsChanged: () => void;
   onCategoryState: (state: CategoryState) => void;
+  /** Filled with whether something is being written that closing the dialog would lose. */
+  unsavedRef: React.RefObject<(() => boolean) | null>;
 }
 
 function NavButton({
@@ -96,21 +99,31 @@ export function SettingsDialog({
   ai,
   onAccountsChanged,
   onCategoryState,
+  unsavedRef,
 }: SettingsDialogProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   /** Pages already opened stay mounted (hidden), so unsaved category edits survive a look at another page. */
   const [visited, setVisited] = useState<ReadonlySet<SettingsTab>>(() => new Set([initialTab]));
   const renaming = useRef(false);
   const signatureEscape = useRef<(() => void) | null>(null);
+  const unsavedCategories = useRef(false);
+
+  useEffect(() => {
+    unsavedRef.current = () => open && (renaming.current || signatureEscape.current !== null || unsavedCategories.current);
+  }, [open, unsavedRef]);
 
   useEffect(() => {
     if (!open) return;
+    unsavedCategories.current = false;
     setTab(initialTab);
     setVisited(new Set([initialTab]));
   }, [open, initialTab]);
 
   const setRenaming = useCallback((value: boolean) => {
     renaming.current = value;
+  }, []);
+  const setCategoriesDirty = useCallback((dirty: boolean) => {
+    unsavedCategories.current = dirty;
   }, []);
 
   const show = (next: SettingsTab) => {
@@ -170,15 +183,20 @@ export function SettingsDialog({
             {page("appearance", <AppearanceTab />)}
             {page(
               "accounts",
-              <AccountsPanel
-                startAdding={startAdding}
-                accounts={accounts}
-                onChanged={onAccountsChanged}
-                onRenamingChange={setRenaming}
-              />,
+              <div className="flex max-w-2xl flex-col gap-6">
+                <AccountsPanel
+                  startAdding={startAdding}
+                  accounts={accounts}
+                  onChanged={onAccountsChanged}
+                  onRenamingChange={setRenaming}
+                />
+                <div className="edge-t pt-3">
+                  <DefaultMailField />
+                </div>
+              </div>,
             )}
             {page("signatures", <SignaturesTab accounts={accounts} escapeRef={signatureEscape} />)}
-            {page("categories", <CategoriesPanel categories={categories} ai={ai} onState={onCategoryState} />)}
+            {page("categories", <CategoriesPanel categories={categories} ai={ai} onState={onCategoryState} onDirtyChange={setCategoriesDirty} />)}
             {page("ai-features", <AiFeaturesTab ai={ai} onState={onCategoryState} />)}
             {page("senders", <SendersTab accounts={accounts} />)}
             {page("notifications", <NotificationsTab accounts={accounts} categories={categories} onOpenSenders={() => show("senders")} />)}

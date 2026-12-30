@@ -1,4 +1,5 @@
 import type { CompletionMessage } from "@shared/completion";
+import type { MailLink } from "@shared/mailto";
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_DRAFT_ATTACHMENTS,
@@ -87,6 +88,16 @@ function uniqueOthers(contacts: Contact[], own: ReadonlySet<string>): Contact[] 
 /** Starts an empty message from the given account. */
 export function newMessageSeed(accountId: string): ComposeSeed {
   return { mode: "new", accountId, to: [], cc: [], subject: "", body: "" };
+}
+
+/** The composer contents a `mailto:` link from another app asks for. */
+export function mailLinkSeed(accountId: string, link: MailLink): ComposeSeed {
+  const { pendingText, ...fields } = link;
+  return {
+    ...newMessageSeed(accountId),
+    ...fields,
+    ...(Object.values(pendingText).some(Boolean) ? { pendingText } : {}),
+  };
 }
 
 /**
