@@ -1,5 +1,5 @@
 /**
- * MiniMail as the default mail app: asking the system for it, and holding the `mailto:` links other
+ * MiniMail as the default mail app: asking the system for it or giving it back, and holding the `mailto:` links other
  * apps hand over until the page can open a composer for each.
  */
 
@@ -10,6 +10,8 @@ export interface ProtocolApp {
   isPackaged: boolean;
   isDefaultProtocolClient(protocol: string): boolean;
   setAsDefaultProtocolClient(protocol: string): boolean;
+  removeAsDefaultProtocolClient(protocol: string): boolean;
+  getApplicationNameForProtocol(url: string): string;
 }
 
 /** Links waiting for the page; a page that fires many at once does not open that many composers. */
@@ -29,16 +31,22 @@ export class DefaultMail {
    */
   state(): DefaultMailState {
     const available = this.platform === "darwin" && this.app.isPackaged;
-    return { available, isDefault: available && this.app.isDefaultProtocolClient("mailto") };
+    return {
+      available,
+      isDefault: available && this.app.isDefaultProtocolClient("mailto"),
+      appName: this.app.getApplicationNameForProtocol("mailto://").replace(/\.app$/i, ""),
+    };
   }
 
   /**
+   * Turning it off hands the links to another mail app, the first one macOS lists; with none, to no app.
    * macOS may ask the person to confirm before it changes anything, and answers this call without
-   * waiting for them, so the state returned here can still say "not default".
+   * waiting for them, so the state returned here can still be the old one.
    */
-  makeDefault(): DefaultMailState {
+  set(isDefault: boolean): DefaultMailState {
     if (!this.state().available) throw new Error("Only the installed app can be the default mail app.");
-    if (!this.app.setAsDefaultProtocolClient("mailto")) throw new Error("macOS did not set MiniMail as the default mail app.");
+    const changed = isDefault ? this.app.setAsDefaultProtocolClient("mailto") : this.app.removeAsDefaultProtocolClient("mailto");
+    if (!changed) throw new Error("macOS did not change the default mail app.");
     return this.state();
   }
 

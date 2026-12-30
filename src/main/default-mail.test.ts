@@ -11,25 +11,31 @@ function fakeApp(options: { packaged?: boolean; accepts?: boolean } = {}) {
       registered = options.accepts ?? true;
       return registered;
     },
+    removeAsDefaultProtocolClient: () => {
+      registered = false;
+      return true;
+    },
+    getApplicationNameForProtocol: () => (registered ? "MiniMail.app" : "Mail.app"),
   };
   return app;
 }
 
 describe("DefaultMail", () => {
-  it("asks macOS and reports the new state", () => {
+  it("asks macOS both ways and reports which app opens email links", () => {
     const mail = new DefaultMail(fakeApp(), "darwin");
-    expect(mail.state()).toEqual({ available: true, isDefault: false });
-    expect(mail.makeDefault()).toEqual({ available: true, isDefault: true });
+    expect(mail.state()).toEqual({ available: true, isDefault: false, appName: "Mail" });
+    expect(mail.set(true)).toEqual({ available: true, isDefault: true, appName: "MiniMail" });
+    expect(mail.set(false)).toEqual({ available: true, isDefault: false, appName: "Mail" });
   });
 
   it("is not offered in a development run, which would register Electron", () => {
     const mail = new DefaultMail(fakeApp({ packaged: false }), "darwin");
-    expect(mail.state()).toEqual({ available: false, isDefault: false });
-    expect(() => mail.makeDefault()).toThrow("Only the installed app");
+    expect(mail.state()).toMatchObject({ available: false, isDefault: false });
+    expect(() => mail.set(true)).toThrow("Only the installed app");
   });
 
   it("says so when macOS refuses", () => {
-    expect(() => new DefaultMail(fakeApp({ accepts: false }), "darwin").makeDefault()).toThrow("did not set");
+    expect(() => new DefaultMail(fakeApp({ accepts: false }), "darwin").set(true)).toThrow("did not change");
   });
 
   it("holds links until they are taken, once, and only the newest ten", () => {

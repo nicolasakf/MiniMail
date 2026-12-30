@@ -24,6 +24,8 @@ export interface DefaultMailState {
   /** Only the installed app can be chosen: a development run would register Electron instead. */
   available: boolean;
   isDefault: boolean;
+  /** The app that opens them now, by the name macOS shows; empty when none does. */
+  appName: string;
 }
 
 const MAX_RECIPIENTS = 500;

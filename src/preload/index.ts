@@ -245,7 +245,7 @@ const api: MiniMailApi = {
   },
   defaultMail: {
     get: () => invoke(IPC.defaultMailGet),
-    set: () => invoke(IPC.defaultMailSet),
+    set: (isDefault) => invoke(IPC.defaultMailSet, isDefault),
     takeLinks: () => invoke(IPC.defaultMailTake),
     onLink: (listener) => {
       const handler = () => listener();

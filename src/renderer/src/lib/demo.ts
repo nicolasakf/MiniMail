@@ -2059,11 +2059,11 @@ export function createDemoApi(): MiniMailApi {
     },
     defaultMail: {
       async get() {
-        return { available: true, isDefault: demoDefaultMail };
+        return { available: true, isDefault: demoDefaultMail, appName: demoDefaultMail ? "MiniMail" : "Mail" };
       },
-      async set() {
-        demoDefaultMail = true;
-        return { available: true, isDefault: true };
+      async set(isDefault) {
+        demoDefaultMail = isDefault;
+        return { available: true, isDefault, appName: isDefault ? "MiniMail" : "Mail" };
       },
       async takeLinks() {
         const links = demoLink ? [demoLink] : [];

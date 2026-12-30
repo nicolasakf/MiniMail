@@ -352,8 +352,11 @@ export interface MiniMailApi {
   /** MiniMail as the app macOS opens email (`mailto:`) links with. */
   defaultMail: {
     get(): Promise<DefaultMailState>;
-    /** Asks macOS for it. macOS may ask the person first, so the answer can still say "not default". */
-    set(): Promise<DefaultMailState>;
+    /**
+     * Asks macOS to make MiniMail the default, or to hand email links to another mail app. macOS may ask the
+     * person first, so the answer can still be the old state.
+     */
+    set(isDefault: boolean): Promise<DefaultMailState>;
     /** The links other apps opened since the last call, each handed over once. */
     takeLinks(): Promise<MailLink[]>;
     /** Fires when a link is waiting to be taken; returns the way to stop listening. */

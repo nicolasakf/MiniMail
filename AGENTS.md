@@ -171,12 +171,13 @@ every page; `lib/swipe-navigation.ts` holds every rule and has the tests).
 ## Default mail app and `mailto:` links
 
 `shared/mailto.ts` (the link), `main/default-mail.ts`, `hooks/use-default-mail.ts`, `hooks/use-mail-links.ts`,
-`components/settings/default-mail-field.tsx` (Settings, Accounts, and the setup guide's Default app step).
+`components/settings/default-mail-field.tsx` (Settings, Accounts) and `components/mail/default-mail-dialog.tsx` (offered
+once, when the setup guide is finished or skipped; not a step of the guide, on purpose).
 
 - **Only the packaged app can be chosen** (`protocols` in `electron-builder.yml` lists `mailto`): a development run would
   register Electron. macOS may ask the person to confirm and answers the call first, so the state is read again.
 - **A link is someone else's text.** It fills the address, subject and body boxes of a new message and nothing else:
-  no attachment, no account, nothing is sent. It waits in main until the page takes it (accounts loaded, setup guide done).
+  no attachment, no account, nothing is sent. It waits in main until the page takes it (accounts loaded, setup guide and offer closed).
 
 ## Settings text: say what it is, not why it matters
 

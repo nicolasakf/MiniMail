@@ -66,6 +66,7 @@ import { useIsMac } from "@/hooks/use-platform";
 import { useShortcuts } from "@/hooks/use-shortcuts";
 import { SettingsDialog, type SettingsTab } from "@/components/settings/settings-dialog";
 import { CliConfirmDialog } from "@/components/mail/cli-confirm-dialog";
+import { DefaultMailDialog, useDefaultMailOffer } from "@/components/mail/default-mail-dialog";
 import { OnboardingDialog } from "@/components/mail/onboarding-dialog";
 import { useOnboarding } from "@/hooks/use-onboarding";
 import { useMailLinks } from "@/hooks/use-mail-links";
@@ -726,9 +727,11 @@ export function MailApp() {
   /** The first-run setup guide. While it is up, the keys belong to it, as they do for Settings. */
   const onboarding = useOnboarding(accountsLoaded, accounts.length);
   const onboardingOpen = onboarding.open;
+  /** Offered when the setup guide is finished or skipped. */
+  const defaultMailOffer = useDefaultMailOffer();
   // A request from the CLI waiting on screen is a dialog too: Enter on its buttons must not also open mail behind it.
   const cliDialogOpen = useCliDialogOpen();
-  const dialogOpen = settingsDialog.open || onboardingOpen || cliDialogOpen;
+  const dialogOpen = settingsDialog.open || onboardingOpen || defaultMailOffer.open || cliDialogOpen;
   useHistoryNotice(accounts, accountsLoaded, dialogOpen);
 
   // Section boundaries (Today / Yesterday / This Week) are recomputed whenever the data or the day changes.
@@ -1927,7 +1930,7 @@ export function MailApp() {
   // An email link clicked in another app. It comes from the account on screen, like a new message.
   const settingsUnsaved = useRef<(() => boolean) | null>(null);
   useMailLinks({
-    ready: accountsLoaded && accounts.length > 0 && !onboardingOpen,
+    ready: accountsLoaded && accounts.length > 0 && !onboardingOpen && !defaultMailOffer.open,
     noAccount: accountsLoaded && accounts.length === 0 && !onboardingOpen,
     open: (link) => {
       // Settings would cover the message: it closes, unless something there is half written.
@@ -3675,8 +3678,12 @@ export function MailApp() {
         ai={ai}
         onAccountsChanged={() => void reloadAccounts()}
         onCategoryState={setCategoryState}
-        onFinish={onboarding.finish}
+        onFinish={() => {
+          onboarding.finish();
+          defaultMailOffer.offer();
+        }}
       />
+      <DefaultMailDialog open={defaultMailOffer.open} onClose={defaultMailOffer.close} />
 
       {/* Asks before the CLI does something that cannot be taken back. */}
       <CliConfirmDialog

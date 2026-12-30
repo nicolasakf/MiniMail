@@ -97,7 +97,7 @@ const FAILED: Record<string, string> = {
   [IPC.mentionSearch]: "Could not open the search in the coding agent",
   [IPC.openExternal]: "Could not open the link",
   [IPC.defaultMailGet]: "Could not read the default mail app",
-  [IPC.defaultMailSet]: "Could not make MiniMail the default mail app",
+  [IPC.defaultMailSet]: "Could not change the default mail app",
   [IPC.defaultMailTake]: "Could not open an email link",
   [IPC.eventsList]: "Could not read the event history",
   [IPC.eventsMarkDone]: "Could not mark the errors as done",
@@ -140,7 +140,7 @@ const DONE: Record<string, string> = {
   [IPC.offlineSet]: "Changed the offline settings",
   [IPC.updatesSet]: "Changed the update settings",
   [IPC.openExternal]: "Opened a link",
-  [IPC.defaultMailSet]: "Asked macOS to make MiniMail the default mail app",
+  [IPC.defaultMailSet]: "Changed the default mail app",
 };
 
 /** The part of the channel name before the colon: `mail`, `categories`, `accounts`... */

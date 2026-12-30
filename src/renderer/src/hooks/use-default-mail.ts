@@ -10,13 +10,13 @@ const CHECK_MS = 1_500;
 const CHECKS = 40;
 
 /**
- * Whether MiniMail is the default mail app, and asking for it. macOS says nothing when it changes, so it is
+ * Whether MiniMail is the default mail app, and changing it. macOS says nothing when it changes, so it is
  * read again when the window comes back to the front, and for a minute after asking.
  */
 export function useDefaultMail() {
   const [state, setState] = useState<DefaultMailState | null>(null);
-  /** Asked, and not the default yet. */
-  const [asked, setAsked] = useState(false);
+  /** What was last asked for, until the state says so too. */
+  const [wanted, setWanted] = useState<boolean | null>(null);
 
   const read = useCallback(() => {
     api.defaultMail.get().then(setState, () => undefined /* expected: recorded by the main process */);
@@ -28,7 +28,7 @@ export function useDefaultMail() {
     return () => window.removeEventListener("focus", read);
   }, [read]);
 
-  const waiting = asked && !state?.isDefault;
+  const waiting = wanted !== null && state !== null && state.isDefault !== wanted;
   useEffect(() => {
     if (!waiting) return;
     let checks = 0;
@@ -39,15 +39,15 @@ export function useDefaultMail() {
     return () => window.clearInterval(timer);
   }, [waiting, read]);
 
-  const makeDefault = useCallback(() => {
-    api.defaultMail.set().then(
+  const change = useCallback((isDefault: boolean) => {
+    api.defaultMail.set(isDefault).then(
       (next) => {
         setState(next);
-        setAsked(true);
+        setWanted(isDefault);
       },
       (error) => toast.error(error instanceof Error ? error.message : String(error)),
     );
   }, []);
 
-  return { state, asked: waiting, makeDefault };
+  return { state, waiting, change };
 }

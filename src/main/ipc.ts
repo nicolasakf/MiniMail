@@ -467,7 +467,7 @@ export function registerIpc(options: {
   handle(IPC.updatesSet, (settings: unknown) => updater.setSettings(updateSettingsSchema.parse(settings)));
   handle(IPC.openExternal, (url: unknown) => openExternal(z.string().parse(url)));
   handle(IPC.defaultMailGet, () => defaultMail.state());
-  handle(IPC.defaultMailSet, () => defaultMail.makeDefault());
+  handle(IPC.defaultMailSet, (isDefault: unknown) => defaultMail.set(z.boolean().parse(isDefault)));
   handle(IPC.defaultMailTake, () => defaultMail.take());
   handleFrom(IPC.extensions, (event, input: unknown) => {
     if (event.senderFrame !== event.sender.mainFrame) throw new Error("Only the MiniMail window can manage tabs.");
