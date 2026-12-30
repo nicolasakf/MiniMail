@@ -77,6 +77,7 @@ import { recordAction, recordInfo, reportError } from "./events";
 import { doneTitle, ipcArea, reportIpcFailure } from "./ipc-events";
 import { sortEstimate } from "./sort-estimate";
 import { SortPrices } from "./sort-price";
+import type { DefaultMail } from "./default-mail";
 import type { ComposeDelivery } from "./compose-delivery";
 import type { ComposeLibraryStore } from "./compose-library";
 import type { DraftStore } from "./draft-store";
@@ -139,8 +140,9 @@ export function registerIpc(options: {
   snoozes: Snoozes;
   mention: Mention;
   extensions: ExtensionHost;
+  defaultMail: DefaultMail;
 }): void {
-  const { service, attachmentFiles, notifier, notificationSettings, offlineSettings, categorizer, completer, aiSettings, aiRequest, codes, logos, logoSettings, trusted, delivery, composeLibrary, drafts, prefs, journal, oauthConfig, rendererUrl, openExternal, openLog, openNotificationSettings, cli, pageBridge, updater, history, snoozes, mention } = options;
+  const { service, attachmentFiles, notifier, notificationSettings, offlineSettings, categorizer, completer, aiSettings, aiRequest, codes, logos, logoSettings, trusted, delivery, composeLibrary, drafts, prefs, journal, oauthConfig, rendererUrl, openExternal, openLog, openNotificationSettings, cli, pageBridge, updater, history, snoozes, mention, defaultMail } = options;
   const sortPrices = new SortPrices();
 
   /**
@@ -464,6 +466,9 @@ export function registerIpc(options: {
   handle(IPC.updatesGet, () => updater.settings());
   handle(IPC.updatesSet, (settings: unknown) => updater.setSettings(updateSettingsSchema.parse(settings)));
   handle(IPC.openExternal, (url: unknown) => openExternal(z.string().parse(url)));
+  handle(IPC.defaultMailGet, () => defaultMail.state());
+  handle(IPC.defaultMailSet, () => defaultMail.makeDefault());
+  handle(IPC.defaultMailTake, () => defaultMail.take());
   handleFrom(IPC.extensions, (event, input: unknown) => {
     if (event.senderFrame !== event.sender.mainFrame) throw new Error("Only the MiniMail window can manage tabs.");
     return options.extensions.handle(extensionRequest.parse(input));

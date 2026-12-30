@@ -12,6 +12,7 @@ import type { Snooze, SnoozeChange, SnoozeTarget } from "./snooze";
 import type { CompletionRequest, CompletionSettings } from "./completion";
 import type { ImapSettings } from "./imap-settings";
 import type { MentionApp, MentionAppId } from "./mention";
+import type { DefaultMailState, MailLink } from "./mailto";
 import type {
   Account,
   AddAccountInput,
@@ -347,6 +348,16 @@ export interface MiniMailApi {
      * for a link.
      */
     quote(app: MentionAppId, text: string, draftId?: string): Promise<void>;
+  };
+  /** MiniMail as the app macOS opens email (`mailto:`) links with. */
+  defaultMail: {
+    get(): Promise<DefaultMailState>;
+    /** Asks macOS for it. macOS may ask the person first, so the answer can still say "not default". */
+    set(): Promise<DefaultMailState>;
+    /** The links other apps opened since the last call, each handed over once. */
+    takeLinks(): Promise<MailLink[]>;
+    /** Fires when a link is waiting to be taken; returns the way to stop listening. */
+    onLink(listener: () => void): () => void;
   };
   system: {
     openExternal(url: string): Promise<void>;

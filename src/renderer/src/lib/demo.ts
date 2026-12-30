@@ -1,3 +1,4 @@
+import { parseMailto } from "@shared/mailto";
 import { draftVersionInfo, sameDraftContent, type DraftVersion } from "@shared/draft-versions";
 import { normalizeAlias, providerForEmailDomain } from "@shared/accounts";
 import { zohoSettings } from "@shared/imap-settings";
@@ -1157,6 +1158,9 @@ function oldMail(count: number): MessageDetail[] {
 }
 
 export function createDemoApi(): MiniMailApi {
+  // ?mailto=mailto:a@x.com?subject=Hi (URL-encoded) hands the page that link, as if another app had opened it.
+  let demoLink = parseMailto(new URLSearchParams(window.location.search).get("mailto") ?? "");
+  let demoDefaultMail = false;
   // ?onboarding starts like a fresh install (no account, setup guide not seen) to try the first-run guide.
   const fresh = new URLSearchParams(window.location.search).has("onboarding");
   let accounts: Account[] = fresh ? [] : [ME_GMAIL, ME_UNIVERSITY, ME_ZOHO];
@@ -2052,6 +2056,21 @@ export function createDemoApi(): MiniMailApi {
       async quote() {
         return undefined;
       },
+    },
+    defaultMail: {
+      async get() {
+        return { available: true, isDefault: demoDefaultMail };
+      },
+      async set() {
+        demoDefaultMail = true;
+        return { available: true, isDefault: true };
+      },
+      async takeLinks() {
+        const links = demoLink ? [demoLink] : [];
+        demoLink = null;
+        return links;
+      },
+      onLink() { return () => {}; },
     },
     system: {
       async openExternal(url) {

@@ -168,6 +168,16 @@ every page; `lib/swipe-navigation.ts` holds every rule and has the tests).
 - **A page that just appeared must not animate anything that repaints** (a mask, a shadow, a size): it lands in the
   middle of the swipe. This is why the scroll fade eases only on a scroll (`data-fade-eased`).
 
+## Default mail app and `mailto:` links
+
+`shared/mailto.ts` (the link), `main/default-mail.ts`, `hooks/use-default-mail.ts`, `hooks/use-mail-links.ts`,
+`components/settings/default-mail-field.tsx` (Settings, Accounts, and the setup guide's Default app step).
+
+- **Only the packaged app can be chosen** (`protocols` in `electron-builder.yml` lists `mailto`): a development run would
+  register Electron. macOS may ask the person to confirm and answers the call first, so the state is read again.
+- **A link is someone else's text.** It fills the address, subject and body boxes of a new message and nothing else:
+  no attachment, no account, nothing is sent. It waits in main until the page takes it (accounts loaded, setup guide done).
+
 ## Settings text: say what it is, not why it matters
 
 Descriptions and info tooltips in the Settings dialog state **what** a setting is or does, and nothing else.

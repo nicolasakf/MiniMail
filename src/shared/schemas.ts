@@ -173,7 +173,7 @@ export const listQuerySchema: z.ZodType<ListQuery> = z.object({
   changes: z.boolean().optional(),
 });
 
-const MAX_DRAFT_TEXT = 2_000_000;
+export const MAX_DRAFT_TEXT = 2_000_000;
 const draftFilesSchema = z.array(z.object({
   filename: z.string().min(1),
   contentType: z.string(),

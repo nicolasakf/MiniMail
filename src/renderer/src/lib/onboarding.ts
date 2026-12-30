@@ -5,6 +5,7 @@ export const ONBOARDING_STEPS = [
   { id: "ai", title: "AI key" },
   { id: "categories", title: "Categories", optional: true },
   { id: "notifications", title: "Notifications", optional: true },
+  { id: "default-mail", title: "Default app", optional: true },
   { id: "agent", title: "AI agent", optional: true },
 ] as const;
 

@@ -32,10 +32,10 @@ describe("firstOpenStep", () => {
 });
 
 describe("ONBOARDING_STEPS", () => {
-  it("ends with three optional steps, the last one being the AI agent", () => {
-    expect(ONBOARDING_STEPS.map((step) => step.id)).toEqual(["account", "ai", "categories", "notifications", "agent"]);
+  it("ends with four optional steps, the last one being the AI agent", () => {
+    expect(ONBOARDING_STEPS.map((step) => step.id)).toEqual(["account", "ai", "categories", "notifications", "default-mail", "agent"]);
     const optional = ONBOARDING_STEPS.filter((step) => "optional" in step && step.optional).map((step) => step.id);
-    expect(optional).toEqual(["categories", "notifications", "agent"]);
+    expect(optional).toEqual(["categories", "notifications", "default-mail", "agent"]);
   });
 
   it("never reopens at the AI agent step: a guide that was left carries on at the first required one, or categories", () => {

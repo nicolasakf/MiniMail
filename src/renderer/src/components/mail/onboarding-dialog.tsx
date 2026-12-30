@@ -6,6 +6,7 @@ import type { Account, AiStatus, Category, CategoryState } from "@shared/types";
 
 import { Button } from "@/components/ui/button";
 import { CliAllowField, CliSkillsSection } from "@/components/settings/cli-tab";
+import { DefaultMailField } from "@/components/settings/default-mail-field";
 import { SettingsSwitchField } from "@/components/settings/fields";
 import { OlderMailField } from "@/components/settings/older-mail-field";
 import { SystemNotificationsNote } from "@/components/settings/system-notifications-note";
@@ -48,7 +49,8 @@ function Stepper({ current }: { current: OnboardingStepId }) {
           <li
             key={step.id}
             aria-current={active ? "step" : undefined}
-            className={cn("flex items-center gap-1.5", position > 0 && "min-w-0 flex-1")}
+            // The current step never shrinks, so its title is not cut off when the row is full.
+            className={cn("flex items-center gap-1.5", position > 0 && (active ? "flex-[1_0_auto]" : "min-w-0 flex-1"))}
           >
             {position > 0 && <span aria-hidden="true" className={cn("groove-h mx-2 min-w-2 flex-1", (done || active) && "bg-primary")} />}
             <span
@@ -132,6 +134,18 @@ function NotificationsStep({ allowed, onAllowedChange }: { allowed: boolean; onA
   );
 }
 
+/** MiniMail as the default mail app: nothing changes unless the button is pressed. */
+function DefaultMailStep() {
+  return (
+    <div className="space-y-5 px-6 py-5">
+      <StepIntro title="Open email links in MiniMail">
+        As your default mail app, MiniMail starts a new message when you click an email address on a web page or in another app.
+      </StepIntro>
+      <DefaultMailField />
+    </div>
+  );
+}
+
 /**
  * The Email step's Advanced section, closed until opened: whether the mail older than the newest messages of each
  * folder downloads. It is the same switch as Settings, Advanced, and it is off until turned on.
@@ -187,7 +201,8 @@ function AgentStep() {
 
 /**
  * The first-run setup guide, a dialog in the middle of the window: connect an email account, add the
- * AI provider and its key, and (optionally) look over the categories mail is sorted into and connect an AI agent. Each step uses
+ * AI provider and its key, and (optionally) look over the categories mail is sorted into, allow notifications, make
+ * MiniMail the default mail app and connect an AI agent. Each step uses
  * the same parts as Settings, so nothing here works differently from there. It cannot be closed by
  * accident (no Escape, no click outside): "Skip setup" is the way out, and finishing it is remembered.
  *
@@ -247,7 +262,7 @@ export function OnboardingDialog({
       >
         <DialogHeader className="sr-only">
           <DialogTitle>Set up MiniMail</DialogTitle>
-          <DialogDescription>Connect an email account, connect an AI provider, look over your categories, check that notifications are allowed and, if you like, connect an AI agent.</DialogDescription>
+          <DialogDescription>Connect an email account, connect an AI provider, look over your categories, check that notifications are allowed and, if you like, make MiniMail the default mail app and connect an AI agent.</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 px-6 pb-2 pt-5">
@@ -312,6 +327,8 @@ export function OnboardingDialog({
           )}
 
           {step === "notifications" && <NotificationsStep allowed={notificationsAllowed} onAllowedChange={setNotificationsAllowed} />}
+
+          {step === "default-mail" && <DefaultMailStep />}
 
           {step === "agent" && <AgentStep />}
         </div>

@@ -43,6 +43,7 @@ import { CliSettingsStore } from "./cli/settings";
 import { InvitationAnswers } from "./invitation-answers";
 import { checkCodeModel, createCodeFallback } from "./code-fallback";
 import { Completer } from "./completion";
+import { DefaultMail } from "./default-mail";
 import { Categorizer } from "./categorizer";
 import { extractVerificationCode, VERIFICATION_CATEGORY_ID } from "@shared/verification-code";
 import { VerificationCodes } from "./verification-codes";
@@ -442,6 +443,7 @@ function openView(title: string, conversations: string[]): string {
 let extensions: ExtensionHost | undefined;
 let snoozes: Snoozes | undefined;
 let snoozeTable: SnoozeTable | undefined;
+const defaultMail = new DefaultMail(app);
 
 function startPolling(): void {
   const refresh = (): void => {
@@ -478,6 +480,15 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => {
     if (mainWindow) showMainWindow();
+  });
+
+  // An email link opened in another app. macOS starts MiniMail for it when needed, and then this arrives before the
+  // app is ready: the link waits, and the page takes it once it is up.
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    if (!defaultMail.receive(url)) return;
+    startedHidden = false;
+    if (service) showInPage(IPC.defaultMailRequested, undefined);
   });
 
   void app.whenReady().then(() => {
@@ -911,6 +922,7 @@ if (!app.requestSingleInstanceLock()) {
       snoozes: snoozed,
       mention,
       extensions,
+      defaultMail,
     });
 
     registerComposerWindows(() => mainWindow, rendererUrl, protectNavigation);

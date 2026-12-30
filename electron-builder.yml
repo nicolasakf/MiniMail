@@ -6,6 +6,11 @@ files:
   - package.json
 extraResources:
   - LICENSE
+# Lets macOS offer MiniMail as the default mail app, and hand it the `mailto:` links other apps open.
+protocols:
+  - name: Email address
+    schemes:
+      - mailto
 mac:
   category: public.app-category.productivity
   icon: build/icon.icns
